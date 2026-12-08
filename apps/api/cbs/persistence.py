@@ -1,0 +1,554 @@
+"""Cliente do serviço interno de persistência (único dono do Prisma)."""
+import os
+from datetime import datetime
+from typing import Any
+from urllib.parse import quote
+from uuid import UUID
+
+import httpx
+
+from cbs.batches import (
+    BatchItemPage,
+    BatchRegistration,
+    SapImportIn,
+    SapImportOut,
+    SapImportPage,
+    SourceBatchIn,
+    SourceBatchOut,
+    SourceBatchPage,
+    utc_text,
+)
+from cbs.conciliacao_runs import FindingDetailOut, FindingPage, RunOut, RunRegistration
+from cbs.coverage import Declaration
+from cbs.jobs import (
+    CheckpointIn,
+    ClaimedJob,
+    CompleteIn,
+    FailIn,
+    HeartbeatIn,
+    JobClaimIn,
+    JobEnqueueIn,
+    JobLease,
+    JobOut,
+    JobRegistration,
+    log_job_failure,
+    safe_correlation,
+)
+from cbs.sap_drafts import (
+    SapDraftCreateIn,
+    SapDraftOut,
+    SapDraftRegistration,
+    SapFactPage,
+    SapIssuePage,
+    SapLotOut,
+    SapLotPage,
+    SapLotRegistration,
+    SapPromotionIn,
+    SapRowPage,
+    StagingAck,
+)
+from cbs.syncs import (
+    OpenIntent,
+    QuotaView,
+    RfbFactPage,
+    RfbLotFactPage,
+    SyncCreateIn,
+    SyncListPage,
+    SyncRegistration,
+    SyncView,
+    TransitionIn,
+)
+
+
+class PersistenceError(Exception):
+    """Persistência indisponível ou resposta inesperada."""
+
+
+class Conflict(PersistenceError):
+    def __init__(self, code: str, correlation_id: str | None = None):
+        super().__init__(code)
+        self.code = code
+        self.correlation_id = correlation_id
+
+
+class QuotaExhausted(Conflict):
+    """Cota de abertura esgotada (429 na criação, 409 no open-intent). nextEligibleAt vem do relógio do banco."""
+
+    def __init__(self, next_eligible_at: datetime | None, correlation_id: str | None = None):
+        super().__init__("QUOTA_EXHAUSTED", correlation_id)
+        self.next_eligible_at = next_eligible_at
+
+
+class TokenBudgetExhausted(Conflict):
+    """SPEC 02D (D5): orçamento de 2 tokens por hora deslizante esgotado; nenhuma chamada ao endpoint de token."""
+
+    def __init__(self, next_eligible_at: datetime | None, correlation_id: str | None = None):
+        super().__init__("TOKEN_BUDGET_EXHAUSTED", correlation_id)
+        self.next_eligible_at = next_eligible_at
+
+
+def _instant(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+class NotFound(PersistenceError):
+    def __init__(self, correlation_id: str | None = None):
+        super().__init__("NOT_FOUND")
+        self.correlation_id = correlation_id
+
+
+class CursorNotFound(NotFound):
+    """SPEC 02E: cursor de paginação inexistente neste escopo e filtro (o serviço responde 404 CURSOR_NOT_FOUND)."""
+
+
+def _error_body(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+class Persistence:
+    def __init__(
+        self, origin: str | None = None, token: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.origin = origin or os.getenv("CBS_PERSISTENCE_URL", "")
+        self.token = token or os.getenv("CBS_PERSISTENCE_TOKEN", "")
+        self.transport = transport
+
+    async def _call(
+        self, method: str, path: str, json: dict[str, Any] | None = None, params: dict[str, Any] | None = None,
+        correlation_id: str | None = None, timeout: float = 5.0,
+    ) -> Any:
+        if not self.origin or not self.token:
+            raise PersistenceError("Persistência não configurada")
+        headers = {"Authorization": f"Bearer {self.token}"}
+        # Aditivo (SPEC 02A): o correlationId acompanha a chamada quando está no formato seguro.
+        if safe_correlation(correlation_id):
+            headers["X-Correlation-Id"] = correlation_id
+        try:
+            async with httpx.AsyncClient(
+                timeout=timeout, trust_env=False, follow_redirects=False, transport=self.transport,
+            ) as client:
+                response = await client.request(
+                    method, f"{self.origin}/internal/v1{path}", json=json, params=params, headers=headers,
+                )
+        except httpx.RequestError as error:
+            raise PersistenceError("Persistência indisponível") from error
+        if response.status_code == 404:
+            body = _error_body(response)
+            correlation = safe_correlation(body.get("correlationId"))
+            if body.get("code") == "CURSOR_NOT_FOUND":
+                raise CursorNotFound(correlation)
+            raise NotFound(correlation)
+        if response.status_code in (409, 429):
+            body = _error_body(response)
+            correlation = safe_correlation(body.get("correlationId"))
+            if body.get("code") == "QUOTA_EXHAUSTED":
+                raise QuotaExhausted(_instant(body.get("nextEligibleAt")), correlation)
+            if body.get("code") == "TOKEN_BUDGET_EXHAUSTED":
+                raise TokenBudgetExhausted(_instant(body.get("nextEligibleAt")), correlation)
+            if response.status_code == 409:
+                raise Conflict(str(body.get("code", "CONFLICT")), correlation)
+        if response.status_code >= 400:
+            raise PersistenceError(f"Persistência respondeu {response.status_code}")
+        return None if response.status_code == 204 else response.json()
+
+    async def user_count(self) -> int:
+        return (await self._call("GET", "/users/count"))["count"]
+
+    async def list_users(self) -> list[dict[str, Any]]:
+        return (await self._call("GET", "/users"))["users"]
+
+    async def user_by_email(self, email: str) -> dict[str, Any] | None:
+        try:
+            return await self._call("GET", f"/users/by-email/{quote(email, safe='')}")
+        except NotFound:
+            return None
+
+    async def create_user(self, data: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("POST", "/users", data)
+
+    async def create_session(self, user_id: str, token_hash: str, expires_at: str) -> None:
+        await self._call("POST", "/sessions", {"userId": user_id, "tokenHash": token_hash, "expiresAt": expires_at})
+
+    async def session_user(self, token_hash: str) -> dict[str, Any] | None:
+        try:
+            return (await self._call("GET", f"/sessions/{token_hash}"))["user"]
+        except NotFound:
+            return None
+
+    async def delete_session(self, token_hash: str) -> None:
+        await self._call("DELETE", f"/sessions/{token_hash}")
+
+    async def list_companies(self) -> list[dict[str, Any]]:
+        return (await self._call("GET", "/companies"))["companies"]
+
+    async def create_company(self, cnpj: str, legal_name: str) -> dict[str, Any]:
+        return await self._call("POST", "/companies", {"cnpj": cnpj, "legalName": legal_name})
+
+    async def list_api_keys(self, company_id: str) -> list[dict[str, Any]]:
+        return (await self._call("GET", f"/companies/{company_id}/api-keys"))["keys"]
+
+    async def create_api_key(self, company_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("POST", f"/companies/{company_id}/api-keys", data)
+
+    async def revoke_api_key(self, company_id: str, key_id: str) -> None:
+        await self._call("DELETE", f"/companies/{company_id}/api-keys/{key_id}")
+
+    # ---- Lotes oficiais e evidência SAP (SPEC 01A). Toda consulta leva o escopo completo. ----
+
+    async def register_source_batch(self, batch: SourceBatchIn, lease: JobLease | None = None) -> BatchRegistration:
+        """Idempotente por escopo + sha256. 404 = solicitação inexistente; 409 = Conflict(code).
+
+        Com `lease` (SPEC 01B), a gravação só ocorre se o lease do job SYNC_FEED ainda for vigente e conclui o job na
+        mesma transação; lease perdido = Conflict("LEASE_LOST") sem gravar nada.
+        """
+        payload = batch.payload()
+        if lease is not None:
+            payload["lease"] = lease.promotion()
+        # SPEC 02D (D13): até 20.000 fatos numa transação de 30 s no serviço; o cliente espera 45 s.
+        return BatchRegistration.model_validate(await self._call("POST", "/source-batches", payload, timeout=45.0))
+
+    async def list_source_batches(
+        self, environment: str, base_cnpj: str, origin: str, limit: int = 50, after_version: int = 0,
+    ) -> SourceBatchPage:
+        params = {"environment": environment, "baseCnpj": base_cnpj, "origin": origin,
+                  "limit": limit, "afterVersion": after_version}
+        return SourceBatchPage.model_validate(await self._call("GET", "/source-batches", params=params))
+
+    async def get_source_batch(self, batch_id: str | UUID, environment: str, base_cnpj: str) -> SourceBatchOut:
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return SourceBatchOut.model_validate(
+            await self._call("GET", f"/source-batches/{UUID(str(batch_id))}", params=params)
+        )
+
+    async def list_batch_items(
+        self, batch_id: str | UUID, environment: str, base_cnpj: str, limit: int = 100, after_ordinal: int = 0,
+    ) -> BatchItemPage:
+        params = {"environment": environment, "baseCnpj": base_cnpj, "limit": limit, "afterOrdinal": after_ordinal}
+        return BatchItemPage.model_validate(
+            await self._call("GET", f"/source-batches/{UUID(str(batch_id))}/items", params=params)
+        )
+
+    async def register_sap_import(self, sap_import: SapImportIn) -> SapImportOut:
+        """Idempotente por escopo + layout + sha256; identidade própria, sem tíquete federal."""
+        return SapImportOut.model_validate(await self._call("POST", "/sap-imports", sap_import.payload()))
+
+    async def list_sap_imports(
+        self, environment: str, base_cnpj: str, layout_version: str, limit: int = 50, after_version: int = 0,
+    ) -> SapImportPage:
+        params = {"environment": environment, "baseCnpj": base_cnpj, "layoutVersion": layout_version,
+                  "limit": limit, "afterVersion": after_version}
+        return SapImportPage.model_validate(await self._call("GET", "/sap-imports", params=params))
+
+    async def get_sap_import(self, import_id: str | UUID, environment: str, base_cnpj: str) -> SapImportOut:
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return SapImportOut.model_validate(
+            await self._call("GET", f"/sap-imports/{UUID(str(import_id))}", params=params)
+        )
+
+    # ---- Cobertura e fatos versionados (SPEC 02C, ADR 008). ----
+
+    async def current_coverage(self, environment: str, base_cnpj: str, feed: str) -> Declaration | None:
+        """Declaração RFB vigente (validTo nulo) do escopo ou None; base do basedOnSeq do próximo lote."""
+        params = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed}
+        body = await self._call("GET", "/coverage/current", params=params)
+        declared = body.get("declaration") if isinstance(body, dict) else None
+        return None if declared is None else Declaration.model_validate(declared)
+
+    async def coverage_evidence(
+        self, environment: str, base_cnpj: str, pa: str, metric: str, cutoff: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Evidência bruta no corte (padrão: relógio do banco). NotFound = escopo sem solicitação;
+        Conflict("CUTOFF_IN_FUTURE"). A validação estrita fica com cbs.coverage.CoverageEvidence."""
+        params = {"environment": environment, "baseCnpj": base_cnpj, "pa": pa, "metric": metric}
+        if cutoff is not None:
+            params["cutoff"] = utc_text(cutoff)
+        return await self._call("GET", "/coverage/evidence", params=params)
+
+    # ---- Fila de jobs (SPEC 01B). Claim, lease e relógio são do serviço TypeScript. ----
+
+    async def _job_call(
+        self, operation: str, job_id: str | UUID | None, method: str, path: str,
+        json: dict[str, Any] | None = None, params: dict[str, Any] | None = None, correlation_id: str | None = None,
+        timeout: float = 5.0,
+    ) -> Any:
+        try:
+            return await self._call(method, path, json=json, params=params, correlation_id=correlation_id,
+                                    timeout=timeout)
+        except Conflict as error:
+            log_job_failure(operation, job_id, error.code, error.correlation_id)
+            raise
+        except NotFound as error:
+            log_job_failure(operation, job_id, "NOT_FOUND", error.correlation_id)
+            raise
+        except PersistenceError:
+            log_job_failure(operation, job_id, "PERSISTENCE_ERROR", None)
+            raise
+
+    async def enqueue_job(self, job: JobEnqueueIn) -> JobRegistration:
+        """201/200 idempotente; Conflict IDEMPOTENCY_CONFLICT, SCOPE_MISMATCH ou REQUEST_HAS_JOB; NotFound sem solicitação."""
+        return JobRegistration.model_validate(await self._job_call("enqueue", None, "POST", "/jobs", job.payload()))
+
+    async def get_job(self, job_id: str | UUID, environment: str, base_cnpj: str) -> JobOut:
+        job_uuid = UUID(str(job_id))
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return JobOut.model_validate(await self._job_call("get", job_uuid, "GET", f"/jobs/{job_uuid}", params=params))
+
+    async def claim_job(
+        self, worker_id: str, kinds: list[str], lease_seconds: int = 60,
+        environment: str | None = None, base_cnpj: str | None = None,
+    ) -> ClaimedJob | None:
+        """None quando não há job elegível (204)."""
+        body = JobClaimIn(workerId=worker_id, kinds=kinds, leaseSeconds=lease_seconds, environment=environment,
+                          baseCnpj=base_cnpj)
+        data = await self._job_call("claim", None, "POST", "/jobs/claim", body.payload())
+        return None if data is None else ClaimedJob.model_validate(data)
+
+    async def _lease_operation(self, operation: str, lease: JobLease, body: dict[str, Any]) -> JobOut:
+        path = f"/jobs/{lease.jobId}/{operation}"
+        return JobOut.model_validate(
+            await self._job_call(operation, lease.jobId, "POST", path, {**lease.holder(), **body})
+        )
+
+    async def heartbeat_job(self, lease: JobLease, lease_seconds: int = 60) -> JobOut:
+        return await self._lease_operation("heartbeat", lease, HeartbeatIn(leaseSeconds=lease_seconds).payload())
+
+    async def checkpoint_job(
+        self, lease: JobLease, step: str, checkpoint: dict[str, Any] | None = None, staging_sha256: str | None = None,
+    ) -> JobOut:
+        body = CheckpointIn(step=step, checkpoint=checkpoint, stagingSha256=staging_sha256)
+        return await self._lease_operation("checkpoint", lease, body.payload())
+
+    async def complete_job(self, lease: JobLease, result: dict[str, Any] | None = None) -> JobOut:
+        return await self._lease_operation("complete", lease, CompleteIn(result=result).payload())
+
+    async def fail_job(self, lease: JobLease, error_code: str, retryable: bool) -> JobOut:
+        return await self._lease_operation("fail", lease, FailIn(errorCode=error_code, retryable=retryable).payload())
+
+    # ---- Rascunho de importação SAP (SPEC 03A, ADR 009). Identidade, staging e lease são do serviço TypeScript. ----
+
+    async def create_sap_draft(self, body: SapDraftCreateIn, correlation_id: str | None = None) -> SapDraftRegistration:
+        """201/200 idempotente pela identidade (escopo, layout, hash do bruto, hash das opções); Conflict
+        IDEMPOTENCY_CONFLICT se a mesma identidade chegar com outro bruto declarado."""
+        return SapDraftRegistration.model_validate(await self._job_call(
+            "sap_draft_create", None, "POST", "/sap-drafts", body.payload(), correlation_id=correlation_id,
+        ))
+
+    async def get_sap_draft(
+        self, draft_id: str | UUID, environment: str, base_cnpj: str, correlation_id: str | None = None,
+    ) -> SapDraftOut:
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return SapDraftOut.model_validate(await self._call(
+            "GET", f"/sap-drafts/{UUID(str(draft_id))}", params=params, correlation_id=correlation_id,
+        ))
+
+    async def list_sap_draft_rows(
+        self, draft_id: str | UUID, environment: str, base_cnpj: str, limit: int = 100, after_ordinal: int = 0,
+    ) -> SapRowPage:
+        params = {"environment": environment, "baseCnpj": base_cnpj, "limit": limit, "afterOrdinal": after_ordinal}
+        return SapRowPage.model_validate(await self._call("GET", f"/sap-drafts/{UUID(str(draft_id))}/rows", params=params))
+
+    async def list_sap_draft_issues(
+        self, draft_id: str | UUID, environment: str, base_cnpj: str, limit: int = 100, after_ordinal: int = 0,
+    ) -> SapIssuePage:
+        params = {"environment": environment, "baseCnpj": base_cnpj, "limit": limit, "afterOrdinal": after_ordinal}
+        return SapIssuePage.model_validate(
+            await self._call("GET", f"/sap-drafts/{UUID(str(draft_id))}/issues", params=params)
+        )
+
+    async def _sap_staging(
+        self, operation: str, draft: SapDraftOut, lease: JobLease, body: dict[str, Any],
+    ) -> Any:
+        scope = {"environment": draft.environment, "baseCnpj": draft.baseCnpj, **lease.holder()}
+        return await self._job_call(operation, lease.jobId, "POST", f"/sap-drafts/{UUID(draft.id)}/{operation}",
+                                    {**scope, **body}, timeout=30.0)
+
+    async def append_sap_rows(self, draft: SapDraftOut, lease: JobLease, items: list[dict[str, Any]]) -> StagingAck:
+        """Idempotente por ordinal; Conflict LEASE_LOST, DRAFT_CLOSED ou STAGING_CONFLICT (reenvio divergente)."""
+        return StagingAck.model_validate(await self._sap_staging("rows", draft, lease, {"items": items}))
+
+    async def append_sap_issues(self, draft: SapDraftOut, lease: JobLease, items: list[dict[str, Any]]) -> StagingAck:
+        return StagingAck.model_validate(await self._sap_staging("issues", draft, lease, {"items": items}))
+
+    async def finalize_sap_draft(
+        self, draft: SapDraftOut, lease: JobLease, row_count: int, issue_count: int, ignored: dict[str, int],
+        staging_sha256: str,
+    ) -> SapDraftOut:
+        """Conclui rascunho e job numa transação; Conflict STAGING_INCOMPLETE, STAGING_CONFLICT ou LEASE_LOST."""
+        body = {"rowCount": row_count, "issueCount": issue_count, "ignored": dict(sorted(ignored.items())),
+                "stagingSha256": staging_sha256}
+        return SapDraftOut.model_validate(await self._sap_staging("finalize", draft, lease, body))
+
+    # ---- Promoção e lotes SAP (SPEC 03B, ADR 010). Transação, locks e idempotência são do serviço TypeScript. ----
+
+    async def promote_sap_draft(
+        self, draft_id: str | UUID, body: SapPromotionIn, correlation_id: str | None = None,
+    ) -> SapLotRegistration:
+        """201 cria a versão; 200 replay (mesma chave ou mesmo pedido no mesmo rascunho). NotFound = rascunho fora do
+        escopo; Conflict(code) para toda recusa de negócio (IDEMPOTENCY_CONFLICT, DRAFT_ALREADY_PROMOTED,
+        RAW_ALREADY_PROMOTED, PREVIEW_STALE, BASE_STALE, COMPLEMENT_OVERLAP, COMPLEMENT_WITHOUT_BASE,
+        DRAFT_NOT_VALIDATED, CONTROLS_MISMATCH, COVERAGE_MISMATCH)."""
+        return SapLotRegistration.model_validate(await self._call(
+            "POST", f"/sap-drafts/{UUID(str(draft_id))}/promote", body.payload(), correlation_id=correlation_id,
+            timeout=30.0,
+        ))
+
+    async def list_sap_lots(
+        self, environment: str, base_cnpj: str, layout_version: str, pa: str | None = None, after_version: int = 0,
+        limit: int = 50,
+    ) -> SapLotPage:
+        params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "layoutVersion": layout_version,
+                                  "afterVersion": after_version, "limit": limit}
+        if pa is not None:
+            params["pa"] = pa
+        return SapLotPage.model_validate(await self._call("GET", "/sap-lots", params=params))
+
+    async def get_sap_lot(self, lot_id: str | UUID, environment: str, base_cnpj: str) -> SapLotOut:
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return SapLotOut.model_validate(await self._call("GET", f"/sap-lots/{UUID(str(lot_id))}", params=params))
+
+    async def list_sap_lot_facts(
+        self, lot_id: str | UUID, environment: str, base_cnpj: str, after_ordinal: int = 0, limit: int = 100,
+    ) -> SapFactPage:
+        params = {"environment": environment, "baseCnpj": base_cnpj, "afterOrdinal": after_ordinal, "limit": limit}
+        return SapFactPage.model_validate(
+            await self._call("GET", f"/sap-lots/{UUID(str(lot_id))}/facts", params=params)
+        )
+
+    # ---- Run de conciliação de débitos (SPEC 04A-2a, ADR 012). Transação, lock e append-only são do TypeScript. ----
+
+    async def create_reconciliation_run(
+        self, body: dict[str, Any], correlation_id: str | None = None,
+    ) -> RunRegistration:
+        """201 cria; 200 replay (mesmo runKey e mesmo resultHash). Conflict("RUN_CONFLICT") se o runKey já existe com
+        outro resultHash. O corpo vem de cbs.conciliacao.comando_run (motor já executado nesta API)."""
+        return RunRegistration.model_validate(await self._call(
+            "POST", "/reconciliation-runs", body, correlation_id=correlation_id, timeout=30.0,
+        ))
+
+    async def get_reconciliation_run(self, run_id: str | UUID, environment: str, base_cnpj: str) -> RunOut:
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return RunOut.model_validate(
+            await self._call("GET", f"/reconciliation-runs/{UUID(str(run_id))}", params=params)
+        )
+
+    async def list_reconciliation_findings(
+        self, run_id: str | UUID, environment: str, base_cnpj: str, after_ordinal: int = 0, limit: int = 100,
+    ) -> FindingPage:
+        """Keyset por ordinal (sem OFFSET). O cursor público opaco é montado em cbs.conciliacao."""
+        params = {"environment": environment, "baseCnpj": base_cnpj, "afterOrdinal": after_ordinal, "limit": limit}
+        return FindingPage.model_validate(
+            await self._call("GET", f"/reconciliation-runs/{UUID(str(run_id))}/findings", params=params)
+        )
+
+    async def get_reconciliation_finding(
+        self, finding_id: str | UUID, environment: str, base_cnpj: str,
+    ) -> FindingDetailOut:
+        """SPEC 04A-2b: um resultado pelo id público, no escopo do run. NotFound para id inexistente ou outro escopo."""
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return FindingDetailOut.model_validate(
+            await self._call("GET", f"/reconciliation-findings/{UUID(str(finding_id))}", params=params)
+        )
+
+    # ---- Sincronização com a Receita (SPEC 02A). Cota, relógio e estados são do serviço TypeScript. ----
+
+    async def create_sync(self, body: SyncCreateIn, correlation_id: str | None = None) -> SyncRegistration:
+        """201/200 idempotente; QuotaExhausted (429) sem criar nada; Conflict IDEMPOTENCY_CONFLICT."""
+        return SyncRegistration.model_validate(
+            await self._job_call("sync_create", None, "POST", "/syncs", body.payload(), correlation_id=correlation_id)
+        )
+
+    async def get_sync(
+        self, job_id: str | UUID, environment: str, base_cnpj: str, correlation_id: str | None = None,
+    ) -> SyncView:
+        job_uuid = UUID(str(job_id))
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return SyncView.model_validate(await self._job_call(
+            "sync_get", job_uuid, "GET", f"/syncs/{job_uuid}", params=params, correlation_id=correlation_id,
+        ))
+
+    # ---- SPEC 02E · leituras RFB locais (sem escrita, sem Receita). Escopo aplicado pelo serviço em toda query. ----
+
+    async def list_syncs(
+        self, environment: str, base_cnpj: str, feed: str | None = None, after: str | None = None, limit: int = 50,
+        correlation_id: str | None = None,
+    ) -> SyncListPage:
+        """Keyset openedAt DESC, id DESC. CursorNotFound se `after` não existe neste escopo e filtro."""
+        params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj}
+        if feed is not None:
+            params["feed"] = feed
+        if after is not None:
+            params["after"] = str(UUID(after))
+        params["limit"] = limit
+        return SyncListPage.model_validate(
+            await self._call("GET", "/syncs", params=params, correlation_id=correlation_id)
+        )
+
+    async def list_rfb_lot_facts(
+        self, lot_id: str | UUID, environment: str, base_cnpj: str, after_ordinal: int = 0, limit: int = 100,
+    ) -> RfbLotFactPage:
+        """NotFound se o lote não existe neste escopo. Lote legado sem fatos = página vazia."""
+        params = {"environment": environment, "baseCnpj": base_cnpj, "afterOrdinal": after_ordinal, "limit": limit}
+        return RfbLotFactPage.model_validate(
+            await self._call("GET", f"/source-batches/{UUID(str(lot_id))}/facts", params=params)
+        )
+
+    async def list_rfb_facts(
+        self, environment: str, base_cnpj: str, feed: str, pa: str, after: str | None = None, limit: int = 100,
+    ) -> RfbFactPage:
+        """Última versão conhecida por (itemKey, metric). CursorNotFound se `after` não existe no escopo/feed/PA."""
+        params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed, "pa": pa}
+        if after is not None:
+            params["after"] = str(UUID(after))
+        params["limit"] = limit
+        return RfbFactPage.model_validate(await self._call("GET", "/rfb-facts", params=params))
+
+    async def sync_quota(self, environment: str, credential_ref: str, feed: str) -> QuotaView:
+        params = {"environment": environment, "credentialRef": credential_ref, "feed": feed}
+        return QuotaView.model_validate(await self._job_call("sync_quota", None, "GET", "/quota", params=params))
+
+    async def open_intent(self, lease: JobLease) -> OpenIntent:
+        """Reserva o slot e grava ABRINDO antes do POST. QuotaExhausted (sem POST), Conflict LEASE_LOST/OPEN_NOT_ALLOWED."""
+        return OpenIntent.model_validate(await self._job_call(
+            "sync_open_intent", lease.jobId, "POST", f"/syncs/{lease.jobId}/open-intent", lease.holder(),
+        ))
+
+    async def transition_sync(self, lease: JobLease, transition: TransitionIn) -> SyncView:
+        """Conflict TRANSITION_NOT_ALLOWED, TICKET_CONFLICT ou LEASE_LOST; nada muda nesses casos."""
+        return SyncView.model_validate(await self._job_call(
+            "sync_transition", lease.jobId, "POST", f"/syncs/{lease.jobId}/transition",
+            {**lease.holder(), **transition.payload()},
+        ))
+
+    # ---- Orçamento de tokens da Receita (SPEC 02D, ADR 013 D5). Nunca recebe nem guarda token ou segredo. ----
+
+    async def reserve_rfb_token(self, environment: str, credential_ref: str, holder: str) -> str:
+        """201 com reservationId; TokenBudgetExhausted (2/h) ou Conflict TOKEN_RENEWAL_IN_PROGRESS (renovação em voo)."""
+        body = {"environment": environment, "credentialRef": credential_ref, "holder": holder}
+        data = await self._job_call("rfb_token_reserve", None, "POST", "/rfb-token/reservations", body)
+        reservation = data.get("reservationId") if isinstance(data, dict) else None
+        if not isinstance(reservation, str):
+            raise PersistenceError("Resposta inesperada da reserva de token")
+        return str(UUID(reservation))
+
+    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str) -> None:
+        """Desfecho ISSUED ou FAILED da reserva (ambos contam no orçamento)."""
+        if outcome not in ("ISSUED", "FAILED"):
+            raise ValueError("Desfecho de token inválido")
+        await self._job_call("rfb_token_outcome", None, "POST",
+                             f"/rfb-token/reservations/{UUID(reservation_id)}/outcome",
+                             {"outcome": outcome, "holder": holder})
+
+
+def get_persistence() -> Persistence:
+    return Persistence()

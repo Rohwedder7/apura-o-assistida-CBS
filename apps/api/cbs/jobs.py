@@ -1,0 +1,342 @@
+"""Contrato da fila de jobs trocado com o serviço de persistência (SPEC 01B, ADR 005).
+
+O FastAPI não acessa PostgreSQL: claim, lease, relógio e hash de idempotência são do serviço TypeScript.
+Aqui ficam os modelos Pydantic, o JSON canônico (mesmo vetor do TypeScript), o catálogo de erros públicos em
+pt-BR e o log saneado. Payload e checkpoint aceitam só string, inteiro seguro, booleano, null, lista e objeto:
+float e Decimal são rejeitados (dinheiro em payload viaja como string decimal).
+"""
+import hashlib
+import json
+import logging
+import re
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
+
+from cbs.batches import BaseCnpj, Environment, Sha256
+
+logger = logging.getLogger("cbs.jobs")
+
+MAX_SAFE_INTEGER = 2**53 - 1
+MAX_DEPTH = 32
+MAX_JSON_BYTES = 64 * 1024
+CORRELATION = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+CODE = re.compile(r"^[A-Z0-9_]{1,64}$")
+
+JobKind = Literal["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION"]
+JobState = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
+WorkerId = Annotated[StrictStr, Field(pattern=CORRELATION.pattern)]
+CorrelationId = Annotated[StrictStr, Field(pattern=CORRELATION.pattern)]
+IdempotencyKey = Annotated[StrictStr, Field(pattern=r"^[!-~]{1,128}$")]
+ErrorCode = Annotated[StrictStr, Field(pattern=CODE.pattern)]
+Step = Annotated[StrictStr, Field(pattern=r"^[A-Z0-9_]{1,32}$")]
+LeaseSeconds = Annotated[StrictInt, Field(ge=1, le=900)]
+Version = Annotated[StrictInt, Field(ge=0, le=2_147_483_647)]
+
+
+class CanonicalError(ValueError):
+    """Valor fora do JSON canônico. A mensagem nunca cita o valor."""
+
+
+def _string(value: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise CanonicalError("Texto com surrogate isolado") from error
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _encode(value: Any, depth: int) -> str:
+    if depth > MAX_DEPTH:
+        raise CanonicalError("Aninhamento acima do limite")
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if type(value) is int:
+        if abs(value) > MAX_SAFE_INTEGER:
+            raise CanonicalError("Inteiro fora da faixa segura")
+        return str(value)
+    if isinstance(value, str):
+        return _string(value)
+    if isinstance(value, list):
+        return "[" + ",".join(_encode(item, depth + 1) for item in value) + "]"
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise CanonicalError("Chave de objeto precisa ser texto")
+        encoded = {key: _string(key) for key in value}
+        # Ordem por ponto de código = ordem dos bytes UTF-8 (igual ao TypeScript).
+        keys = sorted(value, key=lambda key: key.encode("utf-8"))
+        return "{" + ",".join(f"{encoded[key]}:{_encode(value[key], depth + 1)}" for key in keys) + "}"
+    raise CanonicalError("Tipo fora do JSON canônico (float, Decimal e outros não são aceitos)")
+
+
+def canonical_json(value: Any) -> str:
+    return _encode(value, 0)
+
+
+def job_payload_hash(payload: dict[str, Any], sync_request_id: str | UUID | None) -> str:
+    """sha256(canonical({payload, syncRequestId})), igual ao serviço TypeScript."""
+    envelope = {"payload": payload, "syncRequestId": None if sync_request_id is None else str(sync_request_id)}
+    return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError("Esperado objeto JSON")  # noqa: TRY004 - o Pydantic só converte ValueError
+    if len(canonical_json(value).encode("utf-8")) > MAX_JSON_BYTES:
+        raise ValueError("Objeto JSON acima de 64 KB")
+    return value
+
+
+JsonObject = Annotated[dict[str, Any], BeforeValidator(_json_object)]
+
+
+def _without_top_level_none(data: dict[str, Any]) -> dict[str, Any]:
+    # Não usar exclude_none: ele também removeria null de dentro do payload e mudaria o hash.
+    return {key: value for key, value in data.items() if value is not None}
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    def payload(self) -> dict[str, Any]:
+        return _without_top_level_none(self.model_dump(mode="json"))
+
+
+class JobEnqueueIn(_Strict):
+    kind: JobKind
+    environment: Environment
+    baseCnpj: BaseCnpj
+    idempotencyKey: IdempotencyKey
+    payload_: JsonObject = Field(alias="payload")
+    syncRequestId: UUID | None = None
+    correlationId: CorrelationId | None = None
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    def payload(self) -> dict[str, Any]:
+        return _without_top_level_none(self.model_dump(mode="json", by_alias=True))
+
+
+class JobLease(_Strict):
+    """Lease devolvido pelo claim. A versão é o token de fencing."""
+
+    jobId: UUID
+    owner: WorkerId
+    version: Version
+
+    def holder(self) -> dict[str, Any]:
+        return {"leaseOwner": self.owner, "version": self.version}
+
+    def promotion(self) -> dict[str, Any]:
+        return {"jobId": str(self.jobId), "owner": self.owner, "version": self.version}
+
+
+class JobClaimIn(_Strict):
+    workerId: WorkerId
+    kinds: list[JobKind] = Field(min_length=1, max_length=3)
+    leaseSeconds: LeaseSeconds = 60
+    environment: Environment | None = None
+    baseCnpj: BaseCnpj | None = None
+
+    @model_validator(mode="after")
+    def _unique_kinds(self) -> "JobClaimIn":
+        if len(set(self.kinds)) != len(self.kinds):
+            raise ValueError("Tipo de job repetido")
+        return self
+
+
+class HeartbeatIn(_Strict):
+    leaseSeconds: LeaseSeconds = 60
+
+
+class CheckpointIn(_Strict):
+    step: Step
+    checkpoint: JsonObject | None = None
+    stagingSha256: Sha256 | None = None
+
+
+class CompleteIn(_Strict):
+    result: JsonObject | None = None
+
+
+class FailIn(_Strict):
+    errorCode: ErrorCode
+    retryable: StrictBool
+
+
+class _Out(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
+class JobOut(_Out):
+    """Estado público do job. Nunca inclui payload nem checkpoint."""
+
+    id: str
+    kind: JobKind
+    environment: Environment
+    baseCnpj: str
+    idempotencyKey: str
+    payloadHash: str
+    state: JobState
+    version: int
+    attempts: int
+    maxAttempts: int
+    nextAttemptAt: datetime
+    leaseOwner: str | None = None
+    leaseUntil: datetime | None = None
+    step: str | None = None
+    stagingSha256: str | None = None
+    result: dict[str, Any] | None = None
+    errorCode: str | None = None
+    retryable: bool | None = None
+    finishedAt: datetime | None = None
+    correlationId: str | None = None
+    syncRequestId: str | None = None
+    createdAt: datetime
+    updatedAt: datetime
+
+
+class JobRegistration(JobOut):
+    created: bool
+
+
+class ClaimedJob(JobOut):
+    payload: dict[str, Any]
+    checkpoint: dict[str, Any] | None = None
+
+    def lease(self) -> JobLease:
+        if self.leaseOwner is None:
+            raise ValueError("Job reservado sem lease")
+        return JobLease(jobId=UUID(self.id), owner=self.leaseOwner, version=self.version)
+
+
+# ---- Erro público (pt-BR) e log saneado ----
+
+ERROR_MESSAGES: dict[str, str] = {
+    "INVALID": "Requisição inválida.",
+    "TOO_LARGE": "Conteúdo acima do limite permitido.",
+    "NOT_FOUND": "Job não encontrado neste escopo.",
+    "REQUEST_NOT_FOUND": "Solicitação de sincronização não encontrada.",
+    "SCOPE_MISMATCH": "O job ou a solicitação pertence a outro escopo.",
+    "IDEMPOTENCY_CONFLICT": "A chave de idempotência já foi usada com outro conteúdo.",
+    "REQUEST_HAS_JOB": "Esta solicitação de sincronização já tem um job.",
+    "REQUEST_HAS_BATCH": "Esta solicitação de sincronização já tem um lote registrado.",
+    "LEASE_LOST": "O job foi assumido por outro processo ou o prazo de reserva expirou.",
+    "JOB_ABANDONED": "O job esgotou as tentativas sem concluir.",
+    "INTERNAL": "Falha interna. Informe o identificador de correlação ao suporte.",
+    # SPEC 02A · sincronização com a Receita e envelope de /api/v1/.
+    "QUOTA_EXHAUSTED": "A cota diária de consultas à Receita para este recurso foi atingida. Tente após o horário indicado.",
+    "ABERTURA_INCERTA": (
+        "Não foi possível confirmar se a Receita aceitou a consulta. Ela não será repetida automaticamente; "
+        "verifique com o suporte antes de solicitar de novo."
+    ),
+    "AMBIENTE_NAO_SUPORTADO": "Somente o ambiente de demonstração está disponível nesta versão.",
+    "RFB_REQUISICAO_INVALIDA": "A Receita recusou a solicitação como inválida.",
+    "RFB_NAO_AUTORIZADO": "A Receita recusou a credencial ou o acesso a este recurso.",
+    # SPEC 02D · erros HTTP publicados e token real (ADR 013).
+    "RFB_ACESSO_NEGADO": "A Receita negou o acesso a este recurso para a credencial configurada.",
+    "RFB_LIMITE_REQUISICOES": "A Receita limitou temporariamente as requisições. A consulta será retomada.",
+    "RFB_TOKEN_COTA_ESGOTADA": "O limite de tokens da Receita nesta hora foi atingido. A consulta será retomada.",
+    "RFB_TOKEN_RENOVACAO_EM_CURSO": "Outra renovação de token está em andamento. A consulta será retomada.",
+    "RFB_TOKEN_INDISPONIVEL": "Não foi possível obter o token da Receita agora. A consulta será retomada.",
+    "RFB_TOKEN_RECUSADO": "A Receita recusou a credencial configurada. Verifique a credencial com o suporte.",
+    "RFB_CREDENCIAL_INDISPONIVEL": "A credencial da Receita não está disponível no servidor.",
+    "RAIZ_NAO_SUPORTADA_RFB": "A Receita só aceita raiz de CNPJ com 8 dígitos numéricos.",
+    "ARQUIVO_SCHEMA_INCOMPATIVEL": "O arquivo da Receita não segue o schema oficial e ficou em quarentena.",
+    "RFB_SITUACAO_ERRO": "A Receita informou erro no processamento da consulta.",
+    "RFB_SITUACAO_EXPIRADA": "A consulta expirou na Receita antes da conclusão.",
+    "RFB_PROCESSAMENTO_EXCEDIDO": "A Receita não concluiu a consulta dentro do prazo de acompanhamento.",
+    "UNAUTHENTICATED": "Sessão ausente ou expirada. Entre novamente.",
+    "FORBIDDEN": "Acesso negado para esta operação.",
+    "METHOD_NOT_ALLOWED": "Método não permitido para este recurso.",
+    "SERVICE_UNAVAILABLE": "Serviço temporariamente indisponível. Tente novamente.",
+    "TRANSITION_NOT_ALLOWED": "A sincronização não está em um estado que permita esta ação.",
+    "TICKET_CONFLICT": "O tíquete informado pela Receita já está associado a outra solicitação.",
+    # SPEC 02C · consulta de cobertura.
+    "ESCOPO_SEM_SINCRONIZACAO": "Nenhuma sincronização foi solicitada para este escopo.",
+    "CORTE_FUTURO": "O corte informado está no futuro.",
+    # SPEC 03A · leitura e pré-validação SAP (envio, prévia e worker).
+    "ARQUIVO_EXCEDE_LIMITE": "O arquivo excede o limite de 25 MiB.",
+    "ARQUIVO_DESCOMPACTADO_EXCEDE_LIMITE": "A planilha excede o limite de conteúdo descompactado ou de partes internas.",
+    "FORMATO_NAO_SUPORTADO": "Envie um arquivo CSV (UTF-8) ou XLSX em multipart; XLS, XLSM e XLSB não são aceitos.",
+    "ARQUIVO_CORROMPIDO": "O arquivo não pôde ser lido; gere uma nova exportação.",
+    "ARQUIVO_VAZIO": "O arquivo enviado está vazio.",
+    "CODIFICACAO_INVALIDA": "O arquivo CSV não está em UTF-8.",
+    "CONTEXTO_INVALIDO": "O contexto da importação (escopo, layout, mapeamento, aba ou separador) é inválido.",
+    "IMPORTACAO_NAO_ENCONTRADA": "Importação não encontrada neste escopo.",
+    "BRUTO_SAP_INDISPONIVEL": "O arquivo recebido não está disponível para leitura. Envie-o novamente.",
+    "STAGING_DIVERGENTE": "A leitura do arquivo produziu resultado divergente entre tentativas. Informe o suporte.",
+    # SPEC 03B · confirmação (promoção) do lote SAP e leitura dos lotes.
+    "CHAVE_IDEMPOTENCIA_INVALIDA": "Informe o cabeçalho Idempotency-Key com 1 a 128 caracteres visíveis.",
+    "IMPORTACAO_EM_PROCESSAMENTO": "A importação ainda está em processamento; aguarde a prévia antes de confirmar.",
+    "IMPORTACAO_BLOQUEADA": "A importação tem ocorrências bloqueantes ou falhou e não pode ser confirmada.",
+    "PREVIA_DESATUALIZADA": "A prévia mudou desde a revisão. Consulte a prévia de novo antes de confirmar.",
+    "BASE_DESATUALIZADA": "Outro lote SAP foi confirmado neste escopo depois da sua revisão. Consulte os lotes e revise.",
+    "COMPLEMENTO_SEM_BASE": "Não há lote SAP confirmado para complementar em uma ou mais competências informadas.",
+    "CONTROLES_DIVERGENTES": "Os controles informados (linhas e totais por competência) não conferem com a prévia.",
+    "ABRANGENCIA_INVALIDA": "A abrangência deve incluir todas as competências presentes nos totais da prévia.",
+    "IMPORTACAO_JA_CONFIRMADA": "Esta importação já foi confirmada com outros parâmetros.",
+    "BRUTO_JA_PROMOVIDO": (
+        "Este mesmo arquivo já foi registrado como lote SAP neste escopo. Para corrigir, envie um novo arquivo."
+    ),
+    "SOBREPOSICAO_COMPLEMENTO": (
+        "O complemento repete documentos já existentes no lote vigente; use substituição ou remova as repetições."
+    ),
+    "LOTE_SAP_NAO_ENCONTRADO": "Lote SAP não encontrado neste escopo.",
+    "LOTE_RFB_NAO_ENCONTRADO": "Lote da Receita não encontrado neste escopo.",
+    "CURSOR_INVALIDO": "O cursor de paginação é inválido ou não pertence a esta consulta. Recomece da primeira página.",
+    # SPEC 04A-2a · run persistido da conciliação de débitos.
+    "CONCILIACAO_NAO_ENCONTRADA": "Conciliação não encontrada neste escopo.",
+    "RUN_CONFLICT": (
+        "Já existe uma conciliação com esta mesma entrada e resultado diferente. Informe o identificador de "
+        "correlação ao suporte."
+    ),
+    "CURSOR_INVALID": "O cursor de paginação é inválido ou pertence a outra consulta. Recomece da primeira página.",
+    # SPEC 04A-2b · detalhe de um resultado da conciliação.
+    "RESULTADO_NAO_ENCONTRADO": "Resultado da conciliação não encontrado neste escopo.",
+}
+RETRYABLE_CODES = frozenset({"INTERNAL", "QUOTA_EXHAUSTED", "SERVICE_UNAVAILABLE"})
+
+
+class PublicJobError(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    code: str
+    message: str
+    correlationId: str | None
+    retryable: bool
+
+
+def safe_correlation(value: Any) -> str | None:
+    return value if isinstance(value, str) and CORRELATION.fullmatch(value) else None
+
+
+def public_error(code: str, correlation_id: str | None) -> PublicJobError:
+    """Código desconhecido vira INTERNAL: nada recebido fora do catálogo é ecoado."""
+    known = code if code in ERROR_MESSAGES else "INTERNAL"
+    return PublicJobError(code=known, message=ERROR_MESSAGES[known], correlationId=safe_correlation(correlation_id),
+                          retryable=known in RETRYABLE_CODES)
+
+
+def log_job_failure(operation: str, job_id: str | UUID | None, code: str, correlation_id: str | None) -> None:
+    """Contexto técnico sem payload, chave de idempotência, token ou mensagem do serviço."""
+    logger.warning(
+        "job_operation_failed operation=%s job=%s code=%s correlationId=%s",
+        operation, str(UUID(str(job_id))) if job_id is not None else "-",
+        code if CODE.fullmatch(code) else "UNKNOWN", safe_correlation(correlation_id) or "-",
+    )

@@ -1,0 +1,35 @@
+# Teste de conexão com a Receita (opt-in). Não altera o worker, que continua simulado e sem saída.
+# CBS_RFB_CRED_DIR é uma pasta FORA do repositório com os arquivos client_id e client_secret.
+# Uso: docs/CONEXAO-RFB.md
+services:
+  rfb-check:
+    profiles: ["rfb-real"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    entrypoint: ["/app/.venv/bin/python", "-m", "cbs.rfb_check"]
+    environment:
+      CBS_PERSISTENCE_URL: http://persistence:3001
+      CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
+      CBS_RFB_MODE: real
+      CBS_RFB_REAL_ENABLED: "true"
+      # A documentação publicada só descreve o servidor de produção.
+      CBS_RFB_ENVIRONMENT: producao
+      CBS_RFB_BASE_URL: https://api.receitafederal.gov.br/apuracao-cbs/v2
+      CBS_RFB_TOKEN_URL: https://api.receitafederal.gov.br/token
+      CBS_RFB_API_HOSTS: api.receitafederal.gov.br
+      # Host do armazenamento ainda desconhecido: valor que nunca resolve. Este teste não baixa arquivo.
+      CBS_RFB_DOWNLOAD_HOSTS: download-nao-homologado.invalid
+      CBS_RFB_TOKEN_AUTH: basic
+      CBS_RFB_CREDENTIAL_REF: ${CBS_RFB_CREDENTIAL_REF:-cred-sintetica-01}
+      CBS_RFB_CLIENT_ID_FILE: /run/rfb/client_id
+      CBS_RFB_CLIENT_SECRET_FILE: /run/rfb/client_secret
+    volumes:
+      - ${CBS_RFB_CRED_DIR:?defina a pasta com client_id e client_secret}:/run/rfb:ro
+    depends_on:
+      persistence:
+        condition: service_started
+    networks: [interno, egress]
+
+networks:
+  egress: {}

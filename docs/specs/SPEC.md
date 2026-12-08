@@ -1,0 +1,66 @@
+# SPEC · Índice de desenvolvimento da Apuração Assistida CBS
+
+Extraia o ZIP na raiz do repositório que já contém a harness. No GitHub Copilot do VS Code, comece por este índice em `docs/specs/SPEC.md` e abra a SPEC da entrega escolhida. A numeração mantém a correspondência com as fases 00–07 do starter. As letras identificam entregas menores. A ordem da tabela antecipa a primeira tela 05A para que o Fiscal possa validar o percurso completo de débito assim que o motor estiver pronto.
+
+[Objetivos e níveis de evolução](BND.md) · [Requisitos e layout da planilha](PRD.md) · [Contrato da Receita e fontes oficiais](referencias/api-rfb/00-indice.md) · [Contratos da aplicação e persistência](referencias/contratos-do-projeto.md) · [21 testes de aceite e operação](referencias/aceite-e-operacao.md)
+
+## Ordem de implementação
+
+Leia a coluna **Depende de** antes de iniciar. Todas as dependências listadas se aplicam. Trilhas que compartilham apenas um pré-requisito podem avançar separadamente após seu aceite.
+
+| SPEC | Depende de | Entrega que a próxima etapa recebe |
+| --- | --- | --- |
+| [00 · Reproduzir o starter e fixar a referência fiscal](SPEC-00-baseline.md) | Início | Uma demonstração local reproduzível e uma ficha do caso fiscal A–E. |
+| [01A · Versionar fontes e definir o escopo de dados](SPEC-01A-persistencia.md) | 00 | Contrato de persistência privado e migrations para registrar escopo, fonte e versões. |
+| [01B · Executar jobs recuperáveis](SPEC-01B-jobs.md) | 01A | Fila durável compartilhada por importação, sincronização e cálculo. |
+| [02A · Abrir consultas e acompanhar o tíquete](SPEC-02A-consulta-rfb.md) | 01B | Adaptador oficial de abertura e situação com transporte simulado. |
+| [02B · Baixar e validar os quatro arquivos oficiais](SPEC-02B-download-rfb.md) | 02A | Um bruto validado e um lote promovido para cada feed simulado. |
+| [02C · Reconstruir histórico e declarar cobertura](SPEC-02C-cobertura.md) | 02B | Uma consulta local por matriz, PA e métrica informa cobertura e respectiva evidência. |
+| [02D · Adotar o formato oficial dos arquivos e a autenticação real](SPEC-02D-contrato-oficial.md) | 02B, 02C | Parser dos quatro arquivos no formato publicado pela Receita, schemas oficiais fixados por hash e provedor de token real desligado por padrão. |
+| [02E · Ler sincronizações, lotes e fatos da Receita já gravados](SPEC-02E-leitura-rfb.md) | 02D | Quatro leituras locais (sincronizações, lotes RFB, fatos do lote e última versão conhecida), só demo, sem escrita nem chamada à Receita. |
+| [03A · Ler, mapear e pré-validar CSV e Excel](SPEC-03A-leitura-sap.md) | 01B | Envio de arquivo com prévia e diagnóstico por aba, linha e coluna. |
+| [03B · Confirmar, corrigir e substituir lote SAP](SPEC-03B-promocao-sap.md) | 03A | Lote SAP confirmado com totais, abrangência e origem de cada fato. |
+| [04A · Conciliar débito de saída até o documento](SPEC-04A-motor-debitos.md) | 02C, 03B | Primeiro run auditável de comparação documental. |
+| [05A · Demonstrar o percurso do analista no navegador](SPEC-05A-tela-piloto.md) | 04A | Primeira entrega utilizável de débito com dados sintéticos em Docker. |
+| [04B · Separar créditos por estágio](SPEC-04B-creditos.md) | 04A | Comparadores independentes de apuração, apropriação, utilização e saldo. |
+| [04C · Conciliar pagamentos e recolhimentos por composição](SPEC-04C-financeiro.md) | 04A | Visão financeira por DARF, sequencial e perspectiva RAD/PCONT. |
+| [04D · Tratar divergências e revisar o período](SPEC-04D-fechamento.md) | 04A | Fluxo de tratativas com revisão, fechamento por escopo e comparação de versões. |
+| [05B · Completar a mesa fiscal e exportar evidências](SPEC-05B-dossie.md) | 05A, 04B, 04C, 04D | Mesa de trabalho com fila por responsável, filtros e exportação do run. |
+| [05C · Organizar a navegação e o contexto fiscal da aplicação](SPEC-05C-shell-e-navegacao.md) | 05A | Sidebar, barra de contexto e rotas estáveis com endereço compartilhável. |
+| [05D · Apresentar conciliações e relatórios com dados honestos](SPEC-05D-conciliacoes-e-relatorios.md) | 05C, 02C | Painel de conciliação sobre a fixture e cobertura real em Relatórios. |
+| [05E · Reunir as configurações administrativas](SPEC-05E-configuracoes.md) | 05C | Empresas, chaves, usuários e sistema sobre as APIs existentes. |
+| [05G · Painel de análise de conciliações e menu retrátil](SPEC-05G-painel-analise-conciliacoes.md) | 05C, 05D | Layout do template na análise e navegação lateral por hover. |
+| [06A · Segregar matrizes, perfis e credenciais](SPEC-06A-acessos.md) | 05B | Controle corporativo de identidade, autorização de objetos e operações administrativas. |
+| [06C · Refletir perfis e permissões na interface](SPEC-06C-perfis-na-interface.md) | 05E, 06A | Navegação, ações e rotas diretas coerentes com o perfil, sem substituir o servidor. |
+| [06B · Homologar, restaurar e liberar a operação](SPEC-06B-homologacao.md) | 06A | Decisão de liberação fiscal e técnica documentada para o escopo efetivamente testado. |
+| [07 · Avaliar emissão futura de DARF](SPEC-07-darf-opcional.md) | 06B | Decisão separada sobre geração de guias RAD/PCONT. |
+
+**Contrato da Receita.** A aplicação consome a API descrita em [referencias/api-rfb](referencias/api-rfb/00-indice.md), que prevalece sobre qualquer resumo local. Desde a [02D](SPEC-02D-contrato-oficial.md), parser, simulador e autenticação seguem o formato oficial, ainda sem homologação com a Receita. O motor da 04A opera sobre entrada sintética própria e ainda não lê os fatos oficiais. O que cada regra tem de implementação está em [conformidade](referencias/conformidade-api-rfb.md).
+
+## Marcos e decisão de avanço
+
+| Marco | Demonstração que autoriza avançar |
+| --- | --- |
+| N0 · Cenário fiscal | 00 reproduz o starter e o time conhece o resultado esperado do caso A–E. |
+| N1 · Fontes verificáveis | 01A/01B sustentam as duas trilhas. 02A–02C produzem lotes oficiais simulados e histórico de cobertura. 03A/03B produzem planilha normalizada e confirmada. |
+| N2 · Piloto de débito | 04A + 05A permitem subir a planilha, confrontar por documento, abrir uma diferença e conferir a evidência de ambas as fontes no navegador. |
+| N3 · Operação completa no Docker local | 04B–04D + 05B acrescentam créditos, financeiro, fila de tratativas, revisão e dossiê. A aceitação é feita por métrica habilitada, corte e escopo. |
+| N4 · Operação corporativa | 06A + 06B comprovam isolamento, desempenho, restauração e homologação com SAP real e acesso autorizado à Receita. |
+| N5 · Extensão opcional | 07 avalia a emissão de DARF em processo próprio. O produto de consulta e conciliação está completo no escopo corporativo em N4. |
+
+## Como usar os agentes
+
+1. **Scout · Haiku.** Forneça este índice e a SPEC selecionada. Peça caminhos existentes, contratos a reutilizar, estado dos pré-requisitos e lacunas que exigem validação fiscal.
+2. **Planner · Sonnet.** Forneça o levantamento e a mesma SPEC. Peça o plano de implementação restrito à entrega, com teste positivo, teste de falha, estratégia de recuperação e evidência de aceite.
+3. **Build · Opus.** Forneça o plano aceito e a SPEC. Peça a implementação pela entrada normal do produto e os testes correspondentes. Execute os gates de qualidade e segurança descritos na referência de operação.
+4. **Registre a passagem.** Em `docs/memory/STATE.md`, registre ID, commit, ambiente, testes executados e resultado, evidência sintética, pendências, responsável e SPEC liberada. Uma falha de acesso externo deve ficar distinguível de uma falha no cálculo.
+
+**Primeiro prompt para copiar no Scout**
+
+> Abra docs/specs/SPEC.md e siga a SPEC 00. Compare o starter com o caso A–E do PRD. Indique os arquivos e comandos existentes, as lacunas para a primeira conciliação e o critério verificável de saída da fase. Entregue ao Planner a lista de evidências e dependências da 01A.
+
+## Convenções do projeto
+
+O backend fiscal é Python/FastAPI. A persistência passa pelo serviço TypeScript com Prisma e PostgreSQL. React/TypeScript, shadcn, TanStack Table e Recharts sustentam a mesa fiscal. Usar Docker local e dados sintéticos no MVP. A equipe fiscal homologa a semântica das colunas reais do SAP e a abrangência dos extratos antes do piloto corporativo. As páginas da V360 citadas no BND orientam o tratamento de exceções. Para o contrato externo, prevalece a documentação oficial da Receita indicada nas referências.
+
+Cada SPEC aponta os RF e AT aos quais contribui. Um teste compartilhado pode ser construído em partes. Por exemplo, a tela inicial da 05A comprova navegação, enquanto a 05B completa o cenário AT-20 com registro da causa. O aceite global de cada teste segue a respectiva linha da matriz.

@@ -1,0 +1,140 @@
+{
+  "tiqueteSolicitacao": "sint-oficial-0001-creditos",
+  "ni": "99900001",
+  "niConsumidor": "99900001000100",
+  "geradoEm": "2026-11-12T15:33:43-03:00",
+  "apuracao": [
+    {
+      "pa": "03/2026",
+      "creditos": [
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "SINTETICA-NFE-CREDITO-0001",
+          "emissao": "2026-07-10T09:49:49-03:00",
+          "registro": "2026-03-10T00:37:01.754202-03:00",
+          "atualizacao": "2026-09-14T12:01:32.399788-03:00",
+          "cbs": {
+            "apurado": 3000,
+            "apropriacao": {
+              "apropriado": 3000,
+              "utilizacao": {
+                "utilizado": 3000,
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "SINTETICA-NFE-CREDITO-0002",
+          "emissao": "2026-07-10T09:49:49-03:00",
+          "registro": "2026-03-10T00:37:01.729238-03:00",
+          "atualizacao": "2026-09-14T12:01:32.399788-03:00",
+          "cbs": {
+            "apurado": 3002,
+            "apropriacao": {
+              "apropriado": 3002,
+              "utilizacao": {
+                "utilizado": 884.51,
+                "naoUtilizado": {
+                  "saldoCredor": 0,
+                  "pedidoRessarcimento": 2117.49
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "SINTETICA-NFE-CREDITO-0003",
+          "emissao": "2026-07-10T09:49:49-03:00",
+          "registro": "2026-03-10T00:37:01.617994-03:00",
+          "atualizacao": "2026-09-14T12:01:32.399788-03:00",
+          "cbs": {
+            "apurado": 3001,
+            "apropriacao": {
+              "apropriado": 3001,
+              "utilizacao": {
+                "utilizado": 3001,
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pa": "08/2026",
+      "creditos": [
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "SINTETICA-NFE-CREDITO-0004",
+          "emissao": "2026-07-10T09:49:49-03:00",
+          "registro": "2026-02-10T16:52:27.394639-03:00",
+          "atualizacao": "2026-09-14T12:01:32.399788-03:00",
+          "cbs": {
+            "apurado": 3000,
+            "apropriacao": {
+              "apropriado": 3000,
+              "utilizacao": {
+                "utilizado": 3000,
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "SINTETICA-NFE-CREDITO-0005",
+          "emissao": "2026-07-10T09:49:49-03:00",
+          "registro": "2026-02-10T16:53:08.56165-03:00",
+          "atualizacao": "2026-09-14T12:01:32.399788-03:00",
+          "cbs": {
+            "apurado": 3002,
+            "apropriacao": {
+              "aApropriar": 262.43,
+              "apropriado": 2739.57,
+              "utilizacao": {
+                "utilizado": 2739.57,
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "SINTETICA-NFE-CREDITO-0006",
+          "emissao": "2026-07-10T09:49:49-03:00",
+          "registro": "2026-02-10T16:53:08.519852-03:00",
+          "atualizacao": "2026-09-14T12:01:32.399788-03:00",
+          "cbs": {
+            "apurado": 3001,
+            "apropriacao": {
+              "apropriado": 3001,
+              "utilizacao": {
+                "utilizado": 3001,
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "layout": "sap-rel-1",
+  "baseCnpj": "00123456",
+  "pa": "2027-02",
+  "corte": "2027-03-05T12:00:00Z",
+  "colunaApropriacao": {
+    "significado": "CREDITO_APROPRIADO_CBS",
+    "homologacao": "SINTETICA"
+  },
+  "abrangencia": {
+    "ENTRADA": "COMPLETA",
+    "SAIDA": "COMPLETA"
+  },
+  "linhas": [
+    {
+      "itemId": "E301-1",
+      "chaveAcesso": "35270199900002000100550010000003011700003010",
+      "numeroNf": "301",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900002000100",
+      "valorCbs": "12.00"
+    },
+    {
+      "itemId": "S302-1",
+      "chaveAcesso": "35270100123456000100550010000003021700003020",
+      "numeroNf": "302",
+      "tipoOperacao": "SAIDA",
+      "cnpjParceiro": "99900003000100",
+      "valorCbs": "50.00"
+    }
+  ]
+}

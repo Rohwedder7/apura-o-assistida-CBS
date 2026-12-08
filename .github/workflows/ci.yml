@@ -1,0 +1,64 @@
+name: Harness CBS
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  gates:
+    name: CBS / ${{ matrix.gate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [qualidade, seguranca]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: python -m pip install uv==0.13.9
+      - run: npm ci --no-audit --no-fund
+      - run: python harness/gate.py ${{ matrix.gate }}
+  smoke:
+    name: CBS / docker
+    needs: gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose config --quiet
+      - run: docker compose up -d --build
+      - run: |
+          curl --retry 15 --retry-delay 2 --retry-all-errors -fsS http://127.0.0.1:8080/api/ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/demo/dashboard)" = 401
+          curl -fsS http://127.0.0.1:8080/api/auth/bootstrap | grep -F '"registrationOpen":true'
+          curl -fsS -c /tmp/cbs-cookies -H 'Content-Type: application/json' \
+            -d '{"name":"Admin Sintético","email":"admin@exemplo.test","password":"senha-sintetica-123"}' \
+            http://127.0.0.1:8080/api/auth/register > /dev/null
+          curl -fsS -b /tmp/cbs-cookies http://127.0.0.1:8080/api/demo/dashboard > /tmp/cbs-demo.json
+          python -c 'import json; d=json.load(open("/tmp/cbs-demo.json")); assert d["contagem"]["conciliado"] == 2'
+          curl -fsS http://127.0.0.1:8080/ | grep -F 'Apuração Assistida CBS'
+      - name: SAP 03A upload smoke (synthetic fixture)
+        run: |
+          ctx='{"environment":"demo","baseCnpj":"00123456","layoutVersion":"sap-sint-1","localidade":"pt-BR","mapeamento":{"cnpj_base":"cnpj_base","competencia":"competencia","chave_documento":"chave","valor":"cbs_valor"},"linhaCabecalho":1,"separador":";"}'
+          curl -fsS -b /tmp/cbs-cookies -F 'arquivo=@fixtures/sap-saidas.demo.csv;type=text/csv' --form-string "contexto=$ctx" \
+            http://127.0.0.1:8080/api/v1/importacoes > /tmp/cbs-sap.json
+          id=$(python -c 'import json; print(json.load(open("/tmp/cbs-sap.json"))["importId"])')
+          for _ in $(seq 1 30); do
+            curl -fsS -b /tmp/cbs-cookies "http://127.0.0.1:8080/api/v1/importacoes/$id/previa?environment=demo&baseCnpj=00123456" > /tmp/cbs-previa.json
+            grep -qF '"situacao":"PROCESSANDO"' /tmp/cbs-previa.json || break
+            sleep 2
+          done
+          python -c 'import json; d=json.load(open("/tmp/cbs-previa.json")); assert d["situacao"] == "VALIDADO", d["situacao"]; assert d["podeConfirmar"] is True'
+          head -c 27262977 /dev/zero > /tmp/cbs-grande.csv
+          test "$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/cbs-cookies -F 'arquivo=@/tmp/cbs-grande.csv;type=text/csv' --form-string "contexto=$ctx" http://127.0.0.1:8080/api/v1/importacoes)" = 413
+      - name: Conciliação 04A smoke (synthetic data)
+        run: python3 harness/smoke_conciliacao.py http://127.0.0.1:8080
+      - name: Receita 02D smoke (simulador, formato oficial, dados sintéticos)
+        run: python3 harness/smoke_rfb.py http://127.0.0.1:8080
+      - if: always()
+        run: docker compose down -v

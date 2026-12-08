@@ -1,0 +1,26 @@
+{
+  "tiqueteSolicitacao": "sint-rel-00999999-debitos",
+  "ni": "00999999",
+  "niConsumidor": "00999999000100",
+  "geradoEm": "2027-02-05T11:00:00Z",
+  "apuracao": [
+    {
+      "pa": "01/2027",
+      "debitos": [
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270100999999000100550010000004011700004010",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 10,
+            "extinto": 10,
+            "saldoDevedor": 0
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+"""Envelope de erro e correlationId de /api/v1/ (SPEC 02A, ADR 006).
+
+Toda resposta sob /api/v1/ leva X-Correlation-Id. Erros saem como {code, message (pt-BR), correlationId, retryable}
+(+ nextEligibleAt só em QUOTA_EXHAUSTED), inclusive 401/403/404/405 e validação. Rotas legadas /api/... mantêm
+{"detail"}. Nada recebido é ecoado: o código vem do catálogo de cbs.jobs e o correlationId só é aceito no formato seguro.
+"""
+import uuid
+from datetime import datetime
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+from cbs.jobs import public_error, safe_correlation
+
+V1_PREFIX = "/api/v1/"
+STATUS_CODES = {
+    401: "UNAUTHENTICATED", 403: "FORBIDDEN", 404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED", 409: "INTERNAL",
+    422: "INVALID", 503: "SERVICE_UNAVAILABLE",
+}
+
+
+def is_v1(path: str) -> bool:
+    return path.startswith(V1_PREFIX) or path == V1_PREFIX.rstrip("/")
+
+
+def assign_correlation(request: Request) -> str:
+    """Aceita X-Correlation-Id no formato ^[A-Za-z0-9._:-]{1,64}$; senão gera um UUID. Guarda no escopo."""
+    value = safe_correlation(request.headers.get("x-correlation-id")) or str(uuid.uuid4())
+    request.state.correlation_id = value
+    return value
+
+
+def correlation_of(request: Request) -> str:
+    value = getattr(request.state, "correlation_id", None)
+    return value if isinstance(value, str) else assign_correlation(request)
+
+
+def error_response(
+    request: Request, status: int, code: str, next_eligible_at: datetime | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    correlation = correlation_of(request)
+    error = public_error(code, correlation)
+    content: dict[str, object] = {
+        "code": error.code, "message": error.message, "correlationId": correlation, "retryable": error.retryable,
+    }
+    if error.code == "QUOTA_EXHAUSTED" and next_eligible_at is not None:
+        content["nextEligibleAt"] = next_eligible_at.isoformat().replace("+00:00", "Z")
+    return JSONResponse(content, status_code=status, headers={**(headers or {}), "X-Correlation-Id": correlation})
+
+
+def status_code_error(request: Request, status: int) -> JSONResponse:
+    return error_response(request, status, STATUS_CODES.get(status, "INTERNAL"))

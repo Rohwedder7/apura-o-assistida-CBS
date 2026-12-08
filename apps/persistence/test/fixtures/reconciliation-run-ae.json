@@ -1,0 +1,198 @@
+{
+ "environment": "demo",
+ "baseCnpj": "00123456",
+ "pa": "2027-01",
+ "corte": "2027-02-10T12:00:00Z",
+ "layout": "sap-sint-1",
+ "regraVersao": "debito-normal-v1",
+ "tolerancia": "0.00",
+ "agregacao": {
+  "DEBITO_APURADO": "N1_ITENS_DISTINTOS"
+ },
+ "manifestSha256": "786f4045237cae87427c2b4c9ec7ac034efa068e68d72800abebe341911a2c4c",
+ "inputSha256": "bdb095887667ca9d64fd8435ab18fa798bef40d947eb74d0fc19b857acacd744",
+ "runKeySha256": "a6ce4a4cb78e08f031bb55b7ea8f00429987eed199084a80436b60f4bb4176f6",
+ "resultHash": "beacb1a03cd2c7bd8eaf8c0c36f9eb194da023b9c5b395d293d14f664ac3d574",
+ "evidenceKind": "SINTETICA_SOFTWARE",
+ "coverageOrigin": "INJETADA",
+ "itemCounts": {
+  "rfb": 4,
+  "sap": 5
+ },
+ "contagens": {
+  "grupos": 5,
+  "pares": 3,
+  "conciliados": 2,
+  "divergentes": 1,
+  "dentroDaTolerancia": 0,
+  "unilaterais": 2,
+  "porStatus": {
+   "CONCILIADO": 2,
+   "DIVERGENTE": 1,
+   "DENTRO_DA_TOLERANCIA": 0,
+   "SO_RECEITA": 1,
+   "SO_SAP": 1,
+   "AMBIGUO": 0,
+   "COBERTURA_PENDENTE": 0,
+   "NAO_COMPARAVEL": 0
+  }
+ },
+ "ponte": {
+  "totalSap": "235.10",
+  "totalRfb": "250.00",
+  "diferencaTotais": "-14.90",
+  "somaDeltasPares": "0.10",
+  "somaSoSap": "35.00",
+  "somaSoReceita": "-50.00",
+  "ponteCalculada": "-14.90",
+  "fecha": true,
+  "naoElegiveis": []
+ },
+ "findingCount": 5,
+ "findings": [
+  {
+   "ordinal": 1,
+   "pa": "2027-01",
+   "natureza": "DEBITO",
+   "modelo": "55",
+   "origem": "0",
+   "chave": "35270100123456000100550010000000011000000010",
+   "metrica": "DEBITO_APURADO",
+   "status": "CONCILIADO",
+   "motivo": null,
+   "ladoObservado": null,
+   "rfb": "100.00",
+   "sap": "100.00",
+   "delta": "0.00",
+   "efeitoPonte": "0.00",
+   "composicao": {
+    "rfb": [
+     {
+      "itemId": "rfb-A-1",
+      "valor": "100.00"
+     }
+    ],
+    "sap": [
+     {
+      "itemId": "sap-A-1",
+      "valor": "60.00"
+     },
+     {
+      "itemId": "sap-A-2",
+      "valor": "40.00"
+     }
+    ]
+   }
+  },
+  {
+   "ordinal": 2,
+   "pa": "2027-01",
+   "natureza": "DEBITO",
+   "modelo": "55",
+   "origem": "0",
+   "chave": "35270100123456000100550010000000021000000020",
+   "metrica": "DEBITO_APURADO",
+   "status": "DIVERGENTE",
+   "motivo": null,
+   "ladoObservado": null,
+   "rfb": "80.00",
+   "sap": "80.10",
+   "delta": "0.10",
+   "efeitoPonte": "0.10",
+   "composicao": {
+    "rfb": [
+     {
+      "itemId": "rfb-B-1",
+      "valor": "80.00"
+     }
+    ],
+    "sap": [
+     {
+      "itemId": "sap-B-1",
+      "valor": "80.10"
+     }
+    ]
+   }
+  },
+  {
+   "ordinal": 3,
+   "pa": "2027-01",
+   "natureza": "DEBITO",
+   "modelo": "55",
+   "origem": "0",
+   "chave": "35270100123456000100550010000000031000000030",
+   "metrica": "DEBITO_APURADO",
+   "status": "SO_SAP",
+   "motivo": null,
+   "ladoObservado": null,
+   "rfb": null,
+   "sap": "35.00",
+   "delta": null,
+   "efeitoPonte": "35.00",
+   "composicao": {
+    "rfb": [],
+    "sap": [
+     {
+      "itemId": "sap-C-1",
+      "valor": "35.00"
+     }
+    ]
+   }
+  },
+  {
+   "ordinal": 4,
+   "pa": "2027-01",
+   "natureza": "DEBITO",
+   "modelo": "55",
+   "origem": "0",
+   "chave": "35270100123456000100550010000000041000000040",
+   "metrica": "DEBITO_APURADO",
+   "status": "SO_RECEITA",
+   "motivo": null,
+   "ladoObservado": null,
+   "rfb": "50.00",
+   "sap": null,
+   "delta": null,
+   "efeitoPonte": "-50.00",
+   "composicao": {
+    "rfb": [
+     {
+      "itemId": "rfb-D-1",
+      "valor": "50.00"
+     }
+    ],
+    "sap": []
+   }
+  },
+  {
+   "ordinal": 5,
+   "pa": "2027-01",
+   "natureza": "DEBITO",
+   "modelo": "55",
+   "origem": "0",
+   "chave": "35270100123456000100550010000000051000000050",
+   "metrica": "DEBITO_APURADO",
+   "status": "CONCILIADO",
+   "motivo": null,
+   "ladoObservado": null,
+   "rfb": "20.00",
+   "sap": "20.00",
+   "delta": "0.00",
+   "efeitoPonte": "0.00",
+   "composicao": {
+    "rfb": [
+     {
+      "itemId": "rfb-E-1",
+      "valor": "20.00"
+     }
+    ],
+    "sap": [
+     {
+      "itemId": "sap-E-1",
+      "valor": "20.00"
+     }
+    ]
+   }
+  }
+ ]
+}

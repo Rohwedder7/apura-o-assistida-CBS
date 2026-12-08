@@ -1,0 +1,9 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {"label": "CBS · Instalar dependências JS", "type": "shell", "command": "npm ci", "problemMatcher": []},
+    {"label": "CBS · Verificar harness", "type": "shell", "command": "python harness/verify.py", "problemMatcher": []},
+    {"label": "CBS · Gate de qualidade", "type": "shell", "command": "python harness/gate.py qualidade", "problemMatcher": []},
+    {"label": "CBS · Gate de segurança", "type": "shell", "command": "python harness/gate.py seguranca", "problemMatcher": []}
+  ]
+}

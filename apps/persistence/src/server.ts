@@ -1,0 +1,100 @@
+import { timingSafeEqual } from "node:crypto";
+import Fastify, { type FastifyInstance } from "fastify";
+import type { PrismaClient } from "./generated/client.js";
+import { registerRoutes } from "./routes.js";
+import { DEFAULT_QUOTA, type QuotaOptions, validateQuota } from "./syncs.js";
+
+export interface ServerOptions {
+  prisma: PrismaClient;
+  serviceToken: string;
+  secretKey: Buffer;
+  /** Cota diária de abertura na Receita (SPEC 02A). Padrão: America/Sao_Paulo, 2 por bucket. */
+  quota?: QuotaOptions;
+}
+
+/** Monta o Fastify sem abrir porta, para o processo principal e para os testes. */
+export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_QUOTA }: ServerOptions): FastifyInstance {
+  // Valida antes de montar: fuso ou limite inválidos impedem o boot.
+  const quotaOptions = validateQuota(quota);
+  const server = Fastify({ logger: false, bodyLimit: 16 * 1024 });
+  server.setErrorHandler((error: { validation?: unknown; statusCode?: number }, _request, reply) => {
+    // Nunca devolve mensagens internas, que podem citar valores de entrada.
+    if (error.validation) return reply.code(400).send({ code: "INVALID" });
+    if (error.statusCode === 413) return reply.code(413).send({ code: "TOO_LARGE" });
+    if (error.statusCode === 400 || error.statusCode === 415) return reply.code(400).send({ code: "INVALID" });
+    return reply.code(500).send({ code: "INTERNAL" });
+  });
+  const expected = Buffer.from(`Bearer ${serviceToken}`);
+  server.addHook("onRequest", async (request, reply) => {
+    const provided = Buffer.from(request.headers.authorization ?? "");
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+      return reply.code(401).send({ code: "UNAUTHORIZED" });
+    }
+  });
+
+  server.get("/internal/v1/readiness", async (_request, reply) => {
+    try {
+      // As consultas também verificam se as migrations foram aplicadas (coluna ausente = 503).
+      // SPEC 02A/02B: colunas novas de SyncRequest e tabela QuotaReservation.
+      await prisma.syncRequest.findFirst({
+        select: { id: true, etaSeconds: true, errorCode: true, remoteOpenedAt: true, concludedAt: true },
+      });
+      // SPEC 02D-1: orçamento de tokens e codigoErro remoto (migration 202612070001).
+      await prisma.syncRequest.findFirst({ select: { id: true, remoteErrorCode: true, rejectionPath: true, rejectedSha256: true } });
+      // SPEC 02D-3: forma oficial dos fatos (migration 202612070002).
+      await prisma.rfbFactVersion.findFirst({
+        select: {
+          id: true, origem: true, documento: true, documentKey: true, tipo: true, numeroDarf: true, sequencial: true,
+          perspective: true, sourcePointer: true, valueSource: true, attributes: true,
+        },
+      });
+      await prisma.rfbTokenReservation.findFirst({
+        select: { id: true, environment: true, credentialRef: true, holder: true, outcome: true, reservedAt: true },
+      });
+      await prisma.quotaReservation.findFirst({
+        select: { id: true, bucketDate: true, quotaTz: true, slot: true, outcome: true, suspendedUntil: true },
+      });
+      await prisma.sourceBatch.findFirst({
+        select: { id: true, environment: true, baseCnpj: true, origin: true, version: true, rawRef: true, rawBytes: true },
+      });
+      await prisma.sourceBatchItem.findFirst({ select: { id: true, itemKey: true, amount: true } });
+      await prisma.sapImport.findFirst({ select: { id: true, layoutVersion: true, version: true } });
+      // SPEC 02C: fatos versionados e declaração de cobertura (migration 202612050002).
+      await prisma.rfbFactVersion.findFirst({ select: { id: true, pa: true, metric: true, knownAt: true, versionSeq: true } });
+      await prisma.feedCoverage.findFirst({ select: { id: true, seq: true, state: true, validFrom: true, validTo: true } });
+      // SPEC 03A: rascunho SAP, staging e inconsistências (migration 202612050003).
+      await prisma.sapImportDraft.findFirst({
+        select: { id: true, optionsSha256: true, state: true, jobId: true, stagingSha256: true, totals: true },
+      });
+      await prisma.sapImportRow.findFirst({ select: { id: true, ordinal: true, status: true, amount: true, metric: true } });
+      await prisma.sapImportIssue.findFirst({ select: { id: true, ordinal: true, code: true, severity: true } });
+      // SPEC 03B: lote SAP promovido, fatos e abrangência (migration 202612050004).
+      await prisma.sapImport.findFirst({
+        select: {
+          id: true, draftId: true, previousId: true, keySha256: true, requestSha256: true, mode: true, promotedAt: true,
+          factCount: true, repeatedKeys: true, controls: true,
+        },
+      });
+      await prisma.sapFact.findFirst({ select: { id: true, importId: true, rowId: true, pa: true, amount: true } });
+      await prisma.sapCoverage.findFirst({ select: { importId: true, competencias: true, branches: true, verified: true } });
+      // SPEC 04A-2a: run persistido do motor de débitos (migration 202612050005).
+      await prisma.reconciliationRun.findFirst({
+        select: { id: true, runKeySha256: true, resultHash: true, evidenceKind: true, coverageOrigin: true, findingCount: true },
+      });
+      await prisma.reconciliationFinding.findFirst({ select: { id: true, runId: true, ordinal: true, status: true, delta: true } });
+      // SPEC 01B: fila de jobs (migration 202612040003).
+      await prisma.job.findFirst({
+        select: {
+          id: true, state: true, version: true, leaseOwner: true, leaseUntil: true, payloadHash: true, stagingSha256: true,
+          syncRequestId: true,
+        },
+      });
+      return { status: "ready" };
+    } catch {
+      return reply.code(503).send({ status: "unavailable" });
+    }
+  });
+
+  registerRoutes(server, prisma, secretKey, quotaOptions);
+  return server;
+}

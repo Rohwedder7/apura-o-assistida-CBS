@@ -1,0 +1,250 @@
+{
+  "version": 1,
+  "source": "docs/specs/referencias/aceite-e-operacao.md",
+  "descricao": "Registro declarativo dos 21 testes de aceite. status: pendente | implementado | validado. teste: null, caminho ou lista de caminhos de arquivos de teste que citam o ID. Validado por harness/check_acceptance.py.",
+  "tests": [
+    {
+      "id": "AT-01",
+      "titulo": "Contexto",
+      "rf": [
+        "RF-01"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-02",
+      "titulo": "Equivalência",
+      "rf": [
+        "RF-02",
+        "RF-03"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_sap_import.py",
+        "apps/api/tests/test_importacoes_api.py",
+        "apps/api/tests/test_sap_worker.py"
+      ]
+    },
+    {
+      "id": "AT-03",
+      "titulo": "Rejeição",
+      "rf": [
+        "RF-02",
+        "RF-04"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_sap_import.py",
+        "apps/api/tests/test_importacoes_api.py",
+        "apps/api/tests/test_sap_worker.py",
+        "apps/persistence/test/sap.db.test.mjs"
+      ]
+    },
+    {
+      "id": "AT-04",
+      "titulo": "Idempotência SAP",
+      "rf": [
+        "RF-04",
+        "RF-12"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/persistence/test/sap-promocao.db.test.mjs",
+        "apps/persistence/test/sapLots.validation.test.mjs",
+        "apps/api/tests/test_confirmacoes_api.py",
+        "apps/api/tests/test_coverage_sap.py",
+        "apps/api/tests/test_sap_lots_contract.py"
+      ]
+    },
+    {
+      "id": "AT-05",
+      "titulo": "Ciclo oficial",
+      "rf": [
+        "RF-05"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_rfb_download.py",
+        "apps/api/tests/test_sync_worker.py",
+        "apps/persistence/test/download.db.test.mjs"
+      ]
+    },
+    {
+      "id": "AT-06",
+      "titulo": "Recuperação",
+      "rf": [
+        "RF-05",
+        "RF-06"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_rfb_download.py",
+        "apps/api/tests/test_sync_worker.py",
+        "apps/api/tests/test_rawstore.py",
+        "apps/persistence/test/download.db.test.mjs",
+        "apps/persistence/test/migration.db.test.mjs"
+      ]
+    },
+    {
+      "id": "AT-07",
+      "titulo": "Cota",
+      "rf": [
+        "RF-05"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/persistence/test/syncs.db.test.mjs",
+        "apps/api/tests/test_sync_worker.py"
+      ]
+    },
+    {
+      "id": "AT-08",
+      "titulo": "Cobertura",
+      "rf": [
+        "RF-06",
+        "RF-13"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_coverage.py",
+        "apps/api/tests/test_cobertura_api.py",
+        "apps/api/tests/test_sync_worker.py",
+        "apps/persistence/test/coverage.db.test.mjs"
+      ]
+    },
+    {
+      "id": "AT-09",
+      "titulo": "Débitos",
+      "rf": [
+        "RF-07",
+        "RF-10"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-10",
+      "titulo": "Identidade",
+      "rf": [
+        "RF-07",
+        "RF-10"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-11",
+      "titulo": "Crédito",
+      "rf": [
+        "RF-08"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-12",
+      "titulo": "Financeiro",
+      "rf": [
+        "RF-09"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-13",
+      "titulo": "Tratativa",
+      "rf": [
+        "RF-11",
+        "RF-13"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-14",
+      "titulo": "Reprocessamento",
+      "rf": [
+        "RF-12",
+        "RF-13"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_coverage.py",
+        "apps/persistence/test/coverage.db.test.mjs"
+      ]
+    },
+    {
+      "id": "AT-15",
+      "titulo": "Autorização",
+      "rf": [
+        "RF-14",
+        "RF-16"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-16",
+      "titulo": "Performance",
+      "rf": [
+        "RF-15"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-17",
+      "titulo": "Exportação",
+      "rf": [
+        "RF-10",
+        "RF-16"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-18",
+      "titulo": "Emissão",
+      "rf": [
+        "RF-17"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-19",
+      "titulo": "Versão de schema",
+      "rf": [
+        "RF-05",
+        "RF-06"
+      ],
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_rfb_feeds.py"
+      ]
+    },
+    {
+      "id": "AT-20",
+      "titulo": "Navegação",
+      "rf": [
+        "RF-01",
+        "RF-10",
+        "RF-11"
+      ],
+      "status": "pendente",
+      "teste": null
+    },
+    {
+      "id": "AT-21",
+      "titulo": "Ajustes e arredondamento",
+      "rf": [
+        "RF-03",
+        "RF-07",
+        "RF-08"
+      ],
+      "status": "pendente",
+      "teste": null
+    }
+  ]
+}

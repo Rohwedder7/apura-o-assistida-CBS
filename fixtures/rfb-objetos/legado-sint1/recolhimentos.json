@@ -1,0 +1,20 @@
+{
+  "tiqueteSolicitacao": "sim-ciclo-000000000000000000000000",
+  "ni": "SIMCICLO",
+  "geradoEm": "2026-12-04T10:00:00Z",
+  "registros": [
+    {
+      "idDocumento": "000REC001",
+      "valor": "90.10"
+    },
+    {
+      "idDocumento": "000REC002",
+      "valor": "0.00"
+    },
+    {
+      "idDocumento": "000REC003",
+      "valor": "1000.00"
+    }
+  ],
+  "niConsumidor": "PROCURA1"
+}

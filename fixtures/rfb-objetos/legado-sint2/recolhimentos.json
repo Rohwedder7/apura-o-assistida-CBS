@@ -1,0 +1,27 @@
+{
+  "tiqueteSolicitacao": "sim-ciclo-000000000000000000000000",
+  "ni": "SIMCICLO",
+  "geradoEm": "2026-12-04T10:00:00Z",
+  "registros": [
+    {
+      "idDocumento": "000REC001",
+      "valor": "90.10",
+      "pa": "2026-11",
+      "metrica": "RECOLHIMENTO_PRINCIPAL"
+    },
+    {
+      "idDocumento": "000REC002",
+      "valor": "0.00",
+      "pa": "2026-11",
+      "metrica": "RECOLHIMENTO_JUROS"
+    },
+    {
+      "idDocumento": "000REC003",
+      "valor": "1000.00",
+      "pa": "2026-11",
+      "metrica": "RECOLHIMENTO_TOTAL",
+      "atualizadoEm": "2026-12-03T18:00:00Z"
+    }
+  ],
+  "niConsumidor": "PROCURA1"
+}

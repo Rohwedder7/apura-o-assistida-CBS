@@ -1,0 +1,664 @@
+{
+  "version": 1,
+  "installedFor": "GitHub Copilot project scope (.github/skills); mirrored for Claude Code (.claude/skills)",
+  "sources": [
+    {
+      "id": "superpowers",
+      "repo": "https://github.com/obra/superpowers",
+      "sha": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/superpowers-LICENSE",
+      "skills": [
+        {
+          "name": "writing-plans",
+          "upstreamPath": "skills/writing-plans",
+          "installedPaths": [
+            ".github/skills/writing-plans",
+            ".claude/skills/writing-plans"
+          ],
+          "treeSha256": "6cb1123ed2ff99abedd8bbc5e604698b1809f013d7f580a480517694cfce9a61",
+          "fileCount": 1,
+          "required": [],
+          "patches": []
+        },
+        {
+          "name": "test-driven-development",
+          "upstreamPath": "skills/test-driven-development",
+          "installedPaths": [
+            ".github/skills/test-driven-development",
+            ".claude/skills/test-driven-development"
+          ],
+          "treeSha256": "96bf498ce15ec758e9bd058bddf8eed88fdcb38b439ecfa216316f1bdce0a033",
+          "fileCount": 2,
+          "required": [
+            "writing-good-tests.md"
+          ],
+          "patches": []
+        },
+        {
+          "name": "systematic-debugging",
+          "upstreamPath": "skills/systematic-debugging",
+          "installedPaths": [
+            ".github/skills/systematic-debugging",
+            ".claude/skills/systematic-debugging"
+          ],
+          "treeSha256": "7c23b12765e4b8c57124a04771a79871378795df69b40c53034245f02db53606",
+          "fileCount": 6,
+          "required": [
+            "condition-based-waiting.md",
+            "defense-in-depth.md",
+            "root-cause-tracing.md"
+          ],
+          "patches": []
+        },
+        {
+          "name": "verification-before-completion",
+          "upstreamPath": "skills/verification-before-completion",
+          "installedPaths": [
+            ".github/skills/verification-before-completion",
+            ".claude/skills/verification-before-completion"
+          ],
+          "treeSha256": "805cb57e201e9d1c8646bc877d35a8b5984201e346cf56f58d3007af2d179569",
+          "fileCount": 1,
+          "required": [],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "awesome-copilot",
+      "repo": "https://github.com/github/awesome-copilot",
+      "sha": "43a11657b19afaa96568f4736a14f80583b8f583",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/awesome-copilot-LICENSE",
+      "skills": [
+        {
+          "name": "pytest-coverage",
+          "upstreamPath": "skills/pytest-coverage",
+          "installedPaths": [
+            ".github/skills/pytest-coverage",
+            ".claude/skills/pytest-coverage"
+          ],
+          "treeSha256": "25d862f71c276e9e6a6f1a66245cf25f7cad25a3c8acac40960f9146ad47c1a9",
+          "fileCount": 1,
+          "required": [],
+          "patches": []
+        },
+        {
+          "name": "javascript-typescript-jest",
+          "upstreamPath": "skills/javascript-typescript-jest",
+          "installedPaths": [
+            ".github/skills/javascript-typescript-jest",
+            ".claude/skills/javascript-typescript-jest"
+          ],
+          "treeSha256": "4c30ed4a36603679c526ef5e66b88f15e70ee275aa21048219038ec58eb893e1",
+          "fileCount": 1,
+          "required": [],
+          "patches": []
+        },
+        {
+          "name": "security-review",
+          "upstreamPath": "skills/security-review",
+          "installedPaths": [
+            ".github/skills/security-review",
+            ".claude/skills/security-review"
+          ],
+          "treeSha256": "e42ef3c95e8846732cae87e7febe82dc1686c07cb904826e25e5e16302f79a4b",
+          "fileCount": 6,
+          "required": [
+            "references/language-patterns.md",
+            "references/report-format.md",
+            "references/secret-patterns.md",
+            "references/vuln-categories.md",
+            "references/vulnerable-packages.md"
+          ],
+          "patches": [
+            {
+              "path": "references/vuln-categories.md",
+              "reason": "Substituição do marcador PEM de exemplo por texto sintético para satisfazer o scanner de segredos."
+            }
+          ]
+        },
+        {
+          "name": "poka-yoke",
+          "upstreamPath": "skills/poka-yoke",
+          "installedPaths": [
+            ".github/skills/poka-yoke",
+            ".claude/skills/poka-yoke"
+          ],
+          "treeSha256": "e0501d782cd6d8348ba7bf5da1b27182ff0410f2f99cc4729a3fa5fdba5373dd",
+          "fileCount": 6,
+          "required": [
+            "references/hazard-catalog.md",
+            "references/lang-python.md",
+            "references/lang-typescript.md",
+            "scripts/detect_hazards.py"
+          ],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "prisma-skills",
+      "repo": "https://github.com/prisma/skills",
+      "sha": "8bc720f16102b3acce16e789c027f19b26492e87",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/prisma-skills-LICENSE",
+      "skills": [
+        {
+          "name": "prisma-cli",
+          "upstreamPath": "prisma-cli",
+          "installedPaths": [
+            ".github/skills/prisma-cli",
+            ".claude/skills/prisma-cli"
+          ],
+          "treeSha256": "c70f6eae3944dfdd14692b0c18870d57bde2f5d19fc43c8675aaf39f579007cc",
+          "fileCount": 21,
+          "required": [
+            "references/agent-safety.md",
+            "references/migrate-deploy.md",
+            "references/migrate-status.md",
+            "references/validate.md"
+          ],
+          "patches": []
+        },
+        {
+          "name": "prisma-client-api",
+          "upstreamPath": "prisma-client-api",
+          "installedPaths": [
+            ".github/skills/prisma-client-api",
+            ".claude/skills/prisma-client-api"
+          ],
+          "treeSha256": "39112a68478c751d374027962b7a0ea42a24f8401402efb6601793f86267cf6d",
+          "fileCount": 9,
+          "required": [
+            "references/client-methods.md",
+            "references/model-queries.md",
+            "references/transactions.md"
+          ],
+          "patches": []
+        },
+        {
+          "name": "prisma-orm-setup",
+          "upstreamPath": "prisma-orm-setup",
+          "installedPaths": [
+            ".github/skills/prisma-orm-setup",
+            ".claude/skills/prisma-orm-setup"
+          ],
+          "treeSha256": "cfec908309ad5e3efefb4670baf310311a6a2504cd70420b4d12617912433abd",
+          "fileCount": 9,
+          "required": [
+            "references/v7-client-setup.md",
+            "references/v7-postgresql.md"
+          ],
+          "patches": []
+        },
+        {
+          "name": "prisma-upgrade-v7",
+          "upstreamPath": "prisma-upgrade-v7",
+          "installedPaths": [
+            ".github/skills/prisma-upgrade-v7",
+            ".claude/skills/prisma-upgrade-v7"
+          ],
+          "treeSha256": "937f72a5a03486c8328feb057484e8e48089b4149bbdf90d5ad8837b999023c8",
+          "fileCount": 8,
+          "required": [
+            "references/driver-adapters.md",
+            "references/prisma-config.md",
+            "references/schema-changes.md"
+          ],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "figma-mcp-server-guide",
+      "repo": "https://github.com/figma/mcp-server-guide",
+      "sha": "32148902b8b40873145127839ed5bd8df8d48e4f",
+      "license": "none-detected",
+      "licenseFile": null,
+      "vendored": false,
+      "skills": [
+        {
+          "name": "figma-design-to-code",
+          "upstreamPath": "skills/figma-design-to-code",
+          "installedPaths": [
+            ".github/skills/figma-design-to-code",
+            ".claude/skills/figma-design-to-code"
+          ],
+          "treeSha256": "48bce31e8b9266387b5a58055b7f3960970c6bd179c028d03d69d1b9cdbcf311",
+          "fileCount": 1,
+          "required": [],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "shadcn-ui",
+      "repo": "https://github.com/shadcn-ui/ui",
+      "sha": "4057453399be6b9737a1645da46a78acc415c93a",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/shadcn-skills-LICENSE.md",
+      "skills": [
+        {
+          "name": "shadcn",
+          "upstreamPath": "skills/shadcn",
+          "installedPaths": [
+            ".github/skills/shadcn",
+            ".claude/skills/shadcn"
+          ],
+          "treeSha256": "bfcda4b98dc7156d6bac189287321c2c290e68553e1a94cc89bbe8a71e1bb658",
+          "fileCount": 22,
+          "required": [
+            "cli.md",
+            "mcp.md",
+            "customization.md",
+            "rules/composition.md",
+            "rules/forms.md",
+            "rules/styling.md",
+            "rules/ui-sdk.md"
+          ],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "vercel-agent-skills",
+      "repo": "https://github.com/vercel-labs/agent-skills",
+      "sha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/vercel-agent-skills-NOTICE.md",
+      "skills": [
+        {
+          "name": "vercel-react-best-practices",
+          "upstreamPath": "skills/react-best-practices",
+          "installedPaths": [
+            ".github/skills/vercel-react-best-practices",
+            ".claude/skills/vercel-react-best-practices"
+          ],
+          "treeSha256": "58651bb3d26f089104a59985c158d8a6da9cad21823d5b7d99f7793233546e99",
+          "fileCount": 76,
+          "required": [
+            "AGENTS.md",
+            "rules/_sections.md"
+          ],
+          "patches": []
+        },
+        {
+          "name": "web-design-guidelines",
+          "upstreamPath": "skills/web-design-guidelines",
+          "installedPaths": [
+            ".github/skills/web-design-guidelines",
+            ".claude/skills/web-design-guidelines"
+          ],
+          "treeSha256": "258c911174811d2652068ec94573dade29b6499fff09754e010303415cedd1bb",
+          "fileCount": 2,
+          "required": [
+            "references/command.md"
+          ],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "vercel-web-interface-guidelines",
+      "repo": "https://github.com/vercel-labs/web-interface-guidelines",
+      "sha": "434b7f91364665f2f733b310ec54809bf8f37937",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/web-design-guidelines-LICENSE",
+      "skills": []
+    },
+    {
+      "id": "anthropic-skills",
+      "repo": "https://github.com/anthropics/skills",
+      "sha": "6e83444ffacecd38b93d1be8381967de84a427f6",
+      "license": "custom-in-skill",
+      "licenseFile": "third-party/skills-licenses/frontend-design-LICENSE.txt",
+      "skills": [
+        {
+          "name": "frontend-design",
+          "upstreamPath": "skills/frontend-design",
+          "installedPaths": [
+            ".github/skills/frontend-design",
+            ".claude/skills/frontend-design"
+          ],
+          "treeSha256": "8525fd9ee0a66cc6e5ad76d1cb01bd02b4e1a74a31e2489bc3afc7c3dc263e07",
+          "fileCount": 2,
+          "required": [],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "ui-ux-pro-max",
+      "repo": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "sha": "eceaaca451febd5d6928f7edde90809ad20d7831",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/ui-ux-pro-max-LICENSE",
+      "skills": [
+        {
+          "name": "ui-ux-pro-max",
+          "upstreamPath": ".claude/skills/ui-ux-pro-max",
+          "installedPaths": [
+            ".github/skills/ui-ux-pro-max",
+            ".claude/skills/ui-ux-pro-max"
+          ],
+          "treeSha256": "7e83339509b8d8cd9a2a5e063ca342f908a5fa8c75c6f638e1cd27d61f7e86c1",
+          "fileCount": 49,
+          "required": [
+            "data/charts.csv",
+            "data/products.csv",
+            "references/quick-reference.md",
+            "references/pro-rules.md",
+            "scripts/search.py",
+            "scripts/core.py",
+            "scripts/design_system.py"
+          ],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "design-motion-principles",
+      "repo": "https://github.com/kylezantos/design-motion-principles",
+      "sha": "4a9ca879f24a361f4dca4174fe2da0f67b5ddee3",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/design-motion-principles-LICENSE",
+      "skills": [
+        {
+          "name": "design-motion-principles",
+          "upstreamPath": "skills/design-motion-principles",
+          "installedPaths": [
+            ".github/skills/design-motion-principles",
+            ".claude/skills/design-motion-principles"
+          ],
+          "treeSha256": "130de9ebd0b2c4804d3268eecfda3bb9f2c4477e701c654e3c3c1f4b1f216779",
+          "fileCount": 15,
+          "required": [
+            "workflows/audit.md",
+            "workflows/create.md",
+            "references/accessibility.md",
+            "references/audit-checklist.md",
+            "references/output-format.md"
+          ],
+          "patches": []
+        }
+      ]
+    },
+    {
+      "id": "taste-skill",
+      "repo": "https://github.com/Leonxlnx/taste-skill",
+      "sha": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/taste-skill-LICENSE",
+      "skills": [
+        {
+          "name": "design-taste-frontend",
+          "upstreamPath": "skills/taste-skill",
+          "installedPaths": [
+            ".github/skills/design-taste-frontend",
+            ".claude/skills/design-taste-frontend"
+          ],
+          "treeSha256": "5cf0f894d3535ada59a64814550cd979888fdcaed35a3f754111092f3a328c87",
+          "fileCount": 25,
+          "required": [
+            "references/gate.md",
+            "references/motion.md",
+            "references/cards.md",
+            "references/copy.md"
+          ],
+          "prunedPaths": [
+            "assets",
+            "scripts"
+          ],
+          "prunedReason": "assets (37 MB de fotos, efeitos, cenas e layouts de site institucional) e scripts (Chrome headless, geradores e gate de landing page) não servem a um produto fiscal denso e abririam execução de código vendorizado; só referências e bibliotecas de apoio à revisão foram instaladas.",
+          "patches": [
+            {
+              "path": "SKILL.md",
+              "reason": "Removido o hook Stop do frontmatter, que executaria scripts/gate.mjs automaticamente, e adicionado disable-model-invocation: true, para a skill não ser acionada por descrição e não consumir contexto; os agentes leem as referências por caminho."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "awesome-claude-design",
+      "repo": "https://github.com/VoltAgent/awesome-claude-design",
+      "sha": "8f746b5bbb69cc7544fa850c126a71f754091951",
+      "license": "MIT",
+      "licenseFile": "third-party/skills-licenses/awesome-claude-design-LICENSE",
+      "note": "Somente referência: o índice da coleção está em .github/skills/frontend-ux-cbs/references/catalogo-awesome-claude-design.md. Não é skill.",
+      "skills": []
+    }
+  ],
+  "localSkills": [
+    "conciliacao-cbs",
+    "figma-ui",
+    "frontend-ux-cbs",
+    "megabrain-cbs",
+    "prisma-postgres",
+    "receita-cbs",
+    "revisao-segura",
+    "superpoder-entrega"
+  ],
+  "roleMatrix": {
+    "Scout": {
+      "mode": "read",
+      "skills": [
+        "writing-plans",
+        "systematic-debugging",
+        "security-review",
+        "poka-yoke",
+        "prisma-cli",
+        "prisma-client-api",
+        "prisma-orm-setup",
+        "prisma-upgrade-v7",
+        "figma-design-to-code",
+        "shadcn",
+        "vercel-react-best-practices",
+        "web-design-guidelines",
+        "frontend-design",
+        "ui-ux-pro-max",
+        "figma-ui",
+        "prisma-postgres",
+        "revisao-segura",
+        "megabrain-cbs",
+        "frontend-ux-cbs"
+      ]
+    },
+    "Planner": {
+      "mode": "read",
+      "skills": [
+        "writing-plans",
+        "test-driven-development",
+        "verification-before-completion",
+        "systematic-debugging",
+        "poka-yoke",
+        "security-review",
+        "prisma-cli",
+        "prisma-client-api",
+        "prisma-orm-setup",
+        "figma-design-to-code",
+        "shadcn",
+        "web-design-guidelines",
+        "frontend-design",
+        "ui-ux-pro-max",
+        "megabrain-cbs",
+        "superpoder-entrega",
+        "frontend-ux-cbs",
+        "design-motion-principles",
+        "design-taste-frontend"
+      ]
+    },
+    "Build": {
+      "mode": "build",
+      "skills": [
+        "writing-plans",
+        "test-driven-development",
+        "systematic-debugging",
+        "verification-before-completion",
+        "pytest-coverage",
+        "javascript-typescript-jest",
+        "security-review",
+        "poka-yoke",
+        "prisma-cli",
+        "prisma-client-api",
+        "prisma-orm-setup",
+        "prisma-upgrade-v7",
+        "figma-design-to-code",
+        "shadcn",
+        "vercel-react-best-practices",
+        "web-design-guidelines",
+        "frontend-design",
+        "ui-ux-pro-max",
+        "conciliacao-cbs",
+        "figma-ui",
+        "megabrain-cbs",
+        "prisma-postgres",
+        "receita-cbs",
+        "revisao-segura",
+        "superpoder-entrega",
+        "frontend-ux-cbs",
+        "design-motion-principles",
+        "design-taste-frontend"
+      ]
+    },
+    "Orquestrador": {
+      "mode": "read",
+      "skills": [
+        "writing-plans",
+        "verification-before-completion",
+        "megabrain-cbs",
+        "superpoder-entrega",
+        "frontend-ux-cbs"
+      ]
+    }
+  },
+  "excludedPaths": [
+    {
+      "name": "banner-design",
+      "reason": "Não solicitado; marketing."
+    },
+    {
+      "name": "brand",
+      "reason": "Não solicitado; identidade de marca."
+    },
+    {
+      "name": "design",
+      "reason": "Não solicitado; instala fluxos externos de marketing/imagem."
+    },
+    {
+      "name": "design-system",
+      "reason": "Conflita com o design system CBS existente."
+    },
+    {
+      "name": "slides",
+      "reason": "Não solicitado."
+    },
+    {
+      "name": "ui-styling",
+      "reason": "Redundante com shadcn e figma-ui."
+    },
+    {
+      "name": "prisma-postgres-setup",
+      "reason": "Criação de banco hospedado não é objetivo do projeto local."
+    },
+    {
+      "name": "prisma-postgres-upgrade",
+      "reason": "Migra Prisma 7 para 8; projeto permanece em 7."
+    },
+    {
+      "name": "prisma-compute",
+      "reason": "Deploy Prisma Compute fora do escopo."
+    },
+    {
+      "name": "prisma-mongodb-upgrade",
+      "reason": "Projeto PostgreSQL."
+    },
+    {
+      "name": "tests",
+      "reason": "Testes upstream da UI UX Pro Max não são suporte de runtime."
+    }
+  ],
+  "patches": [
+    {
+      "skill": "security-review",
+      "path": "references/vuln-categories.md",
+      "reason": "Marcador sintético substitui uma amostra PEM para preservar o gate de segredos."
+    }
+  ],
+  "mcpServers": {
+    "shadcn": {
+      "package": "shadcn@4.24.1",
+      "source": "https://github.com/shadcn-ui/ui",
+      "transport": "stdio",
+      "auth": "nenhuma",
+      "roles": [
+        "Build"
+      ],
+      "configured": [
+        ".mcp.json",
+        ".vscode/mcp.json"
+      ]
+    },
+    "chrome-devtools": {
+      "package": "chrome-devtools-mcp@1.15.0",
+      "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "transport": "stdio",
+      "auth": "nenhuma",
+      "flags": [
+        "--isolated",
+        "--no-usage-statistics",
+        "--no-performance-crux"
+      ],
+      "roles": [
+        "Build"
+      ],
+      "configured": [
+        ".mcp.json",
+        ".vscode/mcp.json"
+      ]
+    },
+    "21st": {
+      "endpoint": "https://21st.dev/api/mcp",
+      "source": "https://github.com/21st-dev/magic-mcp",
+      "note": "Sucessor oficial do Magic MCP (@21st-dev/magic); o mantenedor recomenda o servidor HTTP 21st.",
+      "transport": "http",
+      "auth": "API key do usuário em API_KEY_21ST (Claude Code) ou input do VS Code; nunca versionada",
+      "roles": [
+        "Build"
+      ],
+      "configured": [
+        ".mcp.json",
+        ".vscode/mcp.json"
+      ]
+    },
+    "figma": {
+      "endpoint": "https://mcp.figma.com/mcp",
+      "transport": "http",
+      "auth": "OAuth",
+      "roles": [
+        "Scout",
+        "Build"
+      ],
+      "configured": [
+        ".mcp.json"
+      ]
+    }
+  },
+  "browserExtensions": {
+    "design-md-chrome": {
+      "repo": "https://github.com/bergside/design-md-chrome",
+      "sha": "8e07614fb18752ab1ee14dd65a8ff93e63c9b13b",
+      "license": "MIT",
+      "install": "manual (chrome://extensions → Modo do desenvolvedor → Carregar sem compactação)",
+      "permissions": [
+        "activeTab",
+        "scripting",
+        "storage",
+        "downloads"
+      ],
+      "usage": "docs/research/FRONTEND-HARNESS.md"
+    }
+  }
+}

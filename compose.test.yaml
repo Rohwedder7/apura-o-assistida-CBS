@@ -1,0 +1,21 @@
+# PostgreSQL descartável para `npm run test:db -w @cbs/persistence`.
+# Projeto separado (cbs-test), dados em tmpfs e porta somente em loopback; não toca o volume do cbs-local.
+#   docker compose -f compose.test.yaml up -d --wait
+#   CBS_TEST_DATABASE_URL=postgresql://cbs_test:local-demo-test-db-change-me@127.0.0.1:55432/cbs_test npm run test:db -w @cbs/persistence
+#   docker compose -f compose.test.yaml down
+name: cbs-test
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: cbs_test
+      POSTGRES_USER: cbs_test
+      POSTGRES_PASSWORD: local-demo-test-db-change-me
+    ports: ["127.0.0.1:55432:5432"]
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cbs_test -d cbs_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

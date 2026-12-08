@@ -1,0 +1,57 @@
+"""Gates de desenvolvimento. Executar da raiz ou por caminho absoluto."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON = sys.executable
+UV = ["uv", "run", "--locked", "--project", "apps/api"]
+QUALITY = [
+    [PYTHON, "harness/verify.py"],
+    [PYTHON, "harness/test_verify.py"],
+    [PYTHON, "harness/test_check_docs.py"],
+    [PYTHON, "harness/test_check_acceptance.py"],
+    [PYTHON, "harness/test_check_skills.py"],
+    [PYTHON, "harness/test_check_design.py"],
+    ["node", "--test", "harness/test_policy.mjs"],
+    ["node", "--test", "harness/test_hooks.mjs"],
+    ["node", "--test", "harness/test_claude_hooks.mjs"],
+    [*UV, "ruff", "check", "apps/api"],
+    [*UV, "pytest", "-q", "apps/api/tests"],
+    ["npm", "run", "check:persistence"],
+    ["npm", "run", "build", "-w", "@cbs/persistence"],
+    # Contrato das rotas sem banco (Prisma stub). Os testes com PostgreSQL real ficam em `test:db`.
+    ["npm", "run", "test", "-w", "@cbs/persistence"],
+    ["npm", "run", "test", "-w", "@cbs/web"],
+    ["npm", "run", "build:web"],
+]
+SECURITY = [
+    [PYTHON, "harness/test_security.py"],
+    [PYTHON, "harness/scan_secrets.py"],
+    [*UV, "ruff", "check", "--select", "S", "apps/api/cbs"],
+    ["uv", "audit", "--locked", "--project", "apps/api"],
+    ["npm", "audit", "--audit-level=high"],
+]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gate", choices=["qualidade", "seguranca"])
+    gate = parser.parse_args().gate
+    for command in QUALITY if gate == "qualidade" else SECURITY:
+        executable = shutil.which(command[0])
+        if executable is None:
+            print(f"Dependência ausente: {command[0]}", file=sys.stderr)
+            return 2
+        print("+", *command, flush=True)
+        result = subprocess.run([executable, *command[1:]], cwd=ROOT)
+        if result.returncode:
+            return result.returncode
+    print(f"Gate {gate} aprovado.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

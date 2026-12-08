@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{"type": "command", "command": "node harness/hook.mjs sessionStart", "cwd": ".", "timeoutSec": 10}],
+    "preToolUse": [{"type": "command", "command": "node harness/hook.mjs preToolUse", "cwd": ".", "timeoutSec": 10}],
+    "postToolUse": [{"type": "command", "command": "node harness/hook.mjs postToolUse", "cwd": ".", "timeoutSec": 10}]
+  }
+}

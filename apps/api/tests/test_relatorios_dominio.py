@@ -1,0 +1,413 @@
+"""SPEC 05H · E2: conciliação por documento, indicadores e filtros (módulo puro). Somente dados sintéticos.
+
+Totais esperados do cenário calculados à mão no plano; cada indicador é a soma exata da sua composição.
+"""
+import random
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+
+from cbs import motor_debitos
+from cbs.rfb_oficial import OfficialFact
+from cbs.relatorios import (
+    INDICADORES,
+    Cobertura,
+    FeedReceita,
+    Filtros,
+    FiltroInvalido,
+    composicao,
+    construir,
+    detalhe,
+    documentos,
+    filtrar,
+    resumo,
+)
+from cbs.relatorios_fontes import carregar_relatorio
+from cbs.sap_relatorio import LoteSap, LoteSapCarregado
+
+FORNECEDOR_A = "99900002" + "000100"
+FORNECEDOR_B = "99900004" + "000100"
+CLIENTE = "99900003" + "000100"
+MATRIZ = "00123456" + "000100"
+CORTE = datetime(2027, 2, 5, 12, tzinfo=UTC)
+COMPLETA = {"ENTRADA": Cobertura("COMPLETA", ()), "SAIDA": Cobertura("COMPLETA", ())}
+
+
+def chave(emitente: str, nnf: int) -> str:
+    return "35" + "2701" + emitente + "55" + "001" + f"{nnf:09d}" + "1" + f"{70000000 + nnf:08d}" + "0"
+
+
+def rel(base="00123456", pa="2027-01"):
+    relatorio = carregar_relatorio(base, pa)
+    assert relatorio is not None
+    return relatorio
+
+
+def doc_por_numero(relatorio, operacao, numero):
+    return next(d for d in relatorio.documentos if d.operacao == operacao and d.numero and d.numero.valor == numero)
+
+
+def valor(relatorio, visao, indicador, filtros=Filtros()):
+    data = resumo(relatorio, visao, filtros)
+    return next(item for item in data["indicadores"] if item["id"] == indicador)
+
+
+# ---- aceite central ----
+
+def test_aceite_apropriacao_100_60_100_58():
+    e101 = doc_por_numero(rel(), "entrada", "101")
+    assert e101.apuracao.status == "conciliado"
+    assert (e101.apuracao.receita, e101.apuracao.sap, e101.apuracao.delta) == (
+        Decimal("100.00"), Decimal("100.00"), Decimal("0.00"))
+    assert e101.apropriacao is not None
+    assert e101.apropriacao.status == "apropriacao_divergente"
+    assert (e101.apropriacao.receita, e101.apropriacao.sap, e101.apropriacao.delta) == (
+        Decimal("60.00"), Decimal("58.00"), Decimal("-2.00"))
+
+
+# ---- totais do cenário 00123456 / 2027-01 ----
+
+@pytest.mark.parametrize(("visao", "indicador", "esperado"), [
+    ("creditos", "credito_apurado", "505.00"),
+    ("creditos", "credito_apropriado", "150.00"),
+    ("creditos", "credito_a_apropriar", "110.00"),
+    ("creditos", "credito_suspenso", "200.00"),
+    ("creditos", "credito_inapropriavel", "30.00"),
+    ("creditos", "credito_prescrito", "15.00"),
+    ("creditos", "credito_utilizado", "20.00"),
+    ("creditos", "credito_saldo", "130.00"),
+    ("debitos", "debito_apurado", "633.00"),
+    ("debitos", "debito_extinto", "40.00"),
+    ("debitos", "debito_suspenso", "15.00"),
+    ("debitos", "debito_saldo", "573.00"),
+    ("conciliacao", "entrada_sap_cbs", "429.90"),
+    ("conciliacao", "entrada_delta", "-0.10"),
+    ("conciliacao", "apropriacao_sap", "148.00"),
+    ("conciliacao", "apropriacao_delta", "-2.00"),
+    ("conciliacao", "saida_sap_cbs", "702.90"),
+    ("conciliacao", "saida_delta", "0.10"),
+    ("saldo", "debito_saldo", "573.00"),
+    ("saldo", "credito_saldo", "130.00"),
+])
+def test_totais_esperados(visao, indicador, esperado):
+    item = valor(rel(), visao, indicador)
+    assert item["valor"] == esperado
+    assert item["origemCalculo"] == "CALCULADO_PELA_APLICACAO" and item["formula"]
+
+
+def test_apropriado_conta_omitidos_e_sem_valor():
+    item = valor(rel(), "creditos", "credito_apropriado")
+    assert (item["documentos"], item["omitidosZero"], item["semValor"], item["parcial"]) == (6, 4, 1, False)
+
+
+def test_contagens_por_situacao():
+    data = resumo(rel(), "conciliacao", Filtros())
+    assert data["contagens"]["apuracao"] == {
+        "conciliado": 5, "divergente": 2, "ambiguo": 1, "so_receita": 2, "so_sap": 2}
+    apropriacao = data["contagens"]["apropriacao"]
+    assert apropriacao["apropriacao_divergente"] == 1
+    assert apropriacao["apropriacao_conciliada"] == 2
+    assert apropriacao["apropriacao_nao_informada"] == 2
+
+
+def test_filtro_parceiro_em_creditos():
+    filtros = Filtros(parceiro=FORNECEDOR_A)
+    assert valor(rel(), "creditos", "credito_apurado", filtros)["valor"] == "390.00"
+    assert valor(rel(), "creditos", "credito_apropriado", filtros)["valor"] == "150.00"
+    assert resumo(rel(), "creditos", filtros)["recorte"] == "RECORTE_FILTRADO"
+
+
+def test_pa_com_coleta_incompleta_nunca_vira_so_sap():
+    relatorio = rel(pa="2027-02")
+    e301 = doc_por_numero(relatorio, "entrada", "301")
+    assert e301.apuracao.status == "cobertura_pendente"
+    assert e301.apuracao.motivo == "COBERTURA_RECEITA_INCOMPLETA" and e301.apuracao.ladoObservado == "SAP"
+    assert valor(relatorio, "creditos", "credito_apurado")["valor"] is None
+    saldo = valor(relatorio, "saldo", "debito_saldo")
+    assert saldo["valor"] == "50.00" and saldo["parcial"] is True
+
+
+def test_matriz_sem_sap_zero_informado_e_ausencia():
+    relatorio = rel(base="00999999")
+    assert valor(relatorio, "saldo", "debito_saldo")["valor"] == "0.00"
+    assert valor(relatorio, "saldo", "credito_saldo")["valor"] is None
+    sap = valor(relatorio, "conciliacao", "saida_sap_cbs")
+    assert sap["valor"] is None and sap["parcial"] is True
+    s401 = relatorio.documentos[0]
+    assert s401.apuracao.status == "cobertura_pendente" and s401.apuracao.motivo == "COBERTURA_SAP_INCOMPLETA"
+
+
+# ---- precedência e casos do cenário ----
+
+def test_multiplos_itens_sap_sao_somados_com_linhas_visiveis():
+    e102 = doc_por_numero(rel(), "entrada", "102")
+    assert e102.apuracao.status == "conciliado" and e102.apuracao.sap == Decimal("90.00")
+    assert [linha.itemId for _, linha in e102.linhas] == ["E102-1", "E102-2"]
+    assert e102.apropriacao.status == "apropriacao_conciliada"
+
+
+def test_item_repetido_e_ambiguo_e_nao_somado():
+    e104 = doc_por_numero(rel(), "entrada", "104")
+    assert (e104.apuracao.status, e104.apuracao.motivo) == ("ambiguo", "SAP_ITEM_REPETIDO")
+    assert e104.apuracao.sap is None and e104.apuracao.delta is None
+    assert e104.apropriacao.status == "ambiguo"
+
+
+def test_apropriacao_nao_informada_mantem_comparacao_do_apurado():
+    e103 = doc_por_numero(rel(), "entrada", "103")
+    assert e103.apuracao.status == "divergente" and e103.apuracao.delta == Decimal("-0.10")
+    assert e103.apropriacao.status == "apropriacao_nao_informada"
+    assert e103.apropriacao.sap is None and e103.apropriacao.receita == Decimal("0.00")
+    assert e103.estagios["CREDITO_APROPRIADO"] == (Decimal("0.00"), "OMITIDO_ZERO")
+
+
+def test_zero_informado_no_sap_contra_zero_omitido_na_receita():
+    e107 = doc_por_numero(rel(), "entrada", "107")
+    assert e107.apropriacao.status == "apropriacao_conciliada"
+    assert e107.apropriacao.sap == Decimal("0.00") and e107.apropriacao.delta == Decimal("0.00")
+
+
+def test_so_sap_e_so_receita_com_cobertura_completa():
+    relatorio = rel()
+    assert doc_por_numero(relatorio, "entrada", "106").apuracao.status == "so_sap"
+    assert doc_por_numero(relatorio, "entrada", "106").apropriacao.status == "so_sap"
+    assert doc_por_numero(relatorio, "entrada", "105").apuracao.status == "so_receita"
+    assert doc_por_numero(relatorio, "entrada", "105").apropriacao.status == "apropriacao_nao_informada"
+
+
+def test_numero_e_parceiro_sap_tem_precedencia_e_derivacao_so_em_entrada():
+    relatorio = rel()
+    e101 = doc_por_numero(relatorio, "entrada", "101")
+    assert (e101.numero.origem, e101.parceiro.origem, e101.parceiro.papel) == ("SAP", "SAP", "FORNECEDOR")
+    e105 = doc_por_numero(relatorio, "entrada", "105")
+    assert (e105.numero.valor, e105.numero.origem) == ("105", "DERIVADO_DA_CHAVE")
+    assert (e105.parceiro.cnpj, e105.parceiro.origem) == (FORNECEDOR_B, "DERIVADO_DA_CHAVE")
+    s203 = doc_por_numero(relatorio, "saida", "203")
+    assert s203.numero.origem == "DERIVADO_DA_CHAVE" and s203.parceiro is None
+    s201 = doc_por_numero(relatorio, "saida", "201")
+    assert (s201.parceiro.cnpj, s201.parceiro.papel) == (CLIENTE, "CLIENTE")
+
+
+def test_identificadores_sao_texto_e_dinheiro_decimal():
+    for doc in rel().documentos:
+        assert isinstance(doc.chave, str) and len(doc.doc_id) == 32
+        for value in (doc.apuracao.receita, doc.apuracao.sap, doc.apuracao.delta):
+            assert value is None or isinstance(value, Decimal)
+
+
+# ---- filtros e composição num só lugar ----
+
+def test_filtro_chave_nota_situacao_e_sem_atributo():
+    relatorio = rel()
+    alvo = chave(FORNECEDOR_A, 101)
+    assert [d.numero.valor for d in filtrar(relatorio, "creditos", Filtros(chave=alvo[-12:].lower())).docs] == ["101"]
+    assert [d.numero.valor for d in filtrar(relatorio, "conciliacao", Filtros(nota="000202")).docs] == ["202"]
+    pendentes = filtrar(relatorio, "conciliacao", Filtros(situacao="so_sap")).docs
+    assert sorted(d.numero.valor for d in pendentes) == ["106", "204"]
+    sem = filtrar(relatorio, "debitos", Filtros(parceiro="99900003"))
+    assert sem.sem_atributo == {"parceiro": 1, "nota": 0}  # S203 sem SAP: parceiro desconhecido
+    assert len(sem.docs) == 4
+
+
+@pytest.mark.parametrize(("visao", "filtros"), [
+    ("creditos", Filtros(operacao="saida")),
+    ("debitos", Filtros(operacao="entrada")),
+    ("debitos", Filtros(situacao="apropriacao_divergente")),
+    ("conciliacao", Filtros(operacao="saida", situacao="apropriacao_conciliada")),
+])
+def test_filtro_incompativel_com_a_visao(visao, filtros):
+    with pytest.raises(FiltroInvalido):
+        filtrar(rel(), visao, filtros)
+
+
+def test_indicador_fora_da_visao_e_invalido():
+    with pytest.raises(FiltroInvalido):
+        documentos(rel(), "debitos", Filtros(), "credito_apurado", 1, 10)
+
+
+def test_resumo_e_lista_usam_a_mesma_composicao():
+    relatorio = rel()
+    for visao in ("creditos", "debitos", "saldo", "conciliacao"):
+        for item in resumo(relatorio, visao, Filtros())["indicadores"]:
+            lista = documentos(relatorio, visao, Filtros(), item["id"], 1, 100)
+            assert lista["valorComposicao"] == item["valor"]
+            assert lista["total"] == item["documentos"]
+
+
+def test_indicador_sem_documento_com_valor_e_null_nunca_zero():
+    relatorio = rel()
+    recorte = filtrar(relatorio, "creditos", Filtros(nota="106")).docs
+    assert composicao(recorte, INDICADORES["credito_apurado"]) == []
+    item = valor(relatorio, "creditos", "credito_apurado", Filtros(nota="106"))
+    assert item["valor"] is None and item["documentos"] == 0
+
+
+def test_sem_indicador_liquido_e_sem_soma_entre_estagios():
+    ids = set(INDICADORES)
+    assert not any("liquido" in item or "compensa" in item for item in ids)
+
+
+def test_detalhe_traz_composicao_lado_a_lado_e_evidencia():
+    relatorio = rel()
+    e101 = doc_por_numero(relatorio, "entrada", "101")
+    data = detalhe(relatorio, e101.doc_id)
+    assert data is not None
+    assert data["linhasSap"][0]["referencia"].startswith("/linhas/")
+    assert any(e["metrica"] == "CREDITO_APROPRIADO" and e["valor"] == "60.00" for e in data["estagiosReceita"])
+    assert data["evidencia"]["receita"]["tipo"] == "ARQUIVO_SINTETICO_FORMATO_OFICIAL"
+    assert data["evidencia"]["sap"]["layout"] == "sap-rel-1"
+    assert detalhe(relatorio, "0" * 32) is None
+
+
+# ---- casos negativos sintéticos (unitários) ----
+
+def fato(chave_doc, metric, amount, *, origem=0, documento=55, source="INFORMADO", pa="2027-01"):
+    return OfficialFact(
+        ordinal=1, item_key=f"of1:{origem}:{documento}:{chave_doc}", pa=pa, metric=metric, amount=Decimal(amount),
+        value_source=source, origin_at=CORTE, origin_source="ATUALIZADO_EM", source_pointer="/apuracao/0/debitos/0",
+        origem=origem, documento=documento, document_key=chave_doc,
+        attributes={"emissao": "2027-01-10T09:00:00Z", "registro": "2027-01-10T09:30:00Z"},
+    )
+
+
+def feed(name, facts):
+    return FeedReceita(feed=name, sha256="a" * 64, schema_version="rfb-1.0.0.sint", generated_at=CORTE,
+                       facts=tuple(facts))
+
+
+def lote_de(linhas, *, corte="2027-02-05T12:00:00Z", coluna=True):
+    data = {
+        "layout": "sap-rel-1", "baseCnpj": "00123456", "pa": "2027-01", "corte": corte,
+        "colunaApropriacao": {"significado": "CREDITO_APROPRIADO_CBS", "homologacao": "SINTETICA"} if coluna else None,
+        "abrangencia": {"ENTRADA": "COMPLETA", "SAIDA": "COMPLETA"}, "linhas": linhas,
+    }
+    return LoteSapCarregado(lote=LoteSap.model_validate(data), sha256="b" * 64)
+
+
+def linha_sap(item, chave_doc, tipo, valor_cbs, apropriado=None, numero="1", parceiro=FORNECEDOR_A):
+    row = {"itemId": item, "chaveAcesso": chave_doc, "numeroNf": numero, "tipoOperacao": tipo,
+           "cnpjParceiro": parceiro, "valorCbs": valor_cbs}
+    if apropriado is not None:
+        row["creditoApropriado"] = apropriado
+    return row
+
+
+def montar(debitos=(), creditos=(), linhas=(), **kwargs):
+    return construir(base_cnpj="00123456", pa="2027-01", corte=CORTE,
+                     receita={"DEBITOS": feed("DEBITOS", debitos), "CREDITOS": feed("CREDITOS", creditos)},
+                     cobertura_receita=kwargs.pop("cobertura", COMPLETA), lote=lote_de(list(linhas), **kwargs))
+
+
+def test_origem_0_e_20_na_mesma_chave_e_ambiguo():
+    k = chave(MATRIZ, 1)
+    relatorio = montar(debitos=[fato(k, "DEBITO_APURADO", "10.00"), fato(k, "DEBITO_APURADO", "5.00", origem=20)],
+                       linhas=[linha_sap("S-1", k, "SAIDA", "10.00", parceiro=CLIENTE)])
+    doc = relatorio.documentos[0]
+    assert (doc.apuracao.status, doc.apuracao.motivo, doc.apuracao.receita) == ("ambiguo", "MULTIPLOS_FATOS_RFB", None)
+    item = valor(relatorio, "debitos", "debito_apurado")
+    assert item["valor"] == "15.00" and item["ressalvas"] == ["INCLUI_REGISTROS_SEM_REGRA"]
+
+
+def test_origem_20_isolada_nao_e_comparavel():
+    k = chave(FORNECEDOR_A, 2)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00", origem=20),
+                                 fato(k, "CREDITO_APROPRIADO", "10.00", origem=20)],
+                       linhas=[linha_sap("E-1", k, "ENTRADA", "10.00", "10.00")])
+    doc = relatorio.documentos[0]
+    assert (doc.apuracao.status, doc.apuracao.motivo, doc.apuracao.delta) == ("nao_comparavel", "ORIGEM_SEM_REGRA", None)
+    assert (doc.apropriacao.status, doc.apropriacao.motivo) == ("nao_comparavel", "ORIGEM_SEM_REGRA")
+
+
+def test_chave_nao_numerica_nao_deriva_numero_nem_parceiro():
+    relatorio = montar(creditos=[fato("SINTETICA-NFE-0001", "CREDITO_APURADO", "10.00")])
+    doc = relatorio.documentos[0]
+    assert doc.numero is None and doc.parceiro is None
+
+
+def test_atributos_sap_conflitantes_sao_ambiguos():
+    k = chave(FORNECEDOR_A, 3)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")],
+                       linhas=[linha_sap("E-1", k, "ENTRADA", "5.00", numero="3"),
+                               linha_sap("E-2", k, "ENTRADA", "5.00", numero="4")])
+    doc = relatorio.documentos[0]
+    assert (doc.apuracao.status, doc.apuracao.motivo, doc.apuracao.sap) == ("ambiguo", "SAP_ATRIBUTOS_DIVERGENTES", None)
+
+
+def test_apropriacao_parcial_nas_linhas_nao_soma_parcial():
+    k = chave(FORNECEDOR_A, 4)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00"), fato(k, "CREDITO_APROPRIADO", "10.00")],
+                       linhas=[linha_sap("E-1", k, "ENTRADA", "5.00", "5.00"), linha_sap("E-2", k, "ENTRADA", "5.00")])
+    doc = relatorio.documentos[0]
+    assert (doc.apropriacao.status, doc.apropriacao.motivo) == ("apropriacao_nao_informada",
+                                                                 "APROPRIACAO_PARCIAL_NAS_LINHAS")
+    assert doc.apropriacao.sap is None
+    assert valor(relatorio, "conciliacao", "apropriacao_sap")["valor"] is None
+
+
+def test_corte_diferente_na_apropriacao():
+    k = chave(FORNECEDOR_A, 5)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00"), fato(k, "CREDITO_APROPRIADO", "10.00")],
+                       linhas=[linha_sap("E-1", k, "ENTRADA", "10.00", "10.00")], corte="2027-02-06T12:00:00Z")
+    doc = relatorio.documentos[0]
+    assert doc.apuracao.status == "conciliado"
+    assert (doc.apropriacao.status, doc.apropriacao.motivo) == ("nao_comparavel", "CORTE_DIFERENTE")
+
+
+def test_layout_sem_coluna_de_apropriacao():
+    k = chave(FORNECEDOR_A, 6)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")],
+                       linhas=[linha_sap("E-1", k, "ENTRADA", "10.00")], coluna=False)
+    assert relatorio.documentos[0].apropriacao.status == "apropriacao_nao_informada"
+
+
+def test_entrada_embaralhada_produz_a_mesma_saida():
+    base = rel()
+    receita = {nome: (None if f is None else feed(nome, f.facts)) for nome, f in base.receita.items()}
+    facts = {nome: list(f.facts) for nome, f in receita.items() if f is not None}
+    linhas = [linha.model_dump(mode="json", exclude_none=True) for linha in base.lote.lote.linhas]
+    rng = random.Random(5)
+    for values in facts.values():
+        rng.shuffle(values)
+    rng.shuffle(linhas)
+    outro = construir(base_cnpj="00123456", pa="2027-01", corte=CORTE,
+                      receita={nome: feed(nome, values) for nome, values in facts.items()},
+                      cobertura_receita=COMPLETA, lote=lote_de(linhas))
+    for visao in ("creditos", "debitos", "saldo", "conciliacao"):
+        assert resumo(outro, visao, Filtros())["indicadores"] == resumo(base, visao, Filtros())["indicadores"]
+        assert documentos(outro, visao, Filtros(), None, 1, 100)["itens"] == documentos(
+            base, visao, Filtros(), None, 1, 100)["itens"]
+
+
+# ---- paridade com o motor de débitos (ADR 011) ----
+
+@pytest.mark.parametrize(("base", "pa"), [("00123456", "2027-01"), ("00123456", "2027-02"), ("00999999", "2027-01")])
+def test_paridade_com_o_motor_de_debitos(base, pa):
+    relatorio = rel(base=base, pa=pa)
+    saidas = [doc for doc in relatorio.documentos if doc.operacao == "saida"]
+    rfb, sap = [], []
+    for doc in saidas:
+        for registro in doc.registros:
+            fact = registro.facts["DEBITO_APURADO"]
+            rfb.append({"pa": pa, "natureza": "DEBITO", "modelo": str(registro.modelo), "origem": str(registro.origem),
+                        "chave": doc.chave, "metrica": "DEBITO_APURADO", "itemId": f"R-{doc.chave[-8:]}",
+                        "valor": f"{fact.amount:f}"})
+        for _, linha in doc.linhas:
+            sap.append({"pa": pa, "natureza": "DEBITO", "modelo": "55", "origem": "0", "chave": doc.chave,
+                        "metrica": "DEBITO_APURADO", "itemId": linha.itemId, "valor": f"{linha.valorCbs:f}"})
+    cobertura = relatorio.cobertura
+    entrada = {
+        "manifesto": {"escopo": {"ambiente": "demo", "baseCnpj": base, "pa": pa}, "corte": "2027-02-05T12:00:00Z",
+                      "layout": "sap-rel-1", "regraVersao": "paridade", "agregacao": {
+                          "DEBITO_APURADO": "N1_ITENS_DISTINTOS"}},
+        "rfb": rfb, "sap": sap,
+        "cobertura": {"rfb": {"comprovada": cobertura["receita"]["SAIDA"].situacao == "COMPLETA"},
+                      "sap": {"comprovada": cobertura["sap"]["SAIDA"].situacao == "COMPLETA"}},
+    }
+    execucao = motor_debitos.executar(entrada)
+    motor = {linha.identidade.chave: linha for linha in execucao.resultados}
+    assert set(motor) == {doc.chave for doc in saidas}
+    for doc in saidas:
+        esperado = motor[doc.chave]
+        assert doc.apuracao.status == esperado.status.value.lower()
+        assert (None if doc.apuracao.delta is None else f"{doc.apuracao.delta:f}") == esperado.delta

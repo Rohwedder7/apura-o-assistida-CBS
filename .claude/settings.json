@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "model": "sonnet",
+  "permissions": {
+    "defaultMode": "default",
+    "deny": [
+      "Read(./\u002eenv)",
+      "Read(./\u002eenv.local)",
+      "Read(./\u0070rivate/**)",
+      "Read(./\u0073ecrets/**)",
+      "Read(./**/*.\u0070fx)",
+      "Read(./**/*.\u007012)",
+      "Read(./**/*.\u0070em)",
+      "Read(./**/*.\u006bey)",
+      "mcp__chrome-devtools__evaluate_script",
+      "mcp__chrome-devtools__upload_file",
+      "mcp__chrome-devtools__set_logpoints",
+      "mcp__chrome-devtools__take_heapsnapshot",
+      "mcp__chrome-devtools__screencast_start",
+      "mcp__21st__generate",
+      "mcp__21st__iterate_generation",
+      "Bash(git push *)",
+      "Bash(gh pr create *)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/harness/claude-hook.mjs", "SessionStart"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/harness/claude-hook.mjs", "UserPromptSubmit"],
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/harness/claude-hook.mjs", "PreToolUse"],
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/harness/claude-hook.mjs", "PostToolUse"],
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}

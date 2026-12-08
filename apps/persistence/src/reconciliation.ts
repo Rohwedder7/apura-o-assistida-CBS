@@ -1,0 +1,328 @@
+import { randomUUID } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { PrismaClient } from "./generated/client.js";
+import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
+
+/**
+ * Run persistido do motor de débitos (SPEC 04A-2a, ADR 012). A API Python é dona da regra: executa o motor, calcula
+ * inputSha256, runKey e o hash do resultado e envia o run pronto. Este serviço confere a estrutura (JSON Schema
+ * estrito) e a coerência mecânica (findingCount = resultados, ordinais 1..n, contagens.grupos = n, PA do run), sem
+ * recalcular status nem hash, e grava run + resultados numa transação sob o lock 727007 (escopo + runKey) com
+ * UNIQUE (environment, baseCnpj, runKeySha256): mesmo runKey e mesmo resultHash = 200 com o run existente; mesmo
+ * runKey com outro resultHash = 409 RUN_CONFLICT. Leitura por keyset em ordinal, sem OFFSET.
+ *
+ * SPEC 04A-2b: cada resultado expõe o id (UUID do finding) e GET /internal/v1/reconciliation-findings/:id devolve uma
+ * linha no escopo do run (JOIN com ReconciliationRun, uma query por PK), só leitura; id inexistente e outro escopo
+ * recebem o mesmo 404 NOT_FOUND.
+ */
+export const RECONCILIATION_LOCK = 727007;
+const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
+const RUN_BODY_LIMIT = 16 * 1024 * 1024;
+const MAX_ITEMS = 5_000;
+const MAX_FINDINGS = 2 * MAX_ITEMS;
+const MAX_PAGE = 500;
+export const FINDING_STATUSES = [
+  "CONCILIADO", "DIVERGENTE", "DENTRO_DA_TOLERANCIA", "SO_RECEITA", "SO_SAP", "AMBIGUO", "COBERTURA_PENDENTE",
+  "NAO_COMPARAVEL",
+] as const;
+const AGGREGATION_RULE = "N1_ITENS_DISTINTOS";
+const METRIC = /^[A-Z_]{1,64}$/;
+
+// Nesta fatia só há run de demonstração (ADR 012, D5); o CHECK da migration repete a restrição.
+const environment = { type: "string", enum: ["demo"] } as const;
+const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
+const uuid = { type: "string", format: "uuid" } as const;
+const sha256 = { type: "string", pattern: "^[0-9a-f]{64}$" } as const;
+const correlationId = { type: "string", pattern: "^[A-Za-z0-9._:-]{1,64}$" } as const;
+const pa = { type: "string", pattern: "^20[2-9][0-9]-(0[1-9]|1[0-2])$" } as const;
+const label = { type: "string", pattern: "^[A-Za-z0-9._:-]{1,64}$" } as const;
+const MONEY = "^-?\\d{1,22}\\.\\d{2}$";
+const money = { type: "string", pattern: MONEY } as const;
+const optionalMoney = { type: ["string", "null"], pattern: MONEY } as const;
+const count = (maximum: number) => ({ type: "integer", minimum: 0, maximum }) as const;
+const status = { type: "string", enum: FINDING_STATUSES } as const;
+
+const part = {
+  type: "object", additionalProperties: false, required: ["itemId", "valor"],
+  properties: { itemId: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" }, valor: money },
+} as const;
+const parts = { type: "array", maxItems: MAX_ITEMS, items: part } as const;
+
+const finding = {
+  type: "object", additionalProperties: false,
+  required: ["ordinal", "pa", "natureza", "modelo", "origem", "chave", "metrica", "status", "motivo", "ladoObservado",
+    "rfb", "sap", "delta", "efeitoPonte", "composicao"],
+  properties: {
+    ordinal: { type: "integer", minimum: 1, maximum: MAX_FINDINGS },
+    pa,
+    natureza: { type: "string", enum: ["DEBITO", "CREDITO", "PAGAMENTO", "RECOLHIMENTO"] },
+    modelo: { type: "string", pattern: "^[0-9A-Z_]{1,32}$" },
+    origem: { type: "string", pattern: "^[0-9A-Z_]{1,32}$" },
+    chave: { type: "string", pattern: "^[0-9]{44}$" },
+    metrica: { type: "string", pattern: METRIC.source },
+    status,
+    motivo: { type: ["string", "null"], pattern: "^[A-Z0-9_]{1,64}$" },
+    ladoObservado: { type: ["string", "null"], enum: ["RFB", "SAP", null] },
+    rfb: optionalMoney, sap: optionalMoney, delta: optionalMoney, efeitoPonte: optionalMoney,
+    composicao: {
+      type: "object", additionalProperties: false, required: ["rfb", "sap"], properties: { rfb: parts, sap: parts },
+    },
+  },
+} as const;
+
+const countKeys = ["grupos", "pares", "conciliados", "divergentes", "dentroDaTolerancia", "unilaterais"] as const;
+const contagens = {
+  type: "object", additionalProperties: false, required: [...countKeys, "porStatus"],
+  properties: {
+    ...Object.fromEntries(countKeys.map((key) => [key, count(MAX_FINDINGS)])),
+    porStatus: {
+      type: "object", additionalProperties: false, required: FINDING_STATUSES,
+      properties: Object.fromEntries(FINDING_STATUSES.map((key) => [key, count(MAX_FINDINGS)])),
+    },
+  },
+} as const;
+
+const bridgeKeys = ["totalSap", "totalRfb", "diferencaTotais", "somaDeltasPares", "somaSoSap", "somaSoReceita",
+  "ponteCalculada"] as const;
+const ponte = {
+  type: "object", additionalProperties: false, required: [...bridgeKeys, "fecha", "naoElegiveis"],
+  properties: {
+    ...Object.fromEntries(bridgeKeys.map((key) => [key, money])),
+    fecha: { type: "boolean" },
+    naoElegiveis: {
+      type: "array", maxItems: FINDING_STATUSES.length,
+      items: {
+        type: "object", additionalProperties: false,
+        required: ["status", "grupos", "itensSap", "itensRfb", "somaItensSap", "somaItensRfb"],
+        properties: {
+          status, grupos: count(MAX_FINDINGS), itensSap: count(MAX_ITEMS), itensRfb: count(MAX_ITEMS),
+          somaItensSap: money, somaItensRfb: money,
+        },
+      },
+    },
+  },
+} as const;
+
+export const runBody = {
+  type: "object", additionalProperties: false,
+  required: ["environment", "baseCnpj", "pa", "corte", "layout", "regraVersao", "tolerancia", "agregacao",
+    "manifestSha256", "inputSha256", "runKeySha256", "resultHash", "evidenceKind", "coverageOrigin", "itemCounts",
+    "contagens", "ponte", "findingCount", "findings"],
+  properties: {
+    environment, baseCnpj, pa,
+    // Instante já normalizado pela API (UTC, sufixo Z, até microssegundos).
+    corte: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$" },
+    layout: label, regraVersao: label,
+    tolerancia: { type: "string", pattern: "^\\d{1,16}\\.\\d{2}$" },
+    // Objeto livre aqui (o removeAdditional não o toca); chaves e valores conferidos em coherentRun.
+    agregacao: { type: "object" },
+    manifestSha256: sha256, inputSha256: sha256, runKeySha256: sha256, resultHash: sha256,
+    evidenceKind: { type: "string", enum: ["SINTETICA_SOFTWARE"] },
+    coverageOrigin: { type: "string", enum: ["INJETADA"] },
+    itemCounts: {
+      type: "object", additionalProperties: false, required: ["rfb", "sap"],
+      properties: { rfb: count(MAX_ITEMS), sap: count(MAX_ITEMS) },
+    },
+    contagens, ponte,
+    findingCount: count(MAX_FINDINGS),
+    findings: { type: "array", maxItems: MAX_FINDINGS, items: finding },
+    correlationId,
+  },
+} as const;
+
+const idParams = { type: "object", required: ["id"], properties: { id: uuid } } as const;
+const scopeQuery = {
+  type: "object", additionalProperties: false, required: ["environment", "baseCnpj"], properties: { environment, baseCnpj },
+} as const;
+const findingsQuery = {
+  type: "object", additionalProperties: false, required: ["environment", "baseCnpj"],
+  properties: {
+    environment, baseCnpj,
+    afterOrdinal: { type: "integer", minimum: 0, maximum: MAX_FINDINGS, default: 0 },
+    limit: { type: "integer", minimum: 1, maximum: MAX_PAGE, default: 100 },
+  },
+} as const;
+
+type Money = string | null;
+interface FindingIn {
+  ordinal: number; pa: string; natureza: string; modelo: string; origem: string; chave: string; metrica: string;
+  status: string; motivo: string | null; ladoObservado: string | null; rfb: Money; sap: Money; delta: Money;
+  efeitoPonte: Money; composicao: { rfb: unknown[]; sap: unknown[] };
+}
+interface Scope { environment: string; baseCnpj: string }
+export interface RunIn extends Scope {
+  pa: string; corte: string; layout: string; regraVersao: string; tolerancia: string; agregacao: Record<string, unknown>;
+  manifestSha256: string; inputSha256: string; runKeySha256: string; resultHash: string; evidenceKind: string;
+  coverageOrigin: string; itemCounts: { rfb: number; sap: number };
+  contagens: { grupos: number; porStatus: Record<string, number> } & Record<string, unknown>;
+  ponte: Record<string, unknown>; findingCount: number; findings: FindingIn[]; correlationId?: string;
+}
+interface FindingsQuery extends Scope { afterOrdinal: number; limit: number }
+interface FindingRow extends FindingIn { id: string }
+interface FindingDetailRow extends FindingRow {
+  runId: string; resultHash: string; evidenceKind: string; coverageOrigin: string; rfbItems: number; sapItems: number;
+  runCreatedAt: string;
+}
+
+/**
+ * Coerência mecânica que o JSON Schema não expressa (violação = 400 INVALID). Não recalcula status, delta, ponte
+ * nem hash: só confere que o run é internamente consistente e completo.
+ */
+export function coherentRun(body: RunIn): boolean {
+  const n = body.findings.length;
+  if (body.findingCount !== n || body.contagens.grupos !== n) return false;
+  if (n > body.itemCounts.rfb + body.itemCounts.sap) return false;
+  const byStatus = Object.values(body.contagens.porStatus).reduce((sum, value) => sum + value, 0);
+  if (byStatus !== n) return false;
+  const rules = Object.entries(body.agregacao);
+  if (rules.length > 64 || !rules.every(([metric, rule]) => METRIC.test(metric) && rule === AGGREGATION_RULE)) {
+    return false;
+  }
+  return body.findings.every((item, index) => item.ordinal === index + 1 && item.pa === body.pa
+    && (item.delta === null || (item.rfb !== null && item.sap !== null)));
+}
+
+async function coherent(request: FastifyRequest, reply: FastifyReply) {
+  if (!coherentRun(request.body as RunIn)) return sendError(request, reply, 400, "INVALID");
+}
+
+/** Query sem chave desconhecida (o removeAdditional do ajv a descartaria em silêncio, p.ex. um `offset`). */
+const strictQuery = (schema: { properties: Record<string, unknown> }) =>
+  async (request: FastifyRequest, reply: FastifyReply) => {
+    const keys = Object.keys((request.query ?? {}) as Record<string, unknown>);
+    if (!keys.every((key) => Object.hasOwn(schema.properties, key))) return sendError(request, reply, 400, "INVALID");
+  };
+
+const guarded = <R extends FastifyRequest>(work: (request: R, reply: FastifyReply) => Promise<unknown>) =>
+  async (request: R, reply: FastifyReply) => {
+    try {
+      return await work(request, reply);
+    } catch (error) {
+      if (error instanceof JobRejection) return sendError(request, reply, error.status, error.code);
+      throw error;
+    }
+  };
+
+interface RunRow {
+  id: string; environment: string; baseCnpj: string; pa: string; corte: string; layout: string; regraVersao: string;
+  tolerancia: string; agregacao: unknown; manifestSha256: string; inputSha256: string; runKeySha256: string;
+  resultHash: string; evidenceKind: string; coverageOrigin: string; rfbItems: number; sapItems: number;
+  contagens: unknown; ponte: unknown; findingCount: number; createdAt: string;
+}
+
+export function registerReconciliationRoutes(server: FastifyInstance, prisma: PrismaClient): void {
+  const base = "/internal/v1/reconciliation-runs";
+
+  // Instantes em texto UTC com microssegundos (o Date do JS perderia precisão do corte); dinheiro como texto.
+  const findRun = async (id: string, scope: Scope): Promise<RunRow> => {
+    const rows = await prisma.$queryRaw<RunRow[]>`
+      SELECT "id"::text AS "id", "environment", "baseCnpj", "pa",
+        to_char("corte" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "corte", "layout", "regraVersao",
+        "tolerancia"::text AS "tolerancia", "agregacao", "manifestSha256", "inputSha256", "runKeySha256", "resultHash",
+        "evidenceKind", "coverageOrigin", "rfbItems", "sapItems", "contagens", "ponte", "findingCount",
+        to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"
+      FROM "ReconciliationRun"
+      WHERE "id" = ${id}::uuid AND "environment" = ${scope.environment} AND "baseCnpj" = ${scope.baseCnpj}`;
+    if (rows.length === 0) throw new JobRejection(404, "NOT_FOUND");
+    return rows[0];
+  };
+
+  server.post<{ Body: RunIn }>(base, {
+    bodyLimit: RUN_BODY_LIMIT,
+    errorHandler: jobErrorHandler,
+    preValidation: strictJobBody(runBody),
+    preHandler: coherent,
+    schema: { body: runBody },
+  }, guarded(async (request, reply) => {
+    const body = request.body;
+    correlationOf(request);
+    const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${RECONCILIATION_LOCK}::int4, hashtext(${
+        `${body.environment}|${body.baseCnpj}|${body.runKeySha256}`}))`;
+      const existing = await tx.reconciliationRun.findFirst({
+        where: { environment: body.environment, baseCnpj: body.baseCnpj, runKeySha256: body.runKeySha256 },
+        select: { id: true, resultHash: true },
+      });
+      if (existing !== null) {
+        if (existing.resultHash !== body.resultHash) throw new JobRejection(409, "RUN_CONFLICT");
+        return { id: existing.id, created: false };
+      }
+      const id = randomUUID();
+      await tx.$executeRaw`
+        INSERT INTO "ReconciliationRun" ("id", "environment", "baseCnpj", "pa", "corte", "layout", "regraVersao",
+          "tolerancia", "agregacao", "manifestSha256", "inputSha256", "runKeySha256", "resultHash", "evidenceKind",
+          "coverageOrigin", "rfbItems", "sapItems", "contagens", "ponte", "findingCount")
+        VALUES (${id}::uuid, ${body.environment}, ${body.baseCnpj}, ${body.pa}, ${body.corte}::timestamptz,
+          ${body.layout}, ${body.regraVersao}, ${body.tolerancia}::numeric, ${JSON.stringify(body.agregacao)}::jsonb,
+          ${body.manifestSha256}, ${body.inputSha256}, ${body.runKeySha256}, ${body.resultHash}, ${body.evidenceKind},
+          ${body.coverageOrigin}, ${body.itemCounts.rfb}::int, ${body.itemCounts.sap}::int,
+          ${JSON.stringify(body.contagens)}::jsonb, ${JSON.stringify(body.ponte)}::jsonb, ${body.findingCount}::int)`;
+      if (body.findings.length > 0) {
+        // Uma única instrução: o gatilho por instrução exige todos os resultados do run de uma vez.
+        await tx.$executeRaw`
+          INSERT INTO "ReconciliationFinding" ("id", "runId", "ordinal", "pa", "natureza", "modelo", "origem", "chave",
+            "metrica", "status", "motivo", "ladoObservado", "rfb", "sap", "delta", "efeitoPonte", "composicao")
+          SELECT gen_random_uuid(), ${id}::uuid, f."ordinal", f."pa", f."natureza", f."modelo", f."origem", f."chave",
+            f."metrica", f."status", f."motivo", f."ladoObservado", f."rfb"::numeric, f."sap"::numeric,
+            f."delta"::numeric, f."efeitoPonte"::numeric, f."composicao"
+          FROM jsonb_to_recordset(${JSON.stringify(body.findings)}::jsonb) AS f("ordinal" int, "pa" text,
+            "natureza" text, "modelo" text, "origem" text, "chave" text, "metrica" text, "status" text, "motivo" text,
+            "ladoObservado" text, "rfb" text, "sap" text, "delta" text, "efeitoPonte" text, "composicao" jsonb)
+          ORDER BY f."ordinal"`;
+      }
+      return { id, created: true };
+    }, TX_OPTIONS);
+    const run = await findRun(outcome.id, body);
+    return reply.code(outcome.created ? 201 : 200).send({ ...run, created: outcome.created });
+  }));
+
+  server.get<{ Params: { id: string }; Querystring: Scope }>(`${base}/:id`, {
+    errorHandler: jobErrorHandler,
+    preValidation: strictQuery(scopeQuery),
+    schema: { params: idParams, querystring: scopeQuery },
+  }, guarded(async (request) => findRun(request.params.id, request.query)));
+
+  server.get<{ Params: { id: string }; Querystring: FindingsQuery }>(`${base}/:id/findings`, {
+    errorHandler: jobErrorHandler,
+    preValidation: strictQuery(findingsQuery),
+    schema: { params: idParams, querystring: findingsQuery },
+  }, guarded(async (request) => {
+    const { afterOrdinal, limit } = request.query;
+    const run = await findRun(request.params.id, request.query);
+    // Keyset por (runId, ordinal), coberto pelo índice único; nunca OFFSET.
+    const rows = await prisma.$queryRaw<FindingRow[]>`
+      SELECT "id"::text AS "id", "ordinal", "pa", "natureza", "modelo", "origem", "chave", "metrica", "status", "motivo", "ladoObservado",
+        "rfb"::text AS "rfb", "sap"::text AS "sap", "delta"::text AS "delta", "efeitoPonte"::text AS "efeitoPonte",
+        "composicao"
+      FROM "ReconciliationFinding"
+      WHERE "runId" = ${run.id}::uuid AND "ordinal" > ${afterOrdinal}::int
+      ORDER BY "ordinal" LIMIT ${limit + 1}::int`;
+    const page = rows.slice(0, limit);
+    return { items: page, nextAfterOrdinal: rows.length > limit ? page[page.length - 1].ordinal : null };
+  }));
+
+  // Detalhe por id público: uma query por PK com JOIN no run para filtrar o escopo; devolve só o resumo mínimo do run
+  // (sem manifestSha256, inputSha256 nem runKeySha256).
+  server.get<{ Params: { id: string }; Querystring: Scope }>("/internal/v1/reconciliation-findings/:id", {
+    errorHandler: jobErrorHandler,
+    preValidation: strictQuery(scopeQuery),
+    schema: { params: idParams, querystring: scopeQuery },
+  }, guarded(async (request) => {
+    const { environment, baseCnpj } = request.query;
+    const rows = await prisma.$queryRaw<FindingDetailRow[]>`
+      SELECT f."id"::text AS "id", f."ordinal", f."pa", f."natureza", f."modelo", f."origem", f."chave", f."metrica",
+        f."status", f."motivo", f."ladoObservado", f."rfb"::text AS "rfb", f."sap"::text AS "sap",
+        f."delta"::text AS "delta", f."efeitoPonte"::text AS "efeitoPonte", f."composicao",
+        r."id"::text AS "runId", r."resultHash", r."evidenceKind", r."coverageOrigin", r."rfbItems", r."sapItems",
+        to_char(r."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "runCreatedAt"
+      FROM "ReconciliationFinding" f
+      JOIN "ReconciliationRun" r ON r."id" = f."runId"
+      WHERE f."id" = ${request.params.id}::uuid AND r."environment" = ${environment} AND r."baseCnpj" = ${baseCnpj}`;
+    if (rows.length === 0) throw new JobRejection(404, "NOT_FOUND");
+    const { runId, resultHash, evidenceKind, coverageOrigin, rfbItems, sapItems, runCreatedAt, ...finding } = rows[0];
+    return {
+      ...finding, runId,
+      run: { resultHash, evidenceKind, coverageOrigin, rfbItems, sapItems, createdAt: runCreatedAt },
+    };
+  }));
+}

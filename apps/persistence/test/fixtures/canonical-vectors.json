@@ -1,0 +1,73 @@
+{
+  "_comment": "Vetor compartilhado TS/Python (SPEC 01B). canonical = JSON com chaves ordenadas por ponto de código, sem espaços; somente string, inteiro seguro, booleano, null, array e objeto. Dados sintéticos.",
+  "valid": [
+    {
+      "name": "chaves ordenadas e aninhadas",
+      "json": "{\"b\":1,\"a\":[true,false,null],\"c\":{\"z\":\"x\",\"y\":\"\"}}",
+      "canonical": "{\"a\":[true,false,null],\"b\":1,\"c\":{\"y\":\"\",\"z\":\"x\"}}",
+      "sha256": "014538f07dfabc05b5bd7b5f951fa46a221a2a65c9c48cbb3a5b719b3843fe08"
+    },
+    {
+      "name": "escapes de string",
+      "json": "{\"t\":\"aspas \\\" barra \\\\ nova\\nlinha\\ttab \\u0001 \\u00e7 \\u20ac /\"}",
+      "canonical": "{\"t\":\"aspas \\\" barra \\\\ nova\\nlinha\\ttab \\u0001 ç € /\"}",
+      "sha256": "9d7c81b7d671d07a4ea198a406b4659007b4dc9c11555ba7f4bb45a478fe72c4"
+    },
+    {
+      "name": "ordem por ponto de código (não UTF-16)",
+      "json": "{\"\\ud83d\\ude00\":5,\"\\ufb00\":6,\"\\u00e9\":1,\"z\":2,\"Z\":3,\"a\":4}",
+      "canonical": "{\"Z\":3,\"a\":4,\"z\":2,\"é\":1,\"ﬀ\":6,\"😀\":5}",
+      "sha256": "dfd4882f250ce128b2a9c2ce7e4d8180b257e93b06c4bef6cf0d731552780a23"
+    },
+    {
+      "name": "inteiros seguros nos limites",
+      "json": "{\"neg\":-5,\"zero\":0,\"max\":9007199254740991,\"min\":-9007199254740991}",
+      "canonical": "{\"max\":9007199254740991,\"min\":-9007199254740991,\"neg\":-5,\"zero\":0}",
+      "sha256": "ad7be264ab12ac63f507b7b1a534ec3afb487bd697246b16da8bc7446098e278"
+    },
+    {
+      "name": "vazios",
+      "json": "{\"o\":{},\"l\":[],\"s\":\"\"}",
+      "canonical": "{\"l\":[],\"o\":{},\"s\":\"\"}",
+      "sha256": "5e4fa172ee0393faff0de8bef28f78089d7afd9a089c54b4402318d087cc2a50"
+    },
+    {
+      "name": "envelope de job sem syncRequestId",
+      "json": "{\"syncRequestId\":null,\"payload\":{\"window\":{\"start\":\"2026-11-01\",\"end\":\"2026-11-30\"},\"feed\":\"DEBITOS\"}}",
+      "canonical": "{\"payload\":{\"feed\":\"DEBITOS\",\"window\":{\"end\":\"2026-11-30\",\"start\":\"2026-11-01\"}},\"syncRequestId\":null}",
+      "sha256": "20f88a36463d8029b7faf89995e5625d37cc36512147acaf8b840ac061fb1bf6"
+    },
+    {
+      "name": "envelope de job com syncRequestId",
+      "json": "{\"payload\":{\"feed\":\"CREDITOS\",\"pagina\":1},\"syncRequestId\":\"00000000-0000-4000-8000-000000000001\"}",
+      "canonical": "{\"payload\":{\"feed\":\"CREDITOS\",\"pagina\":1},\"syncRequestId\":\"00000000-0000-4000-8000-000000000001\"}",
+      "sha256": "55af553c9bef904aac1a8fe7f60bf23b539ed0da1670bdafb9018222c919a3f8"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "número fracionário",
+      "json": "{\"a\":1.5}"
+    },
+    {
+      "name": "fracionário na raiz",
+      "json": "0.1"
+    },
+    {
+      "name": "inteiro acima do seguro",
+      "json": "{\"a\":9007199254740992}"
+    },
+    {
+      "name": "inteiro abaixo do seguro",
+      "json": "[-9007199254740992]"
+    },
+    {
+      "name": "surrogate isolado",
+      "json": "{\"a\":\"\\ud800\"}"
+    },
+    {
+      "name": "surrogate isolado na chave",
+      "json": "{\"\\udc00\":1}"
+    }
+  ]
+}

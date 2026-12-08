@@ -1,0 +1,26 @@
+{
+  "name": "@cbs/persistence",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "prisma generate",
+    "check": "prisma validate && prisma generate && tsc --noEmit",
+    "migrate": "prisma migrate deploy",
+    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "npm run build && node --test test/validation.test.mjs test/canonical.test.mjs test/jobs.validation.test.mjs test/syncs.validation.test.mjs test/coverage.validation.test.mjs test/sap.validation.test.mjs test/sapLots.validation.test.mjs test/reconciliation.test.mjs test/rfbToken.validation.test.mjs test/rfbReads.validation.test.mjs",
+    "test:db": "node -e \"if(!process.env.CBS_TEST_DATABASE_URL){console.error('Defina CBS_TEST_DATABASE_URL (ver compose.test.yaml)');process.exit(2)}\" && npm run build && node --test --test-concurrency=1 test/batches.db.test.mjs test/jobs.db.test.mjs test/syncs.db.test.mjs test/download.db.test.mjs test/coverage.db.test.mjs test/sap.db.test.mjs test/sap-promocao.db.test.mjs test/reconciliation.db.test.mjs test/rfbToken.db.test.mjs test/oficial.db.test.mjs test/rfbReads.db.test.mjs test/migration.db.test.mjs"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "fastify": "^5.6.0",
+    "pg": "^8.16.0",
+    "prisma": "7.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "typescript": "~5.9.3"
+  }
+}

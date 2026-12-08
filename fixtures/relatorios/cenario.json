@@ -1,0 +1,69 @@
+{
+  "layout": "relatorios-cenario-1",
+  "evidencia": "SINTETICA_SOFTWARE",
+  "matrizes": [
+    {
+      "baseCnpj": "00123456",
+      "tiquetes": {
+        "DEBITOS": "sint-rel-00123456-debitos",
+        "CREDITOS": "sint-rel-00123456-creditos"
+      },
+      "periodos": [
+        {
+          "pa": "2027-01",
+          "corte": "2027-02-05T12:00:00Z",
+          "coberturaReceita": {
+            "ENTRADA": {
+              "situacao": "COMPLETA",
+              "motivos": []
+            },
+            "SAIDA": {
+              "situacao": "COMPLETA",
+              "motivos": []
+            }
+          }
+        },
+        {
+          "pa": "2027-02",
+          "corte": "2027-03-05T12:00:00Z",
+          "coberturaReceita": {
+            "ENTRADA": {
+              "situacao": "INCOMPLETA",
+              "motivos": [
+                "COLETA_RECEITA_PARCIAL"
+              ]
+            },
+            "SAIDA": {
+              "situacao": "INCOMPLETA",
+              "motivos": [
+                "COLETA_RECEITA_PARCIAL"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "baseCnpj": "00999999",
+      "tiquetes": {
+        "DEBITOS": "sint-rel-00999999-debitos"
+      },
+      "periodos": [
+        {
+          "pa": "2027-01",
+          "corte": "2027-02-05T12:00:00Z",
+          "coberturaReceita": {
+            "ENTRADA": {
+              "situacao": "COMPLETA",
+              "motivos": []
+            },
+            "SAIDA": {
+              "situacao": "COMPLETA",
+              "motivos": []
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,941 @@
+// Migrations em PostgreSQL real, inclusive recuperação AT-06 (CBS_TEST_DATABASE_URL); bases sintéticas descartáveis.
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { PrismaPg } from "@prisma/adapter-pg";
+import pg from "pg";
+import { PrismaClient } from "../dist/generated/client.js";
+import {
+  ADMIN_URL, AUTH, FIXTURES_DIR, PERSISTENCE_DIR, createDatabase, prismaCli, server, sha, withClient,
+} from "./helpers.mjs";
+
+const NEW_MIGRATION = "202612040002_lote_escopo_versao";
+const JOB_MIGRATION = "202612040003_job_fila";
+const QUOTA_MIGRATION = "202612040004_cota_sync_estados";
+const DOWNLOAD_MIGRATION = "202612050001_download_rfb";
+const COVERAGE_MIGRATION = "202612050002_cobertura_fatos";
+const SAP_MIGRATION = "202612050003_sap_rascunho";
+const PROMO_MIGRATION = "202612050004_sap_promocao";
+const RECON_MIGRATION = "202612050005_conciliacao_run";
+const TOKEN_MIGRATION = "202612070001_rfb_token_erros";
+const OFFICIAL_MIGRATION = "202612070002_fatos_oficiais";
+const LEGACY_MIGRATIONS = ["202612030001_init", "202612040001_auth_empresas"];
+let legacyDir;
+let through0002Dir;
+let through0003Dir;
+let through0004Dir;
+let through0005Dir;
+let through0006Dir;
+let through0007Dir;
+let through0008Dir;
+let through0009Dir;
+let through0010Dir;
+
+function copyMigrations(names) {
+  const dir = mkdtempSync(path.join(tmpdir(), "cbs-legacy-migrations-"));
+  const source = path.join(PERSISTENCE_DIR, "prisma", "migrations");
+  cpSync(path.join(source, "migration_lock.toml"), path.join(dir, "migration_lock.toml"));
+  for (const name of names) cpSync(path.join(source, name), path.join(dir, name), { recursive: true });
+  return dir;
+}
+
+before(() => {
+  assert.ok(ADMIN_URL, "Defina CBS_TEST_DATABASE_URL");
+  legacyDir = copyMigrations(LEGACY_MIGRATIONS);
+  through0002Dir = copyMigrations([...LEGACY_MIGRATIONS, NEW_MIGRATION]);
+  through0003Dir = copyMigrations([...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION]);
+  through0004Dir = copyMigrations([...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION]);
+  through0005Dir = copyMigrations([...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION]);
+  through0006Dir = copyMigrations([
+    ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+  ]);
+  through0007Dir = copyMigrations([
+    ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+    SAP_MIGRATION,
+  ]);
+  through0008Dir = copyMigrations([
+    ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+    SAP_MIGRATION, PROMO_MIGRATION,
+  ]);
+  through0009Dir = copyMigrations([
+    ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+    SAP_MIGRATION, PROMO_MIGRATION, RECON_MIGRATION,
+  ]);
+  through0010Dir = copyMigrations([
+    ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+    SAP_MIGRATION, PROMO_MIGRATION, RECON_MIGRATION, TOKEN_MIGRATION,
+  ]);
+});
+
+after(() => {
+  rmSync(legacyDir, { recursive: true, force: true });
+  rmSync(through0002Dir, { recursive: true, force: true });
+  rmSync(through0003Dir, { recursive: true, force: true });
+  rmSync(through0004Dir, { recursive: true, force: true });
+  rmSync(through0005Dir, { recursive: true, force: true });
+  rmSync(through0006Dir, { recursive: true, force: true });
+  rmSync(through0007Dir, { recursive: true, force: true });
+  rmSync(through0008Dir, { recursive: true, force: true });
+  rmSync(through0009Dir, { recursive: true, force: true });
+  rmSync(through0010Dir, { recursive: true, force: true });
+});
+
+function deployLegacy(url, dir = legacyDir) {
+  const result = prismaCli(["migrate", "deploy", "--config", "test/legacy.prisma.config.ts"], url,
+    { CBS_TEST_MIGRATIONS_PATH: dir });
+  assert.equal(result.status, 0, result.output);
+}
+
+const deployAll = (url) => prismaCli(["migrate", "deploy"], url);
+const drift = (url) => prismaCli(
+  ["migrate", "diff", "--from-config-datasource", "--to-schema", "prisma/schema.prisma", "--exit-code"], url,
+);
+
+async function snapshot(client) {
+  const requests = await client.query(`SELECT "id" FROM "SyncRequest" ORDER BY "id"`);
+  const batches = await client.query(`SELECT "id", "requestId", "schemaVersion", "recordCount",
+    "capturedAt", "generatedAt" FROM "SourceBatch" ORDER BY "id"`);
+  return { requests: requests.rows, batches: batches.rows };
+}
+
+async function columns(client, table) {
+  const result = await client.query(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY column_name`,
+    [table],
+  );
+  return result.rows.map((row) => row.column_name);
+}
+
+async function readiness(url) {
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+  const app = server(prisma);
+  try {
+    return (await app.inject({ method: "GET", url: "/internal/v1/readiness", headers: AUTH })).statusCode;
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+}
+
+describe("migration 202612040002", () => {
+  test("P8 base vazia: todas as migrations aplicam e o esquema não deriva do schema.prisma", async () => {
+    const url = await createDatabase(pg, "cbs_empty");
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+  });
+
+  test("P9/P10 base legada: preserva contagens e IDs, faz backfill e readiness passa de 503 a 200", async () => {
+    const url = await createDatabase(pg, "cbs_legacy");
+    deployLegacy(url);
+    await withClient(pg, url, (client) => client.query(readFileSync(path.join(FIXTURES_DIR, "legacy-starter.sql"), "utf8")));
+    const before = await withClient(pg, url, snapshot);
+    assert.equal(before.requests.length, 7);
+    assert.equal(before.batches.length, 5);
+    assert.equal(await readiness(url), 503, "migration pendente deve deixar a persistência indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    assert.equal(drift(url).status, 0);
+    assert.equal(await readiness(url), 200);
+
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await snapshot(client), before);
+      const { rows } = await client.query(`SELECT "id", "environment", "baseCnpj", "origin", "sha256", "version",
+        "rawRef", "rawBytes" FROM "SourceBatch" ORDER BY "id"`);
+      const lower = (pair) => pair.repeat(32);
+      assert.deepEqual(rows.map((row) => [row.environment, row.baseCnpj, row.origin, row.sha256, row.version, row.rawRef, row.rawBytes]), [
+        ["demo", "00123456", "RFB_DEBITOS", lower("a1"), 2, null, null],
+        ["demo", "00123456", "RFB_DEBITOS", lower("b2"), 1, null, null],
+        ["demo", "00123456", "RFB_CREDITOS", lower("a1"), 1, null, null],
+        ["homologacao", "00123456", "RFB_DEBITOS", lower("a1"), 1, null, null],
+        ["demo", "00654321", "RFB_DEBITOS", lower("a1"), 1, null, null],
+      ]);
+      const failed = await client.query(
+        `SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "finished_at" IS NULL OR "rolled_back_at" IS NOT NULL`,
+      );
+      assert.equal(failed.rows[0].n, 0);
+    });
+
+    // A sequência continua após o backfill: próximo lote do escopo legado recebe a versão 3.
+    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    const app = server(prisma);
+    try {
+      const response = await app.inject({
+        method: "POST", url: "/internal/v1/source-batches", headers: AUTH,
+        payload: {
+          requestId: "10000000-0000-4000-8000-000000000007", environment: "demo", baseCnpj: "00123456",
+          origin: "RFB_DEBITOS", sha256: sha("legado-novo"), schemaVersion: "1",
+          generatedAt: "2026-11-06T09:00:00Z", recordCount: 0,
+        },
+      });
+      assert.equal(response.statusCode, 201, response.body);
+      assert.equal(response.json().version, 3);
+      // Repetir um hash legado (gravado em maiúsculas) devolve o lote existente.
+      const repeated = await app.inject({
+        method: "POST", url: "/internal/v1/source-batches", headers: AUTH,
+        payload: {
+          requestId: "10000000-0000-4000-8000-000000000007", environment: "demo", baseCnpj: "00123456",
+          origin: "RFB_DEBITOS", sha256: "a1".repeat(32), schemaVersion: "1",
+          generatedAt: "2026-11-06T09:00:00Z", recordCount: 0,
+        },
+      });
+      assert.equal(repeated.statusCode, 200, repeated.body);
+      assert.equal(repeated.json().id, "20000000-0000-4000-8000-000000000001");
+    } finally {
+      await app.close();
+      await prisma.$disconnect();
+    }
+  });
+
+  test("N9 base com (escopo, hash) duplicado: aborta com mensagem clara e esquema intacto", async () => {
+    const url = await createDatabase(pg, "cbs_dup");
+    deployLegacy(url);
+    await withClient(pg, url, (client) => client.query(readFileSync(path.join(FIXTURES_DIR, "legacy-duplicates.sql"), "utf8")));
+    const before = await withClient(pg, url, snapshot);
+    const columnsBefore = await withClient(pg, url, (client) => columns(client, "SourceBatch"));
+
+    const deployed = deployAll(url);
+    assert.notEqual(deployed.status, 0, "deploy deveria falhar");
+    assert.match(deployed.output, /CBS 01A: 1 grupo\(s\) de SourceBatch com o mesmo escopo e sha256/);
+
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await snapshot(client), before);
+      assert.deepEqual(await columns(client, "SourceBatch"), columnsBefore);
+      assert.deepEqual(await columns(client, "SourceBatchItem"), []);
+      assert.deepEqual(await columns(client, "SapImport"), []);
+      assert.deepEqual(await columns(client, "Job"), [], "0003 não pode ser aplicada depois de 0002 falhar");
+      assert.deepEqual(await columns(client, "QuotaReservation"), [], "0004 não pode ser aplicada depois de 0002 falhar");
+      const hashes = await client.query(`SELECT "sha256" FROM "SourceBatch" ORDER BY "id"`);
+      assert.deepEqual(hashes.rows.map((row) => row.sha256), ["C3".repeat(32), "c3".repeat(32)]);
+      const record = await client.query(
+        `SELECT "finished_at" IS NULL AS failed FROM "_prisma_migrations" WHERE "migration_name" = $1`, [NEW_MIGRATION],
+      );
+      // O Prisma registra a tentativa como falha; recuperação: corrigir dados e `prisma migrate resolve --rolled-back`.
+      assert.deepEqual(record.rows, [{ failed: true }]);
+    });
+    assert.equal(await readiness(url), 503);
+  });
+});
+
+describe("migration 202612040003 (fila de jobs)", () => {
+  test("base legada em 0002: readiness 503; 0003 preserva contagens e IDs, cria Job vazia e readiness 200", async () => {
+    const url = await createDatabase(pg, "cbs_job_legacy");
+    deployLegacy(url);
+    await withClient(pg, url, (client) => client.query(readFileSync(path.join(FIXTURES_DIR, "legacy-starter.sql"), "utf8")));
+    deployLegacy(url, through0002Dir);
+    const before = await withClient(pg, url, async (client) => ({
+      ...(await snapshot(client)),
+      scoped: (await client.query(`SELECT "id", "environment", "baseCnpj", "origin", "sha256", "version"
+        FROM "SourceBatch" ORDER BY "id"`)).rows,
+    }));
+    assert.equal(before.requests.length, 7);
+    assert.equal(before.batches.length, 5);
+    assert.deepEqual(await withClient(pg, url, (client) => columns(client, "Job")), []);
+    assert.equal(await readiness(url), 503, "sem a tabela Job a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+
+    await withClient(pg, url, async (client) => {
+      const after = {
+        ...(await snapshot(client)),
+        scoped: (await client.query(`SELECT "id", "environment", "baseCnpj", "origin", "sha256", "version"
+          FROM "SourceBatch" ORDER BY "id"`)).rows,
+      };
+      assert.deepEqual(after, before);
+      assert.equal((await client.query(`SELECT count(*)::int AS n FROM "Job"`)).rows[0].n, 0);
+      const applied = await client.query(
+        `SELECT "migration_name" FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL
+         ORDER BY "migration_name"`,
+      );
+      // A 0006 (02C, ADR 008), a 0007 (03A, ADR 009), a 0008 (03B, ADR 010) e a 0009 (04A-2a, ADR 012) são aditivas:
+      // só criam tabelas e colunas anuláveis novas, sem tocar nas contagens acima.
+      assert.deepEqual(applied.rows.map((row) => row.migration_name), [
+        ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+        SAP_MIGRATION, PROMO_MIGRATION, RECON_MIGRATION, TOKEN_MIGRATION, OFFICIAL_MIGRATION,
+      ]);
+      // Mudança intencional da 02A (ADR 006): a 0003 não toca SyncRequest, mas o deploy completo inclui a 0004, que
+      // acrescenta etaSeconds, errorCode e remoteOpenedAt; a 0005 (02B, ADR 007) acrescenta concludedAt. A relação com
+      // Job continua só em Job.syncRequestId.
+      assert.deepEqual(await columns(client, "SyncRequest"), [
+        "baseCnpj", "concludedAt", "credentialRef", "environment", "errorCode", "etaSeconds", "feed", "id", "idempotencyKey",
+        "nextAttemptAt", "openedAt", "rejectedSha256", "rejectionPath", "remoteErrorCode", "remoteOpenedAt", "state",
+        "ticket", "updatedAt",
+      ]);
+    });
+  });
+});
+
+const SYNC_COLUMNS_0003 = [
+  "baseCnpj", "credentialRef", "environment", "feed", "id", "idempotencyKey", "nextAttemptAt", "openedAt", "state",
+  "ticket", "updatedAt",
+];
+
+/** Erro do PostgreSQL ao executar `sql`; null quando a instrução passa. */
+async function sqlError(client, sql, params = []) {
+  await client.query("SAVEPOINT tentativa");
+  try {
+    await client.query(sql, params);
+    await client.query("RELEASE SAVEPOINT tentativa");
+    return null;
+  } catch (error) {
+    await client.query("ROLLBACK TO SAVEPOINT tentativa");
+    return error;
+  }
+}
+
+const insertSync = (id, state, extra = {}) => ({
+  sql: `INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey", "ticket",
+          "state", "errorCode", "etaSeconds", "remoteOpenedAt", "updatedAt")
+        VALUES ($1::uuid, 'demo', 'cred-sintetica-01', '00999999', 'DEBITOS', $7, $2, $3, $4, $5, $6, now())`,
+  params: [id, extra.ticket ?? null, state, extra.errorCode ?? null, extra.etaSeconds ?? null, extra.remoteOpenedAt ?? null, id],
+});
+
+const insertReservation = (id, requestId, slot, extra = {}) => ({
+  sql: `INSERT INTO "QuotaReservation" ("id", "requestId", "environment", "credentialRef", "feed", "bucketDate",
+          "quotaTz", "slot", "outcome", "suspendedUntil", "resolvedAt")
+        VALUES ($1, $2, 'demo', 'cred-sintetica-01', 'DEBITOS', $3, 'America/Sao_Paulo', $4, $5, $6, $7)`,
+  params: [id, requestId, extra.bucketDate ?? "2026-12-04", slot, extra.outcome ?? "RESERVED", extra.suspendedUntil ?? null,
+    extra.resolvedAt ?? null],
+});
+
+describe("migration 202612040004 (cota e estados da sincronização, SPEC 02A)", () => {
+  test("base legada em 0003: estados DONE/PENDING intactos, colunas novas nulas, QuotaReservation vazia, sem drift", async () => {
+    const url = await createDatabase(pg, "cbs_quota_legacy");
+    deployLegacy(url);
+    await withClient(pg, url, (client) => client.query(readFileSync(path.join(FIXTURES_DIR, "legacy-starter.sql"), "utf8")));
+    deployLegacy(url, through0003Dir);
+    const stateOf = (client) => client.query(
+      `SELECT "id", "state", "ticket", "updatedAt", "nextAttemptAt" FROM "SyncRequest" ORDER BY "id"`,
+    );
+    const before = await withClient(pg, url, async (client) => (await stateOf(client)).rows);
+    assert.deepEqual(before.map((row) => row.state), ["DONE", "DONE", "DONE", "DONE", "DONE", "PENDING", "PENDING"]);
+    assert.equal(await readiness(url), 503, "sem a 0004 a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual((await stateOf(client)).rows, before, "a migration não reescreve linhas");
+      const added = await client.query(`SELECT count(*)::int AS n FROM "SyncRequest"
+        WHERE "etaSeconds" IS NOT NULL OR "errorCode" IS NOT NULL OR "remoteOpenedAt" IS NOT NULL`);
+      assert.equal(added.rows[0].n, 0);
+      assert.equal((await client.query(`SELECT count(*)::int AS n FROM "QuotaReservation"`)).rows[0].n, 0);
+    });
+  });
+
+  test("estado fora do conjunto aborta a 0004 com contagem e sem alterar o esquema", async () => {
+    const url = await createDatabase(pg, "cbs_quota_bad");
+    deployLegacy(url, through0003Dir);
+    await withClient(pg, url, (client) => client.query(
+      `INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey", "state", "updatedAt")
+       VALUES ('40000000-0000-4000-8000-000000000001', 'demo', 'cred-demo', '00123456', 'DEBITOS', 'idem-x', 'ESTRANHO', now())`,
+    ));
+    const deployed = deployAll(url);
+    assert.notEqual(deployed.status, 0, "deploy deveria falhar");
+    assert.match(deployed.output, /CBS 02A: 1 SyncRequest\(s\) com estado fora do conjunto permitido/);
+    assert.ok(!deployed.output.includes("ESTRANHO"), "a mensagem traz só a contagem");
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await columns(client, "SyncRequest"), SYNC_COLUMNS_0003);
+      assert.deepEqual(await columns(client, "QuotaReservation"), []);
+      const row = await client.query(`SELECT "state" FROM "SyncRequest"`);
+      assert.deepEqual(row.rows, [{ state: "ESTRANHO" }]);
+    });
+    assert.equal(await readiness(url), 503);
+  });
+
+  test("rollback manual do ADR 006 roda sem erro, volta ao esquema da 0003 e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_quota_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, async (client) => {
+      // Ordem inversa: a 0009 (04A-2a), a 0008 (03B), a 0007 (03A), a 0006 (02C) e a 0005 (02B) saem antes da 0004.
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0009.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0008.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0007.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0006.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0005.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0004.sql"), "utf8"));
+      assert.deepEqual(await columns(client, "SyncRequest"), SYNC_COLUMNS_0003);
+      assert.deepEqual(await columns(client, "QuotaReservation"), []);
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [QUOTA_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+  });
+
+  test("CHECKs de estado, coerência e cota rejeitam o que a máquina de estados não admite", async () => {
+    const url = await createDatabase(pg, "cbs_quota_checks");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, async (client) => {
+      await client.query("BEGIN");
+      const id = (n) => `50000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+      const rejects = async (statement, constraint) => {
+        const error = await sqlError(client, statement.sql, statement.params);
+        assert.ok(error, `deveria violar ${constraint}`);
+        assert.ok(["23514", "23505"].includes(error.code), `${constraint}: ${error.code}`);
+        if (constraint) assert.equal(error.constraint, constraint);
+      };
+      const accepts = async (statement) => assert.equal(await sqlError(client, statement.sql, statement.params), null);
+
+      await rejects(insertSync(id(1), "ESTRANHO"), "SyncRequest_state_check");
+      await rejects(insertSync(id(2), "PENDENTE", { remoteOpenedAt: "2026-12-04T10:00:00Z" }), "SyncRequest_ticket_state_check");
+      await rejects(insertSync(id(3), "PENDENTE", { ticket: "tq-1" }), "SyncRequest_remote_opened_check");
+      await rejects(insertSync(id(4), "ERRO"), "SyncRequest_error_state_check");
+      await rejects(insertSync(id(5), "ABERTURA_INCERTA", { ticket: "tq-5", errorCode: "ABERTURA_INCERTA" }),
+        "SyncRequest_ticket_state_check");
+      await rejects(insertSync(id(6), "SOLICITADA", { etaSeconds: -1 }), "SyncRequest_eta_check");
+      await rejects(insertSync(id(7), "ERRO", { errorCode: "texto livre" }), "SyncRequest_error_code_check");
+      for (const [index, state] of ["SOLICITADA", "ABRINDO", "COTA_ESGOTADA", "DONE", "PENDING"].entries()) {
+        await accepts(insertSync(id(10 + index), state));
+      }
+      await accepts(insertSync(id(20), "PENDENTE", { ticket: "tq-20", remoteOpenedAt: "2026-12-04T10:00:00Z", etaSeconds: 0 }));
+      await accepts(insertSync(id(21), "ABERTURA_INCERTA", { errorCode: "ABERTURA_INCERTA" }));
+      await accepts(insertSync(id(22), "ERRO", { errorCode: "RFB_NAO_AUTORIZADO" }));
+      await rejects(insertSync(id(23), "PENDENTE", { ticket: "tq-20", remoteOpenedAt: "2026-12-04T10:00:00Z" }),
+        "SyncRequest_environment_credentialRef_ticket_key");
+
+      const r = (n) => `60000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+      await rejects(insertReservation(r(1), id(20), 0), "QuotaReservation_slot_check");
+      await rejects(insertReservation(r(2), id(20), 5), "QuotaReservation_slot_check");
+      await rejects(insertReservation(r(3), id(20), 1, { outcome: "OUTRO", resolvedAt: "2026-12-04T10:00:00Z" }),
+        "QuotaReservation_outcome_check");
+      await rejects(insertReservation(r(4), id(20), 1, { resolvedAt: "2026-12-04T10:00:00Z" }),
+        "QuotaReservation_resolved_check");
+      await rejects(insertReservation(r(5), id(20), 1, { outcome: "ACCEPTED" }), "QuotaReservation_resolved_check");
+      await rejects(insertReservation(r(6), id(20), 1, { outcome: "ACCEPTED", resolvedAt: "2026-12-04T10:00:00Z",
+        suspendedUntil: "2026-12-04T11:00:00Z" }), "QuotaReservation_suspended_check");
+      await accepts(insertReservation(r(7), id(20), 1));
+      await rejects(insertReservation(r(8), id(21), 1), "QuotaReservation_environment_credentialRef_feed_bucketDate__key");
+      await rejects(insertReservation(r(9), id(20), 2), "QuotaReservation_requestId_live_key");
+      await accepts(insertReservation(r(10), id(22), 2, { outcome: "REJECTED", resolvedAt: "2026-12-04T10:00:00Z",
+        suspendedUntil: "2026-12-04T11:00:00Z" }));
+      await accepts(insertReservation(r(11), id(22), 3));
+      const fk = await sqlError(client, `DELETE FROM "SyncRequest" WHERE "id" = $1`, [id(20)]);
+      assert.equal(fk?.code, "23503", "FK RESTRICT protege a reserva");
+      await client.query("ROLLBACK");
+    });
+  });
+});
+
+const PARKED_REQUEST = "70000000-0000-4000-8000-000000000001";
+const PARKED_JOB = "70000000-0000-4000-8000-0000000000a1";
+const RUNNING_REQUEST = "70000000-0000-4000-8000-000000000002";
+const RUNNING_JOB = "70000000-0000-4000-8000-0000000000a2";
+const LATER_JOB = "70000000-0000-4000-8000-0000000000a3";
+const LATER_REQUEST = "70000000-0000-4000-8000-000000000003";
+
+/** Base em 0004 com o que a 02A deixa: job estacionado 47 h em AGUARDA_DOWNLOAD e solicitações em outros estados. */
+async function seedParked(client) {
+  const request = (id, state, ticket, key) => client.query(
+    `INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey", "ticket", "state",
+       "remoteOpenedAt", "nextAttemptAt", "updatedAt")
+     VALUES ($1, 'demo', 'cred-sintetica-01', 'SIMCICLO', 'DEBITOS', $4, $3, $2,
+       CASE WHEN $2::varchar IN ('PENDENTE', 'CONCLUIDA') THEN now() - interval '2 hours' END,
+       now() + interval '47 hours', now() - interval '90 minutes')`, [id, state, ticket, key]);
+  const job = (id, requestId, step, nextAttempt) => client.query(
+    `INSERT INTO "Job" ("id", "kind", "environment", "baseCnpj", "idempotencyKey", "payloadHash", "payload", "maxAttempts",
+       "syncRequestId", "step", "checkpoint", "nextAttemptAt", "updatedAt")
+     VALUES ($1::uuid, 'SYNC_FEED', 'demo', 'SIMCICLO', $1::varchar, $2,
+       '{"feed":"DEBITOS","credentialRef":"cred-sintetica-01"}'::jsonb, 64, $3::uuid, $4,
+       '{"polls":3}'::jsonb, ${nextAttempt}, now())`, [id, sha(id), requestId, step]);
+  await request(PARKED_REQUEST, "CONCLUIDA", "sim-ciclo-estacionado", "idem-estacionado");
+  await job(PARKED_JOB, PARKED_REQUEST, "AGUARDA_DOWNLOAD", "now() + interval '47 hours'");
+  await request(RUNNING_REQUEST, "PENDENTE", "sim-ciclo-consultando", "idem-consultando");
+  await job(RUNNING_JOB, RUNNING_REQUEST, "AGUARDA_SITUACAO", "now() + interval '2 minutes'");
+  await request(LATER_REQUEST, "SOLICITADA", null, "idem-solicitada");
+  await job(LATER_JOB, LATER_REQUEST, null, "now() + interval '3 hours'");
+}
+
+describe("migration 202612050001 (download da Receita, SPEC 02B)", () => {
+  test("P6 base em 0004 com job estacionado: backfill de concludedAt, job acordado, demais intactos, sem drift", async () => {
+    const url = await createDatabase(pg, "cbs_download_legacy");
+    deployLegacy(url, through0004Dir);
+    await withClient(pg, url, seedParked);
+    const untouched = (client) => client.query(
+      `SELECT "id", "nextAttemptAt", "step", "checkpoint", "state", "attempts" FROM "Job" WHERE "id" <> $1 ORDER BY "id"`,
+      [PARKED_JOB]);
+    const before = await withClient(pg, url, async (client) => ({
+      others: (await untouched(client)).rows,
+      updatedAt: (await client.query(`SELECT "updatedAt" FROM "SyncRequest" WHERE "id" = $1`, [PARKED_REQUEST])).rows[0].updatedAt,
+    }));
+    assert.equal(await readiness(url), 503, "sem a 0005 a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      const sync = (await client.query(`SELECT "state", "concludedAt", "nextAttemptAt" <= now() AS "due" FROM "SyncRequest"
+        WHERE "id" = $1`, [PARKED_REQUEST])).rows[0];
+      assert.equal(sync.state, "CONCLUIDA");
+      assert.equal(sync.concludedAt.toISOString(), before.updatedAt.toISOString(), "backfill = updatedAt");
+      assert.equal(sync.due, true);
+      const parked = (await client.query(`SELECT "state", "step", "checkpoint", "attempts", "nextAttemptAt" <= now() AS "due"
+        FROM "Job" WHERE "id" = $1`, [PARKED_JOB])).rows[0];
+      assert.deepEqual(parked, { state: "QUEUED", step: "AGUARDA_DOWNLOAD", checkpoint: { polls: 3 }, attempts: 0, due: true });
+      assert.deepEqual((await untouched(client)).rows, before.others, "só o job estacionado muda");
+      const others = await client.query(`SELECT count(*)::int AS n FROM "SyncRequest" WHERE "concludedAt" IS NOT NULL`);
+      assert.equal(others.rows[0].n, 1);
+    });
+
+    // O job acordado é reclamado já, sem esperar as 47 h da 02A.
+    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    const app = server(prisma);
+    try {
+      const claimed = await app.inject({ method: "POST", url: "/internal/v1/jobs/claim", headers: AUTH,
+        payload: { workerId: "worker-pos-migracao", kinds: ["SYNC_FEED"], environment: "demo", baseCnpj: "SIMCICLO" } });
+      assert.equal(claimed.statusCode, 200, claimed.body);
+      assert.equal(claimed.json().id, PARKED_JOB);
+      const view = await app.inject({ method: "GET", url: `/internal/v1/syncs/${PARKED_JOB}?environment=demo&baseCnpj=SIMCICLO`,
+        headers: AUTH });
+      assert.equal(view.json().concludedAt, before.updatedAt.toISOString());
+      assert.ok(view.json().downloadElapsedSeconds >= 90 * 60);
+    } finally {
+      await app.close();
+      await prisma.$disconnect();
+    }
+  });
+
+  test("rollback manual do ADR 007 remove concludedAt e o CHECK e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_download_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0009.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0008.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0007.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0006.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0005.sql"), "utf8"));
+      assert.ok(!(await columns(client, "SyncRequest")).includes("concludedAt"));
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [DOWNLOAD_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+  });
+});
+
+const LEGACY_REQUEST = "00000000-0000-4000-8000-0000000c0001";
+const LEGACY_BATCH = "00000000-0000-4000-8000-0000000c00b1";
+
+async function seedLegacyBatch(client) {
+  await client.query(`INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey",
+      "state", "updatedAt") VALUES ($1, 'demo', 'cred-legado', 'SIMCICLO', 'DEBITOS', 'idem-legado', 'DONE', now())`,
+  [LEGACY_REQUEST]);
+  await client.query(`INSERT INTO "SourceBatch" ("id", "requestId", "environment", "baseCnpj", "origin", "sha256", "version",
+      "schemaVersion", "generatedAt", "recordCount") VALUES ($1, $2, 'demo', 'SIMCICLO', 'RFB_DEBITOS', $3, 1,
+      'sint1.0123456789ab', now(), 1)`, [LEGACY_BATCH, LEGACY_REQUEST, sha("legado-sint1")]);
+  await client.query(`INSERT INTO "SourceBatchItem" ("id", "batchId", "ordinal", "itemKey", "amount")
+    VALUES ('00000000-0000-4000-8000-0000000c0101', $1, 1, '000000000000000001', 1234.56)`, [LEGACY_BATCH]);
+}
+
+describe("migration 202612050002 (fatos versionados e cobertura, SPEC 02C)", () => {
+  test("base em 0005 com lote sint-1: 0006 é aditiva, lote intacto e sem fatos, evidência sem declaração, sem drift", async () => {
+    const url = await createDatabase(pg, "cbs_coverage_legacy");
+    deployLegacy(url, through0005Dir);
+    await withClient(pg, url, seedLegacyBatch);
+    const before = await withClient(pg, url, snapshot);
+    assert.equal(await readiness(url), 503, "sem a 0006 a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await snapshot(client), before, "lotes e solicitações preservados");
+      const facts = await client.query(`SELECT count(*)::int AS n FROM "RfbFactVersion"`);
+      const declared = await client.query(`SELECT count(*)::int AS n FROM "FeedCoverage"`);
+      assert.deepEqual([facts.rows[0].n, declared.rows[0].n], [0, 0], "sint-1 nunca é reclassificado");
+    });
+    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    const app = server(prisma);
+    try {
+      const view = await app.inject({ method: "GET", headers: AUTH,
+        url: "/internal/v1/coverage/evidence?environment=demo&baseCnpj=SIMCICLO&pa=2026-11&metric=DEBITO_APURADO" });
+      assert.equal(view.statusCode, 200, view.body);
+      assert.equal(view.json().declaration, null);
+      assert.deepEqual(view.json().batches.map((batch) => [batch.id, batch.hasDeclaration]), [[LEGACY_BATCH, false]]);
+    } finally {
+      await app.close();
+      await prisma.$disconnect();
+    }
+  });
+
+  test("rollback manual do ADR 008 remove tabelas e gatilhos, preserva lotes e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_coverage_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, seedLegacyBatch);
+    const before = await withClient(pg, url, snapshot);
+    await withClient(pg, url, async (client) => {
+      // Ordem inversa: a 0009, a 0008 e a 0007 saem antes da 0006.
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0009.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0008.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0007.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0006.sql"), "utf8"));
+      assert.deepEqual(await columns(client, "RfbFactVersion"), []);
+      assert.deepEqual(await columns(client, "FeedCoverage"), []);
+      const functions = await client.query(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'cbs_%append_only%'`);
+      assert.equal(functions.rows[0].n, 0);
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [COVERAGE_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+      assert.deepEqual(await snapshot(client), before);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+  });
+});
+
+const SAP_TABLES = ["SapImportDraft", "SapImportRow", "SapImportIssue"];
+
+async function sapSnapshot(client) {
+  const legacy = await client.query(`SELECT "id", "environment", "baseCnpj", "layoutVersion", "sha256", "version"
+    FROM "SapImport" ORDER BY "id"`);
+  const jobs = await client.query(`SELECT "id", "kind", "state" FROM "Job" ORDER BY "id"`);
+  return { ...(await snapshot(client)), legacy: legacy.rows, jobs: jobs.rows };
+}
+
+async function seedLegacySap(client) {
+  await seedLegacyBatch(client);
+  await client.query(`INSERT INTO "SapImport" ("id", "environment", "baseCnpj", "layoutVersion", "sha256", "version")
+    VALUES ('00000000-0000-4000-8000-0000000c05a1', 'demo', 'SIMCICLO', 'saidas-v1', $1, 1)`, [sha("sap-legado")]);
+}
+
+describe("migration 202612050003 (rascunho SAP, SPEC 03A)", () => {
+  test("base em 0006 com SapImport legado: 0007 é aditiva, nada promovido nem reclassificado, sem drift", async () => {
+    const url = await createDatabase(pg, "cbs_sap_legacy");
+    deployLegacy(url, through0006Dir);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    assert.equal(await readiness(url), 503, "sem a 0007 a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await sapSnapshot(client), before, "SapImport, lotes, jobs e solicitações preservados");
+      for (const table of SAP_TABLES) {
+        const count = await client.query(`SELECT count(*)::int AS n FROM "${table}"`);
+        assert.equal(count.rows[0].n, 0, `${table} nasce vazia`);
+      }
+    });
+  });
+
+  test("rollback manual do ADR 009 remove tabelas e gatilhos, preserva SapImport e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_sap_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0009.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0008.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0007.sql"), "utf8"));
+      for (const table of SAP_TABLES) assert.deepEqual(await columns(client, table), []);
+      const functions = await client.query(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'cbs_sap_%'`);
+      assert.equal(functions.rows[0].n, 0);
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [SAP_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+      assert.deepEqual(await sapSnapshot(client), before);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+  });
+});
+
+const PROMO_TABLES = ["SapFact", "SapCoverage"];
+const PROMO_COLUMNS = ["controls", "draftId", "factCount", "keySha256", "mode", "optionsSha256", "previousId",
+  "promotedAt", "repeatedKeys", "requestSha256", "stagingSha256"];
+
+describe("migration 202612050004 (promoção SAP, SPEC 03B)", () => {
+  test("base em 0007 com SapImport legado: 0008 é aditiva, legado intacto com campos nulos, sem drift, readiness 503->200", async () => {
+    const url = await createDatabase(pg, "cbs_promo_legacy");
+    deployLegacy(url, through0007Dir);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    assert.equal(await readiness(url), 503, "sem a 0008 a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await sapSnapshot(client), before, "SapImport legado, lotes, jobs e solicitações preservados");
+      const legacy = await client.query(`SELECT ${PROMO_COLUMNS.map((column) => `"${column}"`).join(", ")} FROM "SapImport"`);
+      assert.equal(legacy.rows.length, 1);
+      assert.ok(Object.values(legacy.rows[0]).every((value) => value === null), "lote legado sem campos de promoção");
+      for (const table of [...SAP_TABLES, ...PROMO_TABLES]) {
+        const count = await client.query(`SELECT count(*)::int AS n FROM "${table}"`);
+        assert.equal(count.rows[0].n, 0, `${table} vazia`);
+      }
+      // Legado continua aceito pela rota 01A depois da 0008 (campos de promoção nulos), mas é append-only.
+      const update = await client.query(`UPDATE "SapImport" SET "rawBytes" = 1`).catch((error) => error);
+      assert.equal(update.code, "55000");
+    });
+  });
+
+  test("rollback manual do ADR 010 remove fatos, abrangência, colunas e gatilhos, preserva o legado e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_promo_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0009.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0008.sql"), "utf8"));
+      for (const table of PROMO_TABLES) assert.deepEqual(await columns(client, table), []);
+      const remaining = (await columns(client, "SapImport")).filter((column) => PROMO_COLUMNS.includes(column));
+      assert.deepEqual(remaining, []);
+      const functions = await client.query(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'cbs_sap_promo_%'`);
+      assert.equal(functions.rows[0].n, 0);
+      const triggers = await client.query(`SELECT count(*)::int AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE c.relname = 'SapImport' AND NOT t.tgisinternal`);
+      assert.equal(triggers.rows[0].n, 0);
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [PROMO_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+      assert.deepEqual(await sapSnapshot(client), before);
+      // Sem a 0008 o legado volta a ser o da 03A: rascunhos intactos (tabelas da 0007 continuam).
+      for (const table of SAP_TABLES) assert.notDeepEqual(await columns(client, table), []);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+  });
+});
+
+const RECON_TABLES = ["ReconciliationRun", "ReconciliationFinding"];
+
+describe("migration 202612050005 (run de conciliação, SPEC 04A-2a)", () => {
+  test("base em 0008 com SapImport legado: 0009 é aditiva, tabelas vazias, sem drift, readiness 503->200", async () => {
+    const url = await createDatabase(pg, "cbs_recon_legacy");
+    deployLegacy(url, through0008Dir);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    assert.equal(await readiness(url), 503, "sem a 0009 a persistência deve ficar indisponível");
+
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await sapSnapshot(client), before, "SapImport legado, lotes, jobs e solicitações preservados");
+      for (const table of RECON_TABLES) {
+        const count = await client.query(`SELECT count(*)::int AS n FROM "${table}"`);
+        assert.equal(count.rows[0].n, 0, `${table} nasce vazia`);
+      }
+    });
+  });
+
+  test("rollback manual do ADR 012 remove tabelas, funções e gatilhos, preserva o resto e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_recon_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    // Um run gravado pela rota: o rollback o apaga junto com as tabelas (ADR 012).
+    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    const app = server(prisma);
+    try {
+      const vector = JSON.parse(readFileSync(path.join(FIXTURES_DIR, "reconciliation-run-ae.json"), "utf8"));
+      const created = await app.inject({ method: "POST", url: "/internal/v1/reconciliation-runs", headers: AUTH,
+        payload: vector });
+      assert.equal(created.statusCode, 201, created.body);
+    } finally {
+      await app.close();
+      await prisma.$disconnect();
+    }
+    await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0009.sql"), "utf8"));
+      for (const table of RECON_TABLES) assert.deepEqual(await columns(client, table), []);
+      const functions = await client.query(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'cbs_recon_%'`);
+      assert.equal(functions.rows[0].n, 0);
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [RECON_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+      assert.deepEqual(await sapSnapshot(client), before);
+      // A 0008 continua intacta.
+      for (const table of PROMO_TABLES) assert.notDeepEqual(await columns(client, table), []);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+  });
+});
+
+describe("migration 202612070001 (token e codigoErro, SPEC 02D-1)", () => {
+  test("base em 0009 com legado: 0010 é aditiva, sem drift, readiness 503->200; rollback-0010 volta e reaplica", async () => {
+    const url = await createDatabase(pg, "cbs_token_migration");
+    deployLegacy(url, through0009Dir);
+    await withClient(pg, url, seedLegacySap);
+    const before = await withClient(pg, url, sapSnapshot);
+    assert.equal(await readiness(url), 503, "sem a 0010 a persistência deve ficar indisponível");
+    assert.equal(deployAll(url).status, 0);
+    assert.equal(drift(url).status, 0);
+    assert.equal(await readiness(url), 200);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual(await sapSnapshot(client), before);
+      const nulls = await client.query(`SELECT count(*)::int AS n FROM "SyncRequest" WHERE "remoteErrorCode" IS NOT NULL`);
+      assert.equal(nulls.rows[0].n, 0);
+      await client.query(`INSERT INTO "RfbTokenReservation" ("id","environment","credentialRef","holder")
+        VALUES (gen_random_uuid(), 'homologacao', 'cred-sintetica-01', 'worker-a')`);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0010.sql"), "utf8"));
+      assert.deepEqual(await columns(client, "RfbTokenReservation"), []);
+      assert.ok(!(await columns(client, "SyncRequest")).includes("remoteErrorCode"));
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [TOKEN_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+      assert.deepEqual(await sapSnapshot(client), before);
+    });
+    assert.equal(await readiness(url), 503);
+    assert.equal(deployAll(url).status, 0);
+    assert.equal(await readiness(url), 200);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+  });
+});
+
+const SINT2_BATCH = "00000000-0000-4000-8000-0000000d0b01";
+
+/** Lote sint-2 promovido (fatos e declaração), gravado em SQL na base 0010 como a 02C o gravaria. */
+async function seedSint2Facts(client) {
+  await seedLegacyBatch(client);
+  const request = "00000000-0000-4000-8000-0000000d0a01";
+  await client.query(`INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey",
+      "state", "updatedAt") VALUES ($1, 'demo', 'cred-legado', 'SIMCICLO', 'DEBITOS', 'idem-sint2', 'DONE', now())`, [request]);
+  await client.query(`INSERT INTO "SourceBatch" ("id", "requestId", "environment", "baseCnpj", "origin", "sha256", "version",
+      "schemaVersion", "generatedAt", "recordCount", "capturedAt") VALUES ($1, $2, 'demo', 'SIMCICLO', 'RFB_DEBITOS', $3, 2,
+      'sint2.0123456789ab', '2026-12-04T10:00:00Z', 2, now() - interval '1 hour')`, [SINT2_BATCH, request, sha("sint2")]);
+  for (const [ordinal, key, amount] of [[1, "000DEB001", "1234.56"], [2, "000DEB002", "0.00"]]) {
+    await client.query(`INSERT INTO "SourceBatchItem" ("id", "batchId", "ordinal", "itemKey", "amount")
+      VALUES (gen_random_uuid(), $1, $2, $3, $4)`, [SINT2_BATCH, ordinal, key, amount]);
+    await client.query(`INSERT INTO "RfbFactVersion" ("id", "environment", "baseCnpj", "feed", "itemKey", "pa", "metric",
+        "amount", "originAt", "originSource", "knownAt", "contentHash", "versionSeq", "batchId", "ordinal")
+      VALUES (gen_random_uuid(), 'demo', 'SIMCICLO', 'DEBITOS', $1, '2026-11', 'DEBITO_APURADO', $2,
+        '2026-12-04T10:00:00Z', 'GERADO_EM', now() - interval '1 hour', $3, 1, $4, $5)`,
+    [key, amount, sha(`conteudo-${key}`), SINT2_BATCH, ordinal]);
+  }
+  await client.query(`INSERT INTO "FeedCoverage" ("id", "environment", "baseCnpj", "side", "feed", "seq", "state", "reasons",
+      "batchId", "validFrom", "rulesVersion") VALUES (gen_random_uuid(), 'demo', 'SIMCICLO', 'RFB', 'DEBITOS', 1,
+      'INDETERMINADA', ARRAY['SEM_BASELINE'], $1, now() - interval '1 hour', 'cobertura-02c.1')`, [SINT2_BATCH]);
+}
+
+async function evidenceJson(url) {
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+  const app = server(prisma);
+  try {
+    const response = await app.inject({ method: "GET", headers: AUTH,
+      url: "/internal/v1/coverage/evidence?environment=demo&baseCnpj=SIMCICLO&pa=2026-11&metric=DEBITO_APURADO&cutoff=2026-12-07T00:00:00Z" });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.body;
+  } finally {
+    await app.close();
+    await prisma.$disconnect();
+  }
+}
+
+const factSnapshot = async (client) => (await client.query(`SELECT "itemKey", "pa", "metric", "amount"::text, "originAt",
+  "knownAt", "contentHash", "versionSeq", "batchId", "ordinal" FROM "RfbFactVersion" ORDER BY "batchId", "ordinal"`)).rows;
+
+describe("migration 202612070002 (fatos oficiais, SPEC 02D-3)", () => {
+  test("base em 0010 com fatos sint-2: 0011 é aditiva, evidência byte a byte idêntica, sem drift, readiness 503->200", async () => {
+    const url = await createDatabase(pg, "cbs_official_migration");
+    deployLegacy(url, through0010Dir);
+    await withClient(pg, url, seedSint2Facts);
+    const before = { facts: await withClient(pg, url, factSnapshot), evidence: await evidenceJson(url) };
+    assert.equal(await readiness(url), 503, "sem a 0011 a persistência deve ficar indisponível");
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    const diff = drift(url);
+    assert.equal(diff.status, 0, `drift detectado:\n${diff.output}`);
+    assert.equal(await readiness(url), 200);
+    const after = { facts: await withClient(pg, url, factSnapshot), evidence: await evidenceJson(url) };
+    assert.deepEqual(after.facts, before.facts);
+    assert.equal(after.evidence, before.evidence, "hash da evidência sint-2 inalterado");
+    await withClient(pg, url, async (client) => {
+      const nulls = await client.query(`SELECT count(*)::int AS n FROM "RfbFactVersion" WHERE "valueSource" IS NOT NULL
+        OR "origem" IS NOT NULL OR "attributes" IS NOT NULL`);
+      assert.equal(nulls.rows[0].n, 0, "nenhum backfill");
+    });
+  });
+
+  test("rollback-0011 aborta sem alterar nada se houver fato oficial; sem fato oficial, volta e reaplica", async () => {
+    const url = await createDatabase(pg, "cbs_official_rollback");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, seedSint2Facts);
+    const evidence = await evidenceJson(url);
+    await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8"));
+      assert.ok(!(await columns(client, "RfbFactVersion")).includes("valueSource"));
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [OFFICIAL_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+    });
+    assert.equal(await readiness(url), 503);
+    assert.equal(deployAll(url).status, 0);
+    assert.equal(await readiness(url), 200);
+    assert.equal(drift(url).status, 0);
+    assert.equal(await evidenceJson(url), evidence);
+    // Agora com um fato oficial: o rollback precisa abortar sem tocar no esquema.
+    await withClient(pg, url, async (client) => {
+      await client.query(`INSERT INTO "SourceBatchItem" ("id", "batchId", "ordinal", "itemKey", "amount")
+        VALUES (gen_random_uuid(), $1, 3, 'of1:0:55:SINTETICA-NFE-0001', 70)`, [SINT2_BATCH]);
+      await client.query(`INSERT INTO "RfbFactVersion" ("id", "environment", "baseCnpj", "feed", "itemKey", "pa", "metric",
+          "amount", "originAt", "originSource", "knownAt", "contentHash", "versionSeq", "batchId", "ordinal", "origem",
+          "documento", "documentKey", "sourcePointer", "valueSource", "attributes")
+        VALUES (gen_random_uuid(), 'demo', 'SIMCICLO', 'DEBITOS', 'of1:0:55:SINTETICA-NFE-0001', '2026-06',
+          'DEBITO_APURADO', 70, now(), 'ATUALIZADO_EM', now(), $1, 1, $2, 3, 0, 55, 'SINTETICA-NFE-0001',
+          '/apuracao/0/debitos/0/cbs/apurado', 'INFORMADO', '{}')`, [sha("oficial"), SINT2_BATCH]);
+      await assert.rejects(client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0011.sql"), "utf8")),
+        /rollback-0011 abortado/);
+      await client.query("ROLLBACK");
+      assert.ok((await columns(client, "RfbFactVersion")).includes("valueSource"));
+    });
+    assert.equal(await readiness(url), 200);
+  });
+});

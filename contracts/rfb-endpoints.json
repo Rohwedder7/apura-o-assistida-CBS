@@ -1,0 +1,124 @@
+{
+  "documentedProductionBase": "https://api.receitafederal.gov.br/apuracao-cbs/v2",
+  "oauthProfile": "client_credentials",
+  "asyncOpen": {
+    "method": "POST",
+    "cnpjFormat": "^[0-9]{8}$ (texto; raiz alfanumérica = 422 RAIZ_NAO_SUPORTADA_RFB)",
+    "bodyForPolling": {
+      "urlRetorno": ""
+    },
+    "paths": {
+      "DEBITOS": "/debitos/{cnpj}",
+      "CREDITOS": "/creditos/{cnpj}",
+      "PAGAMENTOS": "/pagamentos/{cnpj}",
+      "RECOLHIMENTOS": "/recolhimentos/{cnpj}"
+    },
+    "expectedStatus": 201,
+    "callsPerCredentialPerFeedPerDay": 4,
+    "dailyResetTimezone": "PENDENTE (FAQ não identifica o fuso)",
+    "response201": {
+      "tiqueteSolicitacao": "string",
+      "tEASegundos": "inteiro; -1 = estimativa indisponível"
+    }
+  },
+  "status": {
+    "method": "GET",
+    "path": "/situacao/{tiqueteSolicitacao}",
+    "states": [
+      "PENDENTE",
+      "EM_PROCESSAMENTO",
+      "CONCLUIDA",
+      "ERRO",
+      "EXPIRADA"
+    ]
+  },
+  "getDownloadLink": {
+    "method": "GET",
+    "path": "/download/{tiqueteSolicitacao}",
+    "urlField": "urlAssinada",
+    "expiresAtField": "urlAssinadaExpiraEm",
+    "accept": "application/json"
+  },
+  "downloadArtifact": {
+    "method": "GET",
+    "authHeader": false,
+    "encoding": "UTF-8",
+    "format": "JSON",
+    "schemas": "contracts/schemas/rfb/oficial (Draft 2020-12, revisão 1.0.0, SHA-256 fixado)",
+    "maxBytes": "5 MiB local, configurável (CBS_RFB_DOWNLOAD_MAX_BYTES)",
+    "maxFactsPerBatch": "20000 (limite local)"
+  },
+  "documentedDeferredWrites": [
+    {
+      "method": "POST",
+      "path": "/rad/{cnpj}"
+    },
+    {
+      "method": "POST",
+      "path": "/pcont/{cnpj}"
+    }
+  ],
+  "fonte": {
+    "pacote": "docs/specs/referencias/api-rfb/00-indice.md",
+    "consulta": "2026-12-06",
+    "schemasOficiais": "contracts/schemas/rfb/oficial/MANIFEST.json",
+    "adr": "docs/decisions/013-contrato-oficial-rfb.md"
+  },
+  "baseUrlPolicy": "CBS_RFB_BASE_URL obrigatória no modo real, sem default; HTTPS, porta 443, host em CBS_RFB_API_HOSTS (ADR 013 D3)",
+  "token": {
+    "method": "POST",
+    "documentedProductionUrl": "https://api.receitafederal.gov.br/token",
+    "oauthProfile": "client_credentials",
+    "request": {
+      "contentType": "application/x-www-form-urlencoded",
+      "body": "grant_type=client_credentials",
+      "auth": "Basic client_id:client_secret (form-encoded)",
+      "scope": null,
+      "status": "PENDENTE de homologação (SPEC 06B)"
+    },
+    "validitySeconds": 3600,
+    "localValidity": "min(expires_in, 3600), margem de 60 s",
+    "tokensPerHour": 2,
+    "budget": "2 por hora deslizante por ambiente e credencial lógica, persistido; falha conta; uma renovação em voo",
+    "storage": "somente memória do worker"
+  },
+  "errors": {
+    "body": {
+      "codigoErro": "persistido só se casar ^([A-Z][A-Z0-9_]{0,63}|[0-9]{1,6})$",
+      "mensagemErro": "sempre descartada"
+    },
+    "open": {
+      "400": "RFB_REQUISICAO_INVALIDA",
+      "401": "RFB_NAO_AUTORIZADO",
+      "403": "RFB_ACESSO_NEGADO",
+      "429": "limitação (Retry-After)",
+      "404/500/outro": "ABERTURA_INCERTA, sem repetir"
+    },
+    "status": {
+      "400": "RFB_REQUISICAO_INVALIDA",
+      "401": "RFB_NAO_AUTORIZADO",
+      "403": "RFB_ACESSO_NEGADO",
+      "404": "RFB_TIQUETE_DESCONHECIDO",
+      "429": "RFB_LIMITE_REQUISICOES (nova consulta em min(Retry-After, 300) s)",
+      "5xx": "RFB_INDISPONIVEL",
+      "situacaoDesconhecida": "RFB_RESPOSTA_INVALIDA, nada promovido"
+    },
+    "downloadLink": {
+      "401": "RFB_NAO_AUTORIZADO (NAO_AUTORIZADO)",
+      "403": "RFB_ACESSO_NEGADO",
+      "404": "RFB_ARQUIVO_INDISPONIVEL (ARQUIVO_INDISPONIVEL)",
+      "429": "RFB_LIMITE_REQUISICOES",
+      "500": "RFB_LINK_INDISPONIVEL (ERRO_INTERNO)"
+    }
+  },
+  "niConsumidor": {
+    "pattern": "^(\\d{11}|\\d{14})$",
+    "meaning": "titular da credencial (pode ser procurador)",
+    "scope": "nunca define escopo; o escopo é ni = raiz do tíquete"
+  },
+  "divergencias": [
+    "pagamentos: o exemplo e a tabela da página trazem vencimento RAD como date; o schema exige date-time (ADR 013, divergência 1)",
+    "DARF RAD (página 08): o caminho exige CNPJ de 14 dígitos, mas um exemplo de URL traz 8",
+    "DARF RAD/PCONT (páginas 08/09): exemplos usam dataMaximaPagamento; schemas fechados exigem dataVencimento"
+  ]
+}

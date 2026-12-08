@@ -1,0 +1,125 @@
+{
+  "layout": "sap-rel-1",
+  "baseCnpj": "00123456",
+  "pa": "2027-01",
+  "corte": "2027-02-05T12:00:00Z",
+  "colunaApropriacao": {
+    "significado": "CREDITO_APROPRIADO_CBS",
+    "homologacao": "SINTETICA"
+  },
+  "abrangencia": {
+    "ENTRADA": "COMPLETA",
+    "SAIDA": "COMPLETA"
+  },
+  "linhas": [
+    {
+      "itemId": "E101-1",
+      "chaveAcesso": "35270199900002000100550010000001011700001010",
+      "numeroNf": "101",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900002000100",
+      "valorCbs": "100.00",
+      "creditoApropriado": "58.00"
+    },
+    {
+      "itemId": "E102-1",
+      "chaveAcesso": "35270199900002000100550010000001021700001020",
+      "numeroNf": "102",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900002000100",
+      "valorCbs": "50.00",
+      "creditoApropriado": "50.00"
+    },
+    {
+      "itemId": "E102-2",
+      "chaveAcesso": "35270199900002000100550010000001021700001020",
+      "numeroNf": "102",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900002000100",
+      "valorCbs": "40.00",
+      "creditoApropriado": "40.00"
+    },
+    {
+      "itemId": "E103-1",
+      "chaveAcesso": "35270199900002000100550010000001031700001030",
+      "numeroNf": "103",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900002000100",
+      "valorCbs": "199.90"
+    },
+    {
+      "itemId": "E104-1",
+      "chaveAcesso": "35270199900004000100550010000001041700001040",
+      "numeroNf": "104",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900004000100",
+      "valorCbs": "70.00"
+    },
+    {
+      "itemId": "E104-1",
+      "chaveAcesso": "35270199900004000100550010000001041700001040",
+      "numeroNf": "104",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900004000100",
+      "valorCbs": "70.00"
+    },
+    {
+      "itemId": "E106-1",
+      "chaveAcesso": "35270199900004000100550010000001061700001060",
+      "numeroNf": "106",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900004000100",
+      "valorCbs": "25.00",
+      "creditoApropriado": "0.00"
+    },
+    {
+      "itemId": "E107-1",
+      "chaveAcesso": "35270199900004000100550010000001071700001070",
+      "numeroNf": "107",
+      "tipoOperacao": "ENTRADA",
+      "cnpjParceiro": "99900004000100",
+      "valorCbs": "15.00",
+      "creditoApropriado": "0.00"
+    },
+    {
+      "itemId": "S201-1",
+      "chaveAcesso": "35270100123456000100550010000002011700002010",
+      "numeroNf": "201",
+      "tipoOperacao": "SAIDA",
+      "cnpjParceiro": "99900003000100",
+      "valorCbs": "70.00"
+    },
+    {
+      "itemId": "S202-1",
+      "chaveAcesso": "35270100123456000100550010000002021700002020",
+      "numeroNf": "202",
+      "tipoOperacao": "SAIDA",
+      "cnpjParceiro": "99900003000100",
+      "valorCbs": "377.90"
+    },
+    {
+      "itemId": "S204-1",
+      "chaveAcesso": "35270100123456000100550010000002041700002040",
+      "numeroNf": "204",
+      "tipoOperacao": "SAIDA",
+      "cnpjParceiro": "99900003000100",
+      "valorCbs": "155.00"
+    },
+    {
+      "itemId": "S205-1",
+      "chaveAcesso": "35270100123456000100550010000002051700002050",
+      "numeroNf": "205",
+      "tipoOperacao": "SAIDA",
+      "cnpjParceiro": "99900003000100",
+      "valorCbs": "60.00"
+    },
+    {
+      "itemId": "S205-2",
+      "chaveAcesso": "35270100123456000100550010000002051700002050",
+      "numeroNf": "205",
+      "tipoOperacao": "SAIDA",
+      "cnpjParceiro": "99900003000100",
+      "valorCbs": "40.00"
+    }
+  ]
+}

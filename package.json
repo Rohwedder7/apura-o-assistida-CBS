@@ -1,0 +1,18 @@
+{
+  "name": "cbs-harness",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/persistence"
+  ],
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build:web": "npm run build -w @cbs/web",
+    "check:persistence": "npm run check -w @cbs/persistence"
+  },
+  "overrides": {
+    "effect": "3.22.6"
+  }
+}

@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+/*
+ * "Mesa de conferência": planos de papel separados por filetes, números tabulares e um carimbo de contexto.
+ * Tintas nomeadas (contraste medido sobre Folha/Mesa, ver docs/research/FIGMA.md): Tinta #151d26, Mesa #eef2f6,
+ * Folha #fff, Régua #d3dce6 (só filete decorativo), Azul-conferência #2167a6 (link, foco, seleção).
+ * Revisão 05F: o primário de ação deixa de ser a Tinta e passa a azul de ação #3e6ae0 (branco 4,83:1); só ação primária.
+ */
+:root {
+  font-family: "Geist Variable", system-ui, sans-serif;
+  color: #151d26;
+  background: #eef2f6;
+  --tinta: #151d26;
+  --mesa: #eef2f6;
+  --folha: #ffffff;
+  --regua: #d3dce6;
+  --regua-forte: #b9c5d2;
+  --border: var(--regua);
+  /* Borda de controle: 3,3:1 sobre Folha (WCAG 1.4.11). */
+  --input: #7d8fa3;
+  --muted: #eef2f6;
+  --muted-foreground: #506176;
+  --background: #ffffff;
+  --foreground: #151d26;
+  /* Azul de ação (05F): só o botão primário. Link, foco e seleção continuam em --brand. */
+  --primary: #3e6ae0;
+  --primary-hover: #375ec7;
+  --primary-foreground: #ffffff;
+  --brand: #2167a6;
+  --ring: #2167a6;
+  --accent: #e8f2fb;
+  --accent-foreground: #234d70;
+  --selected: #dde9f5;
+  --destructive: #a32b2b;
+  --destructive-soft: #fdeeee;
+  /* Hover do botão destrutivo (S3): branco 8,95:1. */
+  --destructive-hover: #8a2323;
+  --success: #165c42;
+  --success-soft: #e2f4ec;
+  --warning: #754611;
+  --warning-soft: #fff1d9;
+  /* Sinais gráficos (filete de status e barras): todos ≥3:1 sobre Folha. */
+  --signal-ok: #1f7a55;
+  --signal-warn: #b7791f;
+  --signal-bad: #c03a3a;
+  --signal-neutral: #7a8899;
+  --chart-1: #2167a6;
+  /* Tons já usados na interface, agora nomeados (sem cor nova). */
+  --folha-2: #f5f7fa;
+  --tinta-2: #34465c;
+  --topbar-h: 56px;
+  /* Largura do trilho de navegação recolhido (05F); consumido pela S1. */
+  --rail-w: 72px;
+  /* Elevação única (05F): só topbar, <dialog> e drawer; nunca em painel nem sombra empilhada. Alias `shadow-elev` no @theme. */
+  --elevation: 0 1px 3px rgb(21 29 38 / .08);
+  /* Altura real da barra de contexto quando fixa (≥1024 px); a própria barra mede e atualiza. 0 = não fixa. */
+  --contextbar-h: 0px;
+  /* Recuo único de conteúdo de painel: cabeçalho, corpo, filtros, 1ª/última célula, estados e alertas. */
+  --gutter: 1rem;
+  /* Painel de análise (05G): valem só dentro de [data-painel="analise"] (redefinidos abaixo); contraste no DESIGN.md §2. */
+  --analise-primary: #006aff;
+  --analise-primary-hover: #005ad9;
+  --analise-tinta: #1a1919;
+  --analise-texto-2: #656575;
+  --analise-resumo-bg: #f8f7f1;
+  --analise-resumo-card: #fdfdfd;
+  --analise-divisor: rgb(163 163 163 / .25);
+  /* Sombra de card do painel (utilitário shadow-card); a única outra sombra além de --elevation. */
+  --analise-sombra: 0 8px 24px rgb(69 69 80 / .10);
+}
+/* Painel de análise de /conciliacoes (05G): cores do template governante só aqui; o --primary global não muda. */
+[data-painel="analise"] {
+  --primary: var(--analise-primary);
+  --primary-hover: var(--analise-primary-hover);
+  --tinta: var(--analise-tinta);
+  --foreground: var(--analise-tinta);
+  --muted-foreground: var(--analise-texto-2);
+  --regua: var(--analise-divisor);
+  color: var(--analise-tinta);
+}
+@media (min-width: 640px) { :root { --gutter: 1.25rem; } }
+/* Papel impresso não tem elevação. */
+@media print { :root { --elevation: 0 0 #0000; --analise-sombra: 0 0 #0000; } }
+@theme inline {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  /* Geist Mono não está instalada; pilha do sistema só para identificadores (chave, CNPJ, hash, correlationId). */
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --color-tinta: var(--tinta);
+  --color-mesa: var(--mesa);
+  --color-folha: var(--folha);
+  --color-regua: var(--regua);
+  --color-regua-forte: var(--regua-forte);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-brand: var(--brand);
+  --color-ring: var(--ring);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-selected: var(--selected);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-hover: var(--destructive-hover);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-signal-ok: var(--signal-ok);
+  --color-signal-warn: var(--signal-warn);
+  --color-signal-bad: var(--signal-bad);
+  --color-signal-neutral: var(--signal-neutral);
+  --color-folha-2: var(--folha-2);
+  --color-analise-resumo-bg: var(--analise-resumo-bg);
+  --color-analise-resumo-card: var(--analise-resumo-card);
+  --color-tinta-2: var(--tinta-2);
+  --spacing-gutter: var(--gutter);
+  /* Raios (05F): superfície 12 px; controle 8 px; pílula (contador, seletor segmentado) 9999px; chip e selo 4 px;
+     detalhe mínimo (skeleton, filete) 2 px. */
+  --radius-surface: 12px;
+  --radius-control: 8px;
+  --radius-pill: 9999px;
+  --radius-chip: 4px;
+  --radius-hair: 2px;
+  --shadow-elev: var(--elevation);
+  --shadow-card: var(--analise-sombra);
+}
+@layer base {
+  * { border-color: var(--border); }
+  /* O foco nunca fica encoberto pela topbar e pela barra de contexto fixas (WCAG 2.2, 2.4.11). */
+  html { scroll-padding-top: calc(var(--topbar-h) + var(--contextbar-h) + 16px); }
+  body { margin: 0; min-width: 320px; font-family: var(--font-sans); background: var(--mesa); font-size: 14px; }
+  :focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+  .tabular { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+  dialog::backdrop { background: rgb(21 29 38 / .45); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+}

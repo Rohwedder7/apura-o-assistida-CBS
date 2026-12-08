@@ -1,0 +1,26 @@
+{
+  "tiqueteSolicitacao": "sim-ciclo-000000000000000000000000",
+  "ni": "SIMCICLO",
+  "geradoEm": "2026-12-04T10:00:00Z",
+  "registros": [
+    {
+      "chave": "000000000000000001",
+      "valor": "80.10",
+      "pa": "2026-11",
+      "metrica": "CREDITO_APURADO"
+    },
+    {
+      "chave": "000000000000000002",
+      "valor": "0.00",
+      "pa": "2026-11",
+      "metrica": "CREDITO_SALDO",
+      "atualizadoEm": "2026-12-03T18:00:00Z"
+    },
+    {
+      "chave": "000000000000000003",
+      "valor": "1234567.89",
+      "pa": "2026-11",
+      "metrica": "CREDITO_A_APROPRIAR"
+    }
+  ]
+}

@@ -1,0 +1,509 @@
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated"
+  importFileExtension    = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Feed {
+  DEBITOS
+  CREDITOS
+  PAGAMENTOS
+  RECOLHIMENTOS
+}
+
+model SyncRequest {
+  id             String   @id @default(uuid()) @db.Uuid
+  environment    String   @db.VarChar(16)
+  credentialRef  String   @db.VarChar(64)
+  baseCnpj       String   @db.VarChar(8)
+  feed           Feed
+  idempotencyKey String   @db.VarChar(128)
+  ticket         String?  @db.VarChar(128)
+  state          String   @db.VarChar(32)
+  openedAt       DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(6)
+  nextAttemptAt  DateTime? @db.Timestamptz(6)
+  /// SPEC 02A (ADR 006). Estimativa da Receita em segundos; −1 (indisponível) é gravado como NULL.
+  etaSeconds     Int?
+  /// Somente código estável ^[A-Z0-9_]{1,64}$; nunca corpo da Receita.
+  errorCode      String?   @db.VarChar(64)
+  /// SPEC 02D (D6): codigoErro da Receita só se casar ^([A-Z][A-Z0-9_]{0,63}|[0-9]{1,6})$; zerado no open-intent.
+  remoteErrorCode String?  @db.VarChar(64)
+  /// SPEC 02D (ADR 013): JSON Pointer seguro do erro e SHA-256 do bruto recusado (DOWNLOAD_REJECTED).
+  rejectionPath   String?  @db.VarChar(256)
+  rejectedSha256  String?  @db.Char(64)
+  /// Instante (relógio do banco) em que a abertura foi aceita; base do prazo de 240 min.
+  remoteOpenedAt DateTime? @db.Timestamptz(6)
+  /// Instante de conclusão conhecido pela API; base da janela local de 48 h para recuperar o objeto.
+  concludedAt    DateTime? @db.Timestamptz(6)
+  batch          SourceBatch?
+  /// Relação só do lado de Job (Job.syncRequestId).
+  job            Job?
+  quotaReservations QuotaReservation[]
+
+  @@unique([environment, credentialRef, baseCnpj, feed, idempotencyKey])
+  @@unique([environment, credentialRef, ticket])
+  @@index([state, nextAttemptAt])
+}
+
+/// Lote oficial. Identidade = escopo (environment, baseCnpj, origin) + sha256 do bruto.
+model SourceBatch {
+  id             String   @id @default(uuid()) @db.Uuid
+  requestId      String   @unique @db.Uuid
+  request        SyncRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  environment    String   @db.VarChar(16)
+  baseCnpj       String   @db.VarChar(8)
+  /// "RFB_" || SyncRequest.feed
+  origin         String   @db.VarChar(32)
+  /// Hex minúsculo de 64 caracteres.
+  sha256         String   @db.Char(64)
+  /// Sequência por escopo e origem, atribuída sob advisory lock.
+  version        Int
+  schemaVersion  String   @db.VarChar(32)
+  rawRef         String?  @db.VarChar(128)
+  rawBytes       Int?
+  capturedAt     DateTime @default(now()) @db.Timestamptz(6)
+  generatedAt    DateTime @db.Timestamptz(6)
+  recordCount    Int
+  items          SourceBatchItem[]
+  /// SPEC 02C (ADR 008): versões de fato e declaração de cobertura gravadas na mesma transação da promoção.
+  facts          RfbFactVersion[]
+  coverage       FeedCoverage?
+
+  @@unique([environment, baseCnpj, origin, sha256])
+  @@unique([environment, baseCnpj, origin, version])
+}
+
+model SourceBatchItem {
+  id       String      @id @default(uuid()) @db.Uuid
+  batchId  String      @db.Uuid
+  batch    SourceBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  ordinal  Int
+  /// Chave lógica como texto (preserva zeros à esquerda). SPEC 02D: identidade of1 até 128.
+  itemKey  String      @db.VarChar(128)
+  amount   Decimal?    @db.Decimal(18, 2)
+  fact     RfbFactVersion?
+
+  @@unique([batchId, ordinal])
+}
+
+/// SPEC 02C (ADR 008). Versão de um fato RFB (escopo + chave + PA + métrica). Append-only (gatilho no banco).
+/// knownAt = relógio do banco na promoção; originAt = atualizadoEm do registro ou geradoEm do arquivo.
+model RfbFactVersion {
+  id           String          @id @default(uuid()) @db.Uuid
+  environment  String          @db.VarChar(16)
+  baseCnpj     String          @db.VarChar(8)
+  feed         Feed
+  itemKey      String          @db.VarChar(128)
+  /// Período de apuração YYYY-MM.
+  pa           String          @db.Char(7)
+  /// Enum dependente do feed (CHECK no banco).
+  metric       String          @db.VarChar(32)
+  amount       Decimal         @db.Decimal(18, 2)
+  originAt     DateTime        @db.Timestamptz(6)
+  /// ATUALIZADO_EM | GERADO_EM.
+  originSource String          @db.VarChar(16)
+  knownAt      DateTime        @db.Timestamptz(6)
+  /// sha256 do JSON canônico {amount, feed, itemKey, metric, pa}.
+  contentHash  String          @db.Char(64)
+  /// Sequência por chave de fato, atribuída sob o advisory lock do escopo.
+  versionSeq   Int
+  batchId      String          @db.Uuid
+  ordinal      Int
+  /// SPEC 02D (ADR 013): forma oficial (CHECK tudo-ou-nada por forma; nulos = fato sint-2).
+  origem        Int?
+  documento     Int?
+  documentKey   String?         @db.VarChar(100)
+  tipo          Int?
+  numeroDarf    String?         @db.VarChar(17)
+  sequencial    Int?
+  /// CONTRIBUINTE | ADQUIRENTE
+  perspective   String?         @db.VarChar(16)
+  sourcePointer String?         @db.VarChar(160)
+  /// INFORMADO | OMITIDO_ZERO
+  valueSource   String?         @db.VarChar(16)
+  attributes    Json?           @db.JsonB
+  item         SourceBatchItem @relation(fields: [batchId, ordinal], references: [batchId, ordinal], onDelete: Restrict)
+  batch        SourceBatch     @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@unique([environment, baseCnpj, feed, itemKey, pa, metric, versionSeq])
+  @@unique([batchId, itemKey, pa, metric])
+  @@unique([batchId, ordinal])
+  @@index([environment, baseCnpj, feed, pa, metric, knownAt])
+}
+
+/// SPEC 02C (ADR 008). Declaração de cobertura por escopo e lado, append-only: só validTo pode ser preenchido uma vez.
+/// No máximo uma aberta (validTo nulo) por escopo: índice único parcial definido só na migration.
+model FeedCoverage {
+  id           String      @id @default(uuid()) @db.Uuid
+  environment  String      @db.VarChar(16)
+  baseCnpj     String      @db.VarChar(8)
+  /// "RFB" nesta fase; o lado SAP chega na 03B.
+  side         String      @db.VarChar(8)
+  feed         Feed
+  seq          Int
+  /// COMPLETA | PARCIAL | INDETERMINADA. COMPLETA exige baselineRef e reviewer (CHECK).
+  state        String      @db.VarChar(16)
+  reasons      String[]    @db.VarChar(64)
+  batchId      String      @unique @db.Uuid
+  batch        SourceBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  baselineRef  String?     @db.VarChar(128)
+  reviewer     String?     @db.VarChar(128)
+  validFrom    DateTime    @db.Timestamptz(6)
+  validTo      DateTime?   @db.Timestamptz(6)
+  rulesVersion String      @db.VarChar(32)
+
+  @@unique([environment, baseCnpj, side, feed, seq])
+  @@index([environment, baseCnpj, side, feed, validFrom])
+}
+
+/// Evidência SAP com identidade própria; não depende de SyncRequest/tíquete federal.
+/// SPEC 03B (ADR 010): lote promovido de um rascunho VALIDADO tem draftId e todos os campos de promoção; o lote legado
+/// (01A, POST /sap-imports) tem todos nulos. Append-only; CHECK "tudo ou nada", coerência com o rascunho, cadeia
+/// previousId = versão anterior do escopo e fatos/abrangência completos ficam nos gatilhos da migration 202612050004.
+model SapImport {
+  id            String          @id @default(uuid()) @db.Uuid
+  environment   String          @db.VarChar(16)
+  baseCnpj      String          @db.VarChar(8)
+  layoutVersion String          @db.VarChar(32)
+  sha256        String          @db.Char(64)
+  version       Int
+  rawRef        String?         @db.VarChar(128)
+  rawBytes      Int?
+  capturedAt    DateTime        @default(now()) @db.Timestamptz(6)
+  draftId       String?         @unique @db.Uuid
+  draft         SapImportDraft? @relation(fields: [draftId], references: [id], onDelete: Restrict)
+  /// Versão imediatamente anterior do mesmo escopo + layout (legada ou promovida); nulo só na versão 1.
+  previousId    String?         @db.Uuid
+  previous      SapImport?      @relation("SapImportChain", fields: [previousId], references: [id], onDelete: Restrict)
+  next          SapImport[]     @relation("SapImportChain")
+  optionsSha256 String?         @db.Char(64)
+  stagingSha256 String?         @db.Char(64)
+  /// sha256 da Idempotency-Key (a chave nunca é gravada) e do pedido canônico de confirmação.
+  keySha256     String?         @db.Char(64)
+  requestSha256 String?         @db.Char(64)
+  /// SUBSTITUI | COMPLEMENTA
+  mode          String?         @db.VarChar(16)
+  promotedAt    DateTime?       @db.Timestamptz(6)
+  factCount     Int?
+  repeatedKeys  Int?
+  /// Controles declarados pelo operador (linhas e totais por competência/métrica), iguais aos do rascunho.
+  controls      Json?
+  facts         SapFact[]
+  coverage      SapCoverage?
+
+  @@unique([environment, baseCnpj, layoutVersion, sha256])
+  @@unique([environment, baseCnpj, layoutVersion, version])
+  @@unique([environment, baseCnpj, keySha256])
+}
+
+/// Fato SAP promovido (SPEC 03B, ADR 010): cópia normalizada de uma linha APTA do rascunho, com referência estável à
+/// origem (rowId, aba, linha, ordinal; o arquivo é o sha256/rawRef do lote). Append-only.
+model SapFact {
+  id          String       @id @default(uuid()) @db.Uuid
+  importId    String       @db.Uuid
+  sapImport   SapImport    @relation(fields: [importId], references: [id], onDelete: Restrict)
+  rowId       String       @unique @db.Uuid
+  row         SapImportRow @relation(fields: [rowId], references: [id], onDelete: Restrict)
+  ordinal     Int
+  sheet       String?      @db.VarChar(31)
+  line        Int
+  cnpjBase    String       @db.VarChar(8)
+  pa          String       @db.Char(7)
+  documentKey String       @db.VarChar(44)
+  metric      String       @db.VarChar(32)
+  amount      Decimal      @db.Decimal(18, 2)
+
+  @@unique([importId, ordinal])
+  @@index([importId, pa, metric, documentKey])
+}
+
+/// Abrangência declarada do lote SAP (1:1, append-only): competências e filiais (TODAS | PARCIAIS). Nunca verificada
+/// nesta fase (CHECK NOT verified): a cobertura SAP não chega a COMPLETA sem revisão fiscal.
+model SapCoverage {
+  importId     String    @id @db.Uuid
+  sapImport    SapImport @relation(fields: [importId], references: [id], onDelete: Restrict)
+  competencias String[]  @db.Char(7)
+  /// TODAS | PARCIAIS
+  branches     String    @db.VarChar(16)
+  verified     Boolean   @default(false)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(6)
+}
+
+/// Rascunho de importação SAP (SPEC 03A, ADR 009): bruto + opções lidos por um job SAP_IMPORT. Identidade =
+/// escopo + layout + hash do bruto + hash canônico das opções (mapeamento, aba/separador, cabeçalho), calculado aqui.
+/// Não é lote promovido: a 03B promove o rascunho VALIDADO para SapImport (draftId) sem alterá-lo. CHECKs de
+/// estado/contagens/rawRef e os gatilhos (identidade imutável, linhas e inconsistências append-only) ficam na
+/// migration 202612050003.
+model SapImportDraft {
+  id            String           @id @default(uuid()) @db.Uuid
+  environment   String           @db.VarChar(16)
+  baseCnpj      String           @db.VarChar(8)
+  layoutVersion String           @db.VarChar(32)
+  rawSha256     String           @db.Char(64)
+  optionsSha256 String           @db.Char(64)
+  options       Json
+  /// CSV | XLSX
+  format        String           @db.VarChar(8)
+  rawRef        String           @db.VarChar(128)
+  rawBytes      Int
+  /// RECEBIDO | VALIDADO | BLOQUEADO
+  state         String           @default("RECEBIDO") @db.VarChar(16)
+  jobId         String           @unique @db.Uuid
+  job           Job              @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  rowCount      Int?
+  acceptedCount Int?
+  reviewCount   Int?
+  rejectedCount Int?
+  issueCount    Int?
+  blockingCount Int?
+  ignored       Json?
+  totals        Json?
+  stagingSha256 String?          @db.Char(64)
+  correlationId String?          @db.VarChar(64)
+  createdAt     DateTime         @default(now()) @db.Timestamptz(6)
+  finishedAt    DateTime?        @db.Timestamptz(6)
+  rows          SapImportRow[]
+  issues        SapImportIssue[]
+  promoted      SapImport?
+
+  @@unique([environment, baseCnpj, layoutVersion, rawSha256, optionsSha256], map: "SapImportDraft_identity_key")
+  @@index([environment, baseCnpj, createdAt])
+}
+
+/// Linha lida do arquivo SAP (append-only): posição de origem, campos mapeados originais e normalizados.
+model SapImportRow {
+  id          String         @id @default(uuid()) @db.Uuid
+  draftId     String         @db.Uuid
+  draft       SapImportDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
+  ordinal     Int
+  sheet       String?        @db.VarChar(31)
+  line        Int
+  /// APTA | REVISAO | REJEITADA
+  status      String         @db.VarChar(16)
+  original    Json
+  cnpjBase    String?        @db.VarChar(8)
+  pa          String?        @db.Char(7)
+  documentKey String?        @db.VarChar(44)
+  amount      Decimal?       @db.Decimal(18, 2)
+  metric      String         @db.VarChar(32)
+  fact        SapFact?
+
+  @@unique([draftId, ordinal])
+}
+
+/// Inconsistência da leitura (append-only): código, severidade e posição; nunca o valor da célula.
+model SapImportIssue {
+  id       String         @id @default(uuid()) @db.Uuid
+  draftId  String         @db.Uuid
+  draft    SapImportDraft @relation(fields: [draftId], references: [id], onDelete: Restrict)
+  ordinal  Int
+  code     String         @db.VarChar(64)
+  /// BLOQUEANTE | REVISAO
+  severity String         @db.VarChar(16)
+  sheet    String?        @db.VarChar(31)
+  line     Int?
+  column   String?        @db.VarChar(8)
+  field    String?        @db.VarChar(32)
+
+  @@unique([draftId, ordinal])
+}
+
+/// Run persistido do motor de débitos (SPEC 04A-2a, ADR 012). A FastAPI executa o motor e envia o run pronto
+/// (hashes, contagens, ponte, resultados ordinais); este serviço só confere a estrutura e grava numa transação.
+/// Idempotência por conteúdo: UNIQUE (environment, baseCnpj, runKeySha256) + lock 727007. Append-only; CHECKs
+/// (hashes hex, enums, evidência sintética/cobertura injetada), completude (findingCount exato, deferida e por
+/// instrução) e guardas ficam na migration 202612050005.
+model ReconciliationRun {
+  id             String                  @id @default(uuid()) @db.Uuid
+  environment    String                  @db.VarChar(16)
+  baseCnpj       String                  @db.VarChar(8)
+  pa             String                  @db.Char(7)
+  corte          DateTime                @db.Timestamptz(6)
+  layout         String                  @db.VarChar(64)
+  regraVersao    String                  @db.VarChar(64)
+  tolerancia     Decimal                 @db.Decimal(18, 2)
+  /// Regra de agregação por métrica declarada no manifesto ({} = desligada).
+  agregacao      Json
+  manifestSha256 String                  @db.Char(64)
+  inputSha256    String                  @db.Char(64)
+  runKeySha256   String                  @db.Char(64)
+  /// Hash do motor (manifesto + resultados), calculado pela FastAPI; nunca recalculado aqui.
+  resultHash     String                  @db.Char(64)
+  /// SINTETICA_SOFTWARE (única nesta fatia)
+  evidenceKind   String                  @db.VarChar(32)
+  /// INJETADA (cobertura declarada pelo chamador, nunca a real)
+  coverageOrigin String                  @db.VarChar(16)
+  rfbItems       Int
+  sapItems       Int
+  contagens      Json
+  ponte          Json
+  findingCount   Int
+  createdAt      DateTime                @default(now()) @db.Timestamptz(6)
+  findings       ReconciliationFinding[]
+
+  @@unique([environment, baseCnpj, runKeySha256])
+}
+
+/// Resultado de um grupo do run, na ordem do motor (ordinal 1..findingCount). Dinheiro NUMERIC(24,2) anulável (null =
+/// ausência, nunca zero); sem CHECK de sinal (estorno sem regra, AT-21). Append-only.
+model ReconciliationFinding {
+  id            String            @id @default(uuid()) @db.Uuid
+  runId         String            @db.Uuid
+  run           ReconciliationRun @relation(fields: [runId], references: [id], onDelete: Restrict)
+  ordinal       Int
+  pa            String            @db.Char(7)
+  natureza      String            @db.VarChar(16)
+  modelo        String            @db.VarChar(32)
+  origem        String            @db.VarChar(32)
+  chave         String            @db.VarChar(44)
+  metrica       String            @db.VarChar(64)
+  status        String            @db.VarChar(24)
+  motivo        String?           @db.VarChar(64)
+  ladoObservado String?           @db.VarChar(3)
+  rfb           Decimal?          @db.Decimal(24, 2)
+  sap           Decimal?          @db.Decimal(24, 2)
+  delta         Decimal?          @db.Decimal(24, 2)
+  efeitoPonte   Decimal?          @db.Decimal(24, 2)
+  /// {rfb:[{itemId, valor}], sap:[...]} ordenado, como saiu do motor.
+  composicao    Json
+
+  @@unique([runId, ordinal])
+  @@index([runId, status])
+}
+
+/// Job durável (SPEC 01B, ADR 005). Intenção idempotente por escopo + kind + idempotencyKey; lease com fencing
+/// por `version` (sobe no claim e na transição terminal). CHECKs de state/kind/lease/tentativas/erro ficam na
+/// migration 202612040003 (o Prisma não os representa no schema).
+model Job {
+  id             String       @id @default(uuid()) @db.Uuid
+  /// SYNC_FEED | SAP_IMPORT | RECONCILIATION
+  kind           String       @db.VarChar(32)
+  environment    String       @db.VarChar(16)
+  baseCnpj       String       @db.VarChar(8)
+  idempotencyKey String       @db.VarChar(128)
+  /// sha256(canonical({payload, syncRequestId})), hex minúsculo.
+  payloadHash    String       @db.Char(64)
+  payload        Json
+  /// QUEUED | RUNNING | SUCCEEDED | FAILED
+  state          String       @default("QUEUED") @db.VarChar(16)
+  version        Int          @default(0)
+  attempts       Int          @default(0)
+  maxAttempts    Int          @default(5)
+  nextAttemptAt  DateTime     @default(now()) @db.Timestamptz(6)
+  leaseOwner     String?      @db.VarChar(64)
+  leaseUntil     DateTime?    @db.Timestamptz(6)
+  step           String?      @db.VarChar(32)
+  checkpoint     Json?
+  stagingSha256  String?      @db.Char(64)
+  result         Json?
+  /// Somente código ^[A-Z0-9_]{1,64}$, nunca texto livre.
+  errorCode      String?      @db.VarChar(64)
+  retryable      Boolean?
+  finishedAt     DateTime?    @db.Timestamptz(6)
+  correlationId  String?      @db.VarChar(64)
+  syncRequestId  String?      @unique @db.Uuid
+  syncRequest    SyncRequest? @relation(fields: [syncRequestId], references: [id], onDelete: Restrict)
+  sapDraft       SapImportDraft?
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@unique([environment, baseCnpj, kind, idempotencyKey])
+  @@index([state, nextAttemptAt])
+  @@index([state, leaseUntil])
+}
+
+/// Reserva de cota diária de abertura (SPEC 02A, ADR 006). Bucket = (environment, credentialRef, feed, bucketDate) no
+/// fuso CBS_QUOTA_TZ; slot 1..4 por CHECK. Slots nunca são devolvidos. Índice único parcial (fora do Prisma) garante
+/// no máximo uma reserva não REJECTED por solicitação; CHECKs de outcome/resolvedAt/suspendedUntil na migration.
+model QuotaReservation {
+  id             String      @id @default(uuid()) @db.Uuid
+  requestId      String      @db.Uuid
+  request        SyncRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  environment    String      @db.VarChar(16)
+  credentialRef  String      @db.VarChar(64)
+  feed           Feed
+  bucketDate     DateTime    @db.Date
+  quotaTz        String      @db.VarChar(64)
+  slot           Int
+  /// RESERVED | ACCEPTED | UNCERTAIN | REJECTED
+  outcome        String      @default("RESERVED") @db.VarChar(16)
+  suspendedUntil DateTime?   @db.Timestamptz(6)
+  reservedAt     DateTime    @default(now()) @db.Timestamptz(6)
+  resolvedAt     DateTime?   @db.Timestamptz(6)
+
+  @@unique([environment, credentialRef, feed, bucketDate, slot])
+  @@index([requestId])
+  @@index([environment, credentialRef, feed, suspendedUntil])
+}
+
+/// SPEC 02D (ADR 013, D5). Orçamento de tokens OAuth da Receita: uma renovação em voo e 2 por hora deslizante por
+/// ambiente e credencial lógica. Falha conta. Nunca guarda token nem segredo.
+model RfbTokenReservation {
+  id            String    @id @default(uuid()) @db.Uuid
+  environment   String    @db.VarChar(16)
+  credentialRef String    @db.VarChar(64)
+  holder        String    @db.VarChar(64)
+  /// RESERVED | ISSUED | FAILED
+  outcome       String    @default("RESERVED") @db.VarChar(16)
+  reservedAt    DateTime  @default(now()) @db.Timestamptz(6)
+  resolvedAt    DateTime? @db.Timestamptz(6)
+
+  @@index([environment, credentialRef, reservedAt])
+}
+
+enum UserRole {
+  ADMIN
+  OPERADOR
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique @db.VarChar(254)
+  name         String   @db.VarChar(120)
+  passwordHash String   @db.VarChar(255)
+  role         UserRole
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(6)
+  sessions     Session[]
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique @db.Char(64)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  expiresAt DateTime @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Company {
+  id        String   @id @default(uuid()) @db.Uuid
+  cnpj      String   @unique @db.VarChar(14)
+  legalName String   @db.VarChar(160)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+  apiKeys   CompanyApiKey[]
+}
+
+model CompanyApiKey {
+  id               String    @id @default(uuid()) @db.Uuid
+  companyId        String    @db.Uuid
+  company          Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  label            String    @db.VarChar(80)
+  environment      String    @db.VarChar(16)
+  secretCiphertext String
+  lastFour         String    @db.VarChar(4)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+  revokedAt        DateTime? @db.Timestamptz(6)
+
+  @@index([companyId, revokedAt])
+}

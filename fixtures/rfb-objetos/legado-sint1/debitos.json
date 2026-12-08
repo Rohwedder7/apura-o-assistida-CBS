@@ -1,0 +1,15 @@
+{
+  "tiqueteSolicitacao": "sim-ciclo-000000000000000000000000",
+  "ni": "SIMCICLO",
+  "geradoEm": "2026-12-04T10:00:00Z",
+  "registros": [
+    {
+      "chave": "000000000000000001",
+      "valor": "1234.56"
+    },
+    {
+      "chave": "000000000000000002",
+      "valor": "0.00"
+    }
+  ]
+}

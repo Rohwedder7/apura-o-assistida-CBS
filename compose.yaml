@@ -1,0 +1,124 @@
+name: cbs-local
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: cbs
+      POSTGRES_USER: cbs
+      POSTGRES_PASSWORD: ${CBS_DB_PASSWORD:-local-demo-db-change-me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [dados]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cbs -d cbs"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/persistence/Dockerfile
+    command: ["npm", "run", "migrate", "-w", "@cbs/persistence"]
+    environment:
+      DATABASE_URL: postgresql://cbs:${CBS_DB_PASSWORD:-local-demo-db-change-me}@db:5432/cbs?schema=public
+    networks: [dados]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  persistence:
+    build:
+      context: .
+      dockerfile: apps/persistence/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://cbs:${CBS_DB_PASSWORD:-local-demo-db-change-me}@db:5432/cbs?schema=public
+      CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
+      CBS_PERSISTENCE_HOST: "0.0.0.0"
+      CBS_SECRET_KEY: ${CBS_SECRET_KEY:-local-demo-secret-key-change-me-0001}
+      # SPEC 02A: bucket diário da cota de abertura (fuso PENDENTE de homologação) e limite por credencial/recurso.
+      CBS_QUOTA_TZ: ${CBS_QUOTA_TZ:-America/Sao_Paulo}
+      CBS_QUOTA_DAILY_LIMIT: ${CBS_QUOTA_DAILY_LIMIT:-2}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [interno, dados]
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      CBS_PERSISTENCE_URL: http://persistence:3001
+      CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
+      CBS_FIXTURES: /app/fixtures
+      CBS_RFB_CREDENTIAL_REF: ${CBS_RFB_CREDENTIAL_REF:-cred-sintetica-01}
+      # SPEC 03A: bruto SAP enviado pelo operador; volume próprio, montado só na API e no sap-worker.
+      CBS_SAP_RAW_DIR: /var/lib/cbs/sap
+    volumes:
+      - sap_raw_data:/var/lib/cbs/sap
+    depends_on:
+      persistence:
+        condition: service_started
+    networks: [web, interno]
+
+  # SPEC 02A: worker de sincronização. Só transporte simulado (rfb.simulado.invalid, em processo) e só a rede interna
+  # (internal: true, sem saída). CBS_RFB_REAL_ENABLED não é definido aqui: o modo real fica desligado.
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "cbs.worker"]
+    environment:
+      CBS_PERSISTENCE_URL: http://persistence:3001
+      CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
+      CBS_RFB_MODE: simulado
+      CBS_RFB_SIMULATOR: /app/fixtures/rfb-simulador.demo.json
+      CBS_RFB_SCHEMA_DIR: /app/contracts/schemas/rfb/oficial
+      CBS_RAW_DIR: /var/lib/cbs/raw
+      CBS_WORKER_IDLE_SECONDS: ${CBS_WORKER_IDLE_SECONDS:-5}
+    volumes:
+      - raw_data:/var/lib/cbs/raw
+    depends_on:
+      persistence:
+        condition: service_started
+    networks: [interno]
+
+  # SPEC 03A: worker da leitura SAP (job SAP_IMPORT). Lê só o volume SAP privado, sem o bruto da Receita, e só a rede
+  # interna (sem saída). Não promove SapImport nem altera cobertura.
+  sap-worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "cbs.sap_worker"]
+    environment:
+      CBS_PERSISTENCE_URL: http://persistence:3001
+      CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
+      CBS_SAP_RAW_DIR: /var/lib/cbs/sap
+      CBS_WORKER_IDLE_SECONDS: ${CBS_WORKER_IDLE_SECONDS:-5}
+    volumes:
+      - sap_raw_data:/var/lib/cbs/sap
+    depends_on:
+      persistence:
+        condition: service_started
+    networks: [interno]
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports: ["127.0.0.1:${CBS_WEB_PORT:-8080}:8080"]
+    depends_on: [api]
+    networks: [web]
+
+networks:
+  web: {}
+  interno:
+    internal: true
+  dados:
+    internal: true
+
+volumes:
+  postgres_data:
+  raw_data:
+  sap_raw_data:

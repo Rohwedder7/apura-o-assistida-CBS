@@ -1,0 +1,32 @@
+# ADR 009 · Leitura SAP em rascunho com staging sob lease
+
+Status: proposta da SPEC 03A, aguardando revisão do solicitante. Nenhuma aprovação fiscal decorre desta decisão. Complementa o [ADR 004](004-identidade-lote-dinheiro-sap.md) (SapImport, ainda sem promoção) e o [ADR 005](005-jobs-lease.md) (fila com lease e fencing).
+
+## Decisão
+
+- Fronteira: a FastAPI decide limites do envio, detecção de formato, regras de leitura do layout e erros públicos (`cbs/importacoes.py`, `cbs/sap_import.py`, `cbs/sap_worker.py`). O serviço TypeScript é dono da identidade do rascunho, do job `SAP_IMPORT`, das transações, do lease e das migrations (`apps/persistence/src/sapDrafts.ts`). A FastAPI não acessa PostgreSQL.
+- Envio: `POST /api/v1/importacoes` exige sessão e só aceita o ambiente `demo`. O corpo é multipart com exatamente `arquivo` e `contexto` (JSON com escopo, `layoutVersion`, `localidade`, mapeamento dos quatro campos, `linhaCabecalho` e `separador` para CSV ou `aba` para XLSX). Assim o operador envia o mapeamento antes da leitura; outro mapeamento sobre o mesmo bruto gera outro rascunho.
+- Limites: corpo de até 26 MiB (Content-Length e stream contados), arquivo de até 25 MiB, contexto de até 16 KiB, 150 MiB descompactados, 512 partes no ZIP, razão de compressão 200 acima de 1 MiB 100 mil linhas de dados e 10 mil inconsistências registradas. O multipart fica em memória (sem arquivo temporário fora do volume privado). O formato vem do conteúdo conferido com a extensão: XLS/OLE, XLSM, XLSB, macro e extensão desconhecida são `415 FORMATO_NAO_SUPORTADO`. XLSX é lido com `read_only=True` e `data_only=False`; DTD/entidade são recusados e o openpyxl usa defusedxml.
+- Layout `sap-sint-1` (sintético): `cnpj_base`, `competencia` (`AAAA-MM`), `chave` (44 dígitos em texto) e `cbs_valor` (pt-BR, até 2 casas). Fórmula em campo mapeado, chave ou CNPJ numérico no XLSX, cabeçalho ausente ou ambíguo e arquivo só com cabeçalho geram inconsistência com aba, linha, coluna e campo. Sobreprecisão e sinal negativo preservam o original e exigem revisão; nada é arredondado nem convertido. Métrica constante `DEBITO_APURADO`. Layout real e semântica fiscal continuam PENDENTES.
+- Bruto: `SapRawStore` (base `PrivateStore` comum ao `RawStore` da Receita, cuja API foi preservada) grava `sap/{ambiente}/{raiz}/{sha256}.{csv|xlsx}` no volume `sap_raw_data`, montado só na API e no `sap-worker`; diretórios `0700`, arquivo `0600`, escrita atômica com temporário de nome único e hash conferido na leitura. O volume do bruto da Receita (`raw_data`) não é montado nesses serviços.
+- Identidade do rascunho: (ambiente, raiz, layout, sha256 do bruto, `optionsSha256`), com `optionsSha256 = sha256(JSON canônico das opções)` calculado no TypeScript, UNIQUE `SapImportDraft_identity_key` e advisory lock 727006. Replay devolve o mesmo `importId` (200 `created:false`); a mesma identidade com outro bruto declarado é `409 IDEMPOTENCY_CONFLICT`. A criação grava o job `SAP_IMPORT` (maxAttempts 5) e o rascunho `RECEBIDO` na mesma transação.
+- Staging: `SapImportRow` e `SapImportIssue` são append-only por gatilho e só aceitam INSERT com o rascunho `RECEBIDO`. Os lotes do worker têm até 500 itens e 1,5 MiB (o corpo aceito pela persistência é 2 MiB), exigem o lease vigente (owner + version) e são idempotentes por ordinal (`skipDuplicates`); reenvio divergente é `409 STAGING_CONFLICT`.
+- Finalização: o servidor confere contagem e sequência de ordinais (`409 STAGING_INCOMPLETE`), decide o estado (`VALIDADO` só sem inconsistência e com todas as linhas aptas; senão `BLOQUEADO`), calcula os totais só das linhas aptas por PA e métrica e conclui o job na mesma transação. O `/jobs/:id/complete` genérico devolve `409 SAP_DRAFT_OPEN` com rascunho aberto, e o gatilho `Job_sap_draft_guard` impede `SUCCEEDED` nessa condição mesmo fora da rota.
+- Worker: reclama `SAP_IMPORT` com lease de 120 s, renova o lease durante a leitura e entre lotes. Lease perdido só gera log; persistência indisponível propaga e o job volta a ser elegível quando o lease expira; bruto ausente ou adulterado é `BRUTO_SAP_INDISPONIVEL` retentável; staging divergente entre tentativas é `STAGING_DIVERGENTE` sem retry. Logs citam só ação, jobId e código.
+- Prévia: `GET /api/v1/importacoes/{id}/previa` devolve situação (`PROCESSANDO`, `VALIDADO`, `BLOQUEADO`, `FALHOU`), `podeConfirmar` (só `VALIDADO`), layout com `aprovacaoFiscal: PENDENTE`, contagens, totais, amostra com original e normalizado e a primeira página de erros. `GET /{id}/erros?apos&limite` pagina o restante. Staging parcial nunca é exposto. Nenhuma resposta traz `rawRef`, caminho, opções internas ou nome do arquivo.
+- Proxy: só `location = /api/v1/importacoes` no nginx tem `client_max_body_size 26m`, `proxy_read_timeout 60s` e `proxy_request_buffering off` (o corpo não é copiado no disco do nginx). O resto de `/api/` mantém o limite padrão.
+- Sem promoção: nada desta fatia cria `SapImport` nem altera cobertura. A cobertura SAP continua `INDETERMINADA` (`SAP_NAO_IMPORTADO`, `03B_PENDENTE`). *A 03B promove o rascunho `VALIDADO` e remove `03B_PENDENTE` ([ADR 010](010-promocao-sap.md)).*
+
+## Recuperação
+
+- A migration `202612050003_sap_rascunho` é aditiva: três tabelas novas, CHECKs, gatilhos e um gatilho novo em `Job` restrito a `kind = SAP_IMPORT`. Nenhuma coluna existente muda.
+- Se a migration falhar, use `prisma migrate resolve --rolled-back 202612050003_sap_rascunho` antes de reaplicar.
+- O rollback manual está testado em `apps/persistence/test/fixtures/rollback-0007.sql`: remove o gatilho e a função do `Job`, as três tabelas e as duas funções, e apaga o registro da migration. Perde rascunhos e staging; jobs `SAP_IMPORT` ficam órfãos e devem ser cancelados. O bruto no volume permanece e pode ser reenviado.
+
+## Limitações e pendências
+
+- Layout SAP real, rótulos de coluna, regra de arredondamento e tratamento de sinal dependem de exportações sanitizadas e aprovação do Fiscal.
+- Confirmação, correção, substituição e promoção para `SapImport` ficam na 03B (AT-04). AT-21 só tem a parcela de leitura (preservação do original). *Implementadas na 03B ([ADR 010](010-promocao-sap.md)).*
+- Autorização por empresa/escopo é da 06A; hoje basta sessão válida.
+- Rascunho cujo job terminou `FAILED` não é reprocessado pelo replay do mesmo envio (devolve o mesmo `importId` em `FALHOU`); reprocessar exige ação operacional ou fluxo da 03B.
+- UI de envio e prévia não foi implementada.

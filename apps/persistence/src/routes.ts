@@ -1,0 +1,223 @@
+import type { FastifyInstance } from "fastify";
+import type { PrismaClient } from "./generated/client.js";
+import { registerBatchRoutes } from "./batches.js";
+import { registerCoverageRoutes } from "./coverage.js";
+import { registerJobRoutes } from "./jobs.js";
+import { registerReconciliationRoutes } from "./reconciliation.js";
+import { registerRfbReadRoutes } from "./rfbReads.js";
+import { registerRfbTokenRoutes } from "./rfbToken.js";
+import { registerSapDraftRoutes } from "./sapDrafts.js";
+import { registerSapLotRoutes } from "./sapLots.js";
+import { encryptSecret } from "./secret.js";
+import { DEFAULT_QUOTA, type QuotaOptions, registerSyncRoutes } from "./syncs.js";
+
+const uuid = { type: "string", format: "uuid" } as const;
+const BOOTSTRAP_LOCK = 727001;
+
+const publicUser = { id: true, email: true, name: true, role: true, active: true, createdAt: true } as const;
+const publicKey = { id: true, label: true, environment: true, lastFour: true, createdAt: true } as const;
+
+function uniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: string }).code === "P2002";
+}
+
+export function registerRoutes(
+  server: FastifyInstance, prisma: PrismaClient, secretKey: Buffer, quota: QuotaOptions = DEFAULT_QUOTA,
+): void {
+  const base = "/internal/v1";
+
+  server.get(`${base}/users/count`, async () => ({ count: await prisma.user.count() }));
+
+  server.get(`${base}/users`, async () => ({
+    users: await prisma.user.findMany({ select: publicUser, orderBy: { createdAt: "asc" } }),
+  }));
+
+  server.get<{ Params: { email: string } }>(`${base}/users/by-email/:email`, {
+    schema: { params: { type: "object", required: ["email"], properties: { email: { type: "string", maxLength: 254 } } } },
+  }, async (request, reply) => {
+    const user = await prisma.user.findUnique({ where: { email: request.params.email } });
+    return user ?? reply.code(404).send({ code: "NOT_FOUND" });
+  });
+
+  server.post<{ Body: { email: string; name: string; passwordHash: string; role: "ADMIN" | "OPERADOR"; bootstrapOnly?: boolean } }>(
+    `${base}/users`,
+    {
+      schema: {
+        body: {
+          type: "object", additionalProperties: false,
+          required: ["email", "name", "passwordHash", "role"],
+          properties: {
+            email: { type: "string", minLength: 3, maxLength: 254 },
+            name: { type: "string", minLength: 1, maxLength: 120 },
+            passwordHash: { type: "string", minLength: 20, maxLength: 255 },
+            role: { enum: ["ADMIN", "OPERADOR"] },
+            bootstrapOnly: { type: "boolean" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { bootstrapOnly, ...data } = request.body;
+      try {
+        const user = await prisma.$transaction(async (tx) => {
+          if (bootstrapOnly) {
+            // Serializa criações concorrentes do primeiro administrador.
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BOOTSTRAP_LOCK})`;
+            if ((await tx.user.count()) > 0) return null;
+          }
+          return tx.user.create({ data, select: publicUser });
+        });
+        return user ? reply.code(201).send(user) : reply.code(409).send({ code: "BOOTSTRAP_CLOSED" });
+      } catch (error) {
+        if (uniqueViolation(error)) return reply.code(409).send({ code: "EMAIL_EXISTS" });
+        throw error;
+      }
+    },
+  );
+
+  server.post<{ Body: { userId: string; tokenHash: string; expiresAt: string } }>(
+    `${base}/sessions`,
+    {
+      schema: {
+        body: {
+          type: "object", additionalProperties: false, required: ["userId", "tokenHash", "expiresAt"],
+          properties: {
+            userId: uuid,
+            tokenHash: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            expiresAt: { type: "string", format: "date-time" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const session = await prisma.session.create({
+        data: { ...request.body, expiresAt: new Date(request.body.expiresAt) }, select: { id: true },
+      });
+      return reply.code(201).send(session);
+    },
+  );
+
+  server.get<{ Params: { tokenHash: string } }>(
+    `${base}/sessions/:tokenHash`,
+    { schema: { params: { type: "object", required: ["tokenHash"], properties: { tokenHash: { type: "string", pattern: "^[0-9a-f]{64}$" } } } } },
+    async (request, reply) => {
+      const session = await prisma.session.findUnique({
+        where: { tokenHash: request.params.tokenHash },
+        select: { expiresAt: true, user: { select: publicUser } },
+      });
+      if (!session || session.expiresAt <= new Date() || !session.user.active) {
+        return reply.code(404).send({ code: "NOT_FOUND" });
+      }
+      return { user: session.user, expiresAt: session.expiresAt };
+    },
+  );
+
+  server.delete<{ Params: { tokenHash: string } }>(
+    `${base}/sessions/:tokenHash`,
+    { schema: { params: { type: "object", required: ["tokenHash"], properties: { tokenHash: { type: "string", pattern: "^[0-9a-f]{64}$" } } } } },
+    async (request, reply) => {
+      await prisma.session.deleteMany({ where: { tokenHash: request.params.tokenHash } });
+      return reply.code(204).send();
+    },
+  );
+
+  server.get(`${base}/companies`, async () => {
+    const companies = await prisma.company.findMany({
+      orderBy: { legalName: "asc" },
+      select: { id: true, cnpj: true, legalName: true, createdAt: true, _count: { select: { apiKeys: { where: { revokedAt: null } } } } },
+    });
+    return {
+      companies: companies.map(({ _count, ...company }) => ({ ...company, activeKeys: _count.apiKeys })),
+    };
+  });
+
+  server.post<{ Body: { cnpj: string; legalName: string } }>(
+    `${base}/companies`,
+    {
+      schema: {
+        body: {
+          type: "object", additionalProperties: false, required: ["cnpj", "legalName"],
+          properties: {
+            cnpj: { type: "string", pattern: "^[0-9A-Z]{12}[0-9]{2}$" },
+            legalName: { type: "string", minLength: 1, maxLength: 160 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const company = await prisma.company.create({
+          data: request.body, select: { id: true, cnpj: true, legalName: true, createdAt: true },
+        });
+        return reply.code(201).send({ ...company, activeKeys: 0 });
+      } catch (error) {
+        if (uniqueViolation(error)) return reply.code(409).send({ code: "CNPJ_EXISTS" });
+        throw error;
+      }
+    },
+  );
+
+  const companyParams = { type: "object", required: ["companyId"], properties: { companyId: uuid } } as const;
+
+  server.get<{ Params: { companyId: string } }>(
+    `${base}/companies/:companyId/api-keys`, { schema: { params: companyParams } },
+    async (request, reply) => {
+      const company = await prisma.company.findUnique({ where: { id: request.params.companyId }, select: { id: true } });
+      if (!company) return reply.code(404).send({ code: "NOT_FOUND" });
+      const keys = await prisma.companyApiKey.findMany({
+        where: { companyId: company.id }, select: { ...publicKey, revokedAt: true }, orderBy: { createdAt: "desc" },
+      });
+      return { keys };
+    },
+  );
+
+  server.post<{ Params: { companyId: string }; Body: { label: string; environment: string; secret: string } }>(
+    `${base}/companies/:companyId/api-keys`,
+    {
+      schema: {
+        params: companyParams,
+        body: {
+          type: "object", additionalProperties: false, required: ["label", "environment", "secret"],
+          properties: {
+            label: { type: "string", minLength: 1, maxLength: 80 },
+            environment: { enum: ["homologacao", "producao"] },
+            secret: { type: "string", minLength: 8, maxLength: 512 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { companyId } = request.params;
+      const { secret, ...rest } = request.body;
+      const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true } });
+      if (!company) return reply.code(404).send({ code: "NOT_FOUND" });
+      const key = await prisma.companyApiKey.create({
+        data: { ...rest, companyId, lastFour: secret.slice(-4), secretCiphertext: encryptSecret(secretKey, secret, companyId) },
+        select: { ...publicKey, revokedAt: true },
+      });
+      return reply.code(201).send(key);
+    },
+  );
+
+  server.delete<{ Params: { companyId: string; keyId: string } }>(
+    `${base}/companies/:companyId/api-keys/:keyId`,
+    { schema: { params: { type: "object", required: ["companyId", "keyId"], properties: { companyId: uuid, keyId: uuid } } } },
+    async (request, reply) => {
+      const { count } = await prisma.companyApiKey.updateMany({
+        where: { id: request.params.keyId, companyId: request.params.companyId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      return count ? reply.code(204).send() : reply.code(404).send({ code: "NOT_FOUND" });
+    },
+  );
+
+  registerBatchRoutes(server, prisma);
+  registerCoverageRoutes(server, prisma);
+  registerJobRoutes(server, prisma);
+  registerSyncRoutes(server, prisma, quota);
+  registerRfbReadRoutes(server, prisma);
+  registerRfbTokenRoutes(server, prisma);
+  registerSapDraftRoutes(server, prisma);
+  registerSapLotRoutes(server, prisma);
+  registerReconciliationRoutes(server, prisma);
+}

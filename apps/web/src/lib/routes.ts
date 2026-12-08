@@ -1,0 +1,75 @@
+import { can, type Capability, type Role } from "./permissions.ts";
+
+export type PageId = "conciliacoes" | "sincronizacoes" | "execucoes" | "relatorios" | "empresas" | "chaves" | "usuarios" | "sistema";
+type PageDef = { id: PageId; path: string; title: string; capability: Capability; fiscal: boolean; section?: string };
+
+export const PAGES: readonly PageDef[] = [
+  { id: "conciliacoes", path: "/conciliacoes", title: "Conciliações", capability: "fiscal.view", fiscal: true },
+  // Sincronização simulada: escopo próprio (ambiente demo, raiz e fonte no formulário), sem a barra da demonstração.
+  { id: "sincronizacoes", path: "/sincronizacoes", title: "Sincronização", capability: "fiscal.view", fiscal: false },
+  // Execução do motor com evidência sintética injetada (ADR 012): escopo próprio da fixture A–E, sem a barra da demonstração.
+  { id: "execucoes", path: "/execucoes", title: "Execução sintética", capability: "fiscal.view", fiscal: false },
+  { id: "relatorios", path: "/relatorios", title: "Relatórios", capability: "fiscal.view", fiscal: true },
+  { id: "empresas", path: "/configuracoes/empresas", title: "Empresas", capability: "companies.view", fiscal: false, section: "Configurações" },
+  { id: "chaves", path: "/configuracoes/chaves", title: "Chaves de API", capability: "apiKeys.manage", fiscal: false, section: "Configurações" },
+  { id: "usuarios", path: "/configuracoes/usuarios", title: "Usuários", capability: "users.manage", fiscal: false, section: "Configurações" },
+  { id: "sistema", path: "/configuracoes/sistema", title: "Sistema", capability: "system.view", fiscal: false, section: "Configurações" },
+];
+
+const REDIRECTS: Record<string, string> = {
+  "/": "/conciliacoes",
+  "/login": "/conciliacoes",
+  "/registro": "/conciliacoes",
+  "/configuracoes": "/configuracoes/empresas",
+  "/empresas": "/configuracoes/empresas",
+  "/usuarios": "/configuracoes/usuarios",
+};
+
+export type Resolution =
+  | { kind: "page"; id: PageId; title: string; fiscal: boolean; section?: string }
+  | { kind: "restricted"; id: PageId; title: string; fiscal: boolean; section?: string }
+  | { kind: "redirect"; to: string }
+  | { kind: "not-found" };
+
+export function normalizePath(path: string): string {
+  const collapsed = `/${path.split("/").filter(Boolean).join("/")}`;
+  return collapsed;
+}
+
+export function resolveRoute(path: string, role: Role): Resolution {
+  const normalized = normalizePath(path);
+  const target = REDIRECTS[normalized];
+  if (target) return { kind: "redirect", to: target };
+  const page = PAGES.find((item) => item.path === normalized);
+  if (!page) return { kind: "not-found" };
+  const base = { id: page.id, title: page.title, fiscal: page.fiscal, ...(page.section ? { section: page.section } : {}) };
+  return can(role, page.capability) ? { kind: "page", ...base } : { kind: "restricted", ...base };
+}
+
+export type NavItem = { to: string; label: string; icon: PageId | "configuracoes"; children?: NavItem[] };
+
+export function navItems(role: Role): NavItem[] {
+  const visible = (id: PageId) => {
+    const page = PAGES.find((item) => item.id === id);
+    return page !== undefined && can(role, page.capability);
+  };
+  const settings = (["empresas", "chaves", "usuarios", "sistema"] as const)
+    .filter(visible)
+    .map((id) => {
+      const page = PAGES.find((item) => item.id === id)!;
+      return { to: page.path, label: page.title, icon: id };
+    });
+  const top = (["conciliacoes", "sincronizacoes", "execucoes", "relatorios"] as const).filter(visible).map((id) => {
+    const page = PAGES.find((item) => item.id === id)!;
+    return { to: page.path, label: page.title, icon: id };
+  });
+  return [
+    ...top,
+    { to: "/configuracoes", label: "Configurações", icon: "configuracoes", children: settings },
+  ];
+}
+
+export function isCurrent(itemPath: string, path: string): boolean {
+  const normalized = normalizePath(path);
+  return normalized === itemPath || normalized.startsWith(`${itemPath}/`);
+}

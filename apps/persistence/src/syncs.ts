@@ -1,0 +1,570 @@
+import { randomUUID } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { Prisma, type PrismaClient } from "./generated/client.js";
+import { jobPayloadHash } from "./canonical.js";
+import { JobRejection, correlationOf, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
+import { VERSION, WORKER_ID, leaseHolds, lockJobForPromotion } from "./lease.js";
+
+/**
+ * Sincronização com a Receita (SPEC 02A, ADR 006). O serviço TypeScript é dono das tabelas, do relógio (now() do
+ * banco), do bucket diário no fuso configurado, da reserva atômica de cota e da máquina de estados. O FastAPI decide o
+ * caso de uso e fala com a Receita; aqui só entram códigos estáveis, nunca corpo da Receita.
+ */
+export interface QuotaOptions { timezone: string; dailyLimit: number }
+export const DEFAULT_QUOTA: QuotaOptions = { timezone: "America/Sao_Paulo", dailyLimit: 2 };
+
+const QUOTA_LOCK = 727004;
+const KEY_LOCK = 727005;
+const TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
+const SYNC_MAX_ATTEMPTS = 64;
+const MIN_DELAY = 30;
+const MAX_DELAY = 300;
+const DOWNLOAD_RETRY_MIN = 60;
+const DOWNLOAD_RETRY_MAX = 900;
+const BUCKET_GRACE_SECONDS = 60;
+const TZ_SHAPE = /^[A-Za-z0-9_+/-]{1,64}$/;
+
+/** Valida o fuso (IANA, conhecido pelo runtime) e o limite diário (1..4, teto do CHECK). Lança no boot. */
+export function validateQuota(options: QuotaOptions): QuotaOptions {
+  const { timezone, dailyLimit } = options;
+  let known = false;
+  if (typeof timezone === "string" && TZ_SHAPE.test(timezone)) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+      known = true;
+    } catch {
+      known = false;
+    }
+  }
+  if (!known) throw new Error("CBS_QUOTA_TZ inválido: use um fuso IANA (ex.: America/Sao_Paulo)");
+  if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 4) {
+    throw new Error("CBS_QUOTA_DAILY_LIMIT deve ser inteiro entre 1 e 4");
+  }
+  return { timezone, dailyLimit };
+}
+
+const FEEDS = ["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"] as const;
+const environment = { type: "string", enum: ["demo", "homologacao", "producao"] } as const;
+const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
+const feed = { type: "string", enum: FEEDS } as const;
+const credentialRef = { type: "string", pattern: "^[A-Za-z0-9._:-]{1,64}$" } as const;
+const correlationId = { type: "string", pattern: "^[A-Za-z0-9._:-]{1,64}$" } as const;
+const uuid = { type: "string", format: "uuid" } as const;
+const errorCode = { type: "string", pattern: "^[A-Z0-9_]{1,64}$" } as const;
+
+const createBody = {
+  type: "object", additionalProperties: false,
+  required: ["environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey"],
+  properties: {
+    environment, credentialRef, baseCnpj, feed, correlationId,
+    idempotencyKey: { type: "string", pattern: "^[!-~]{1,128}$" },
+  },
+} as const;
+
+const leaseBody = {
+  type: "object", additionalProperties: false, required: ["leaseOwner", "version"],
+  properties: { leaseOwner: WORKER_ID, version: VERSION },
+} as const;
+
+const OUTCOMES = [
+  "OPENED", "ABERTURA_INCERTA", "OPEN_REJECTED", "RATE_LIMITED", "POLLED", "SITUACAO_CONCLUIDA", "SITUACAO_ERRO",
+  "SITUACAO_EXPIRADA", "DEADLINE_EXCEEDED", "DOWNLOAD_RETRY", "DOWNLOAD_REJECTED", "DOWNLOAD_EXPIRED",
+  "LOCAL_REJECTED",
+] as const;
+type Outcome = typeof OUTCOMES[number];
+const OPTIONAL_FIELDS = [
+  "ticket", "etaSeconds", "delaySeconds", "retryAfterSeconds", "situacao", "errorCode", "remoteErrorCode",
+  "rejectionPath", "rejectedSha256",
+] as const;
+type OptionalField = typeof OPTIONAL_FIELDS[number];
+
+const transitionBody = {
+  type: "object", additionalProperties: false, required: ["leaseOwner", "version", "outcome"],
+  properties: {
+    leaseOwner: WORKER_ID, version: VERSION,
+    outcome: { type: "string", enum: OUTCOMES },
+    ticket: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,128}$" },
+    etaSeconds: { type: "integer", minimum: -1, maximum: 2_147_483_647 },
+    delaySeconds: { type: "integer", minimum: 0, maximum: 86_400 },
+    retryAfterSeconds: { type: "integer", minimum: 1, maximum: 86_400 },
+    situacao: { type: "string", enum: ["PENDENTE", "EM_PROCESSAMENTO"] },
+    errorCode,
+    // SPEC 02D (D6): codigoErro da Receita já saneado pelo FastAPI; mensagemErro nunca chega aqui.
+    remoteErrorCode: { type: "string", pattern: "^([A-Z][A-Z0-9_]{0,63}|[0-9]{1,6})$" },
+    // SPEC 02D: caminho JSON seguro do erro e hash do bruto recusado (só DOWNLOAD_REJECTED).
+    rejectionPath: { type: "string", maxLength: 256, pattern: "^(/[A-Za-z0-9_-]{1,64}){1,16}$" },
+    rejectedSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+  },
+} as const;
+
+/** Campos exigidos (required) e admitidos (optional) por outcome; qualquer outro campo = 400 INVALID. */
+const OUTCOME_FIELDS: Record<Outcome, { required: OptionalField[]; optional?: OptionalField[] }> = {
+  OPENED: { required: ["ticket", "etaSeconds", "delaySeconds"] },
+  ABERTURA_INCERTA: { required: [], optional: ["remoteErrorCode"] },
+  OPEN_REJECTED: { required: ["errorCode"], optional: ["remoteErrorCode"] },
+  RATE_LIMITED: { required: ["retryAfterSeconds"] },
+  POLLED: { required: ["situacao", "delaySeconds"], optional: ["etaSeconds"] },
+  SITUACAO_CONCLUIDA: { required: [] },
+  SITUACAO_ERRO: { required: ["errorCode"], optional: ["remoteErrorCode"] },
+  SITUACAO_EXPIRADA: { required: [] },
+  DEADLINE_EXCEEDED: { required: [] },
+  DOWNLOAD_RETRY: { required: ["errorCode", "delaySeconds"] },
+  DOWNLOAD_REJECTED: { required: ["errorCode"], optional: ["rejectionPath", "rejectedSha256"] },
+  DOWNLOAD_EXPIRED: { required: ["errorCode"] },
+  LOCAL_REJECTED: { required: ["errorCode"] },
+};
+
+const OPENING = ["ABRINDO"];
+const POLLING = ["PENDENTE", "EM_PROCESSAMENTO"];
+
+const idParams = { type: "object", required: ["jobId"], properties: { jobId: uuid } } as const;
+const scopeQuery = {
+  type: "object", required: ["environment", "baseCnpj"], properties: { environment, baseCnpj },
+} as const;
+const quotaQuery = {
+  type: "object", required: ["environment", "credentialRef", "feed"], properties: { environment, credentialRef, feed },
+} as const;
+
+type Feed = typeof FEEDS[number];
+interface CreateIn {
+  environment: string; credentialRef: string; baseCnpj: string; feed: Feed; idempotencyKey: string; correlationId?: string;
+}
+interface LeaseIn { leaseOwner: string; version: number }
+interface TransitionIn extends LeaseIn {
+  outcome: Outcome; ticket?: string; etaSeconds?: number; delaySeconds?: number; retryAfterSeconds?: number;
+  situacao?: "PENDENTE" | "EM_PROCESSAMENTO"; errorCode?: string; remoteErrorCode?: string;
+  rejectionPath?: string; rejectedSha256?: string;
+}
+interface Bucket { environment: string; credentialRef: string; feed: string }
+interface BucketStats {
+  bucketDate: string; used: number; maxSlot: number; pending: number; reserved: number; accepted: number;
+  uncertain: number; rejected: number; suspendedUntil: Date | null; nextBucketAt: Date;
+}
+interface ViewRow {
+  requestId: string; jobId: string; environment: string; baseCnpj: string; feed: string; state: string;
+  ticket: string | null; etaSeconds: number | null; errorCode: string | null; remoteErrorCode: string | null;
+  rejectionPath: string | null; rejectedSha256: string | null;
+  remoteOpenedAt: Date | null;
+  concludedAt: Date | null; elapsedSeconds: number | null; downloadElapsedSeconds: number | null;
+  nextAttemptAt: Date | null; updatedAt: Date; jobState: string; attempts: number;
+  maxAttempts: number; version: number; step: string | null; jobErrorCode: string | null; retryable: boolean | null;
+  correlationId: string | null;
+}
+
+/** Rejeição com nextEligibleAt (QUOTA_EXHAUSTED); o resto usa JobRejection. */
+class QuotaRejection {
+  constructor(readonly status: number, readonly nextEligibleAt: Date) {}
+}
+
+function sendQuota(request: FastifyRequest, reply: FastifyReply, status: number, nextEligibleAt: Date) {
+  return reply.code(status).send({
+    code: "QUOTA_EXHAUSTED", correlationId: correlationOf(request), nextEligibleAt: nextEligibleAt.toISOString(),
+  });
+}
+
+/** preValidation extra da transição: campos por outcome (sem tocar o banco). */
+async function outcomeFields(request: FastifyRequest, reply: FastifyReply) {
+  const body = request.body as Record<string, unknown> | null;
+  if (typeof body !== "object" || body === null) return;
+  const rule = OUTCOME_FIELDS[body.outcome as Outcome];
+  if (!rule) return;
+  const admitted = new Set<string>([...rule.required, ...(rule.optional ?? [])]);
+  const ok = rule.required.every((field) => body[field] !== undefined)
+    && OPTIONAL_FIELDS.every((field) => body[field] === undefined || admitted.has(field));
+  if (!ok) return sendError(request, reply, 400, "INVALID");
+}
+
+const clampDelay = (seconds: number) => Math.min(Math.max(seconds, MIN_DELAY), MAX_DELAY);
+
+const bucketText = (bucket: Bucket, tz: string) => Prisma.sql`${bucket.environment} || '|' || ${bucket.credentialRef}
+  || '|' || ${bucket.feed} || '|' || to_char((now() AT TIME ZONE ${tz})::date, 'YYYY-MM-DD')`;
+
+async function lockBucket(tx: Prisma.TransactionClient, bucket: Bucket, tz: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${QUOTA_LOCK}::int, hashtext(${bucketText(bucket, tz)}))`;
+}
+
+async function bucketStats(db: Prisma.TransactionClient | PrismaClient, bucket: Bucket, tz: string): Promise<BucketStats> {
+  const same = Prisma.sql`"environment" = ${bucket.environment} AND "credentialRef" = ${bucket.credentialRef}
+    AND "feed" = ${bucket.feed}::"Feed"`;
+  const today = Prisma.sql`(now() AT TIME ZONE ${tz})::date`;
+  const rows = await db.$queryRaw<BucketStats[]>`
+    SELECT to_char(${today}, 'YYYY-MM-DD') AS "bucketDate",
+      count(r."id")::int AS "used",
+      COALESCE(max(r."slot"), 0)::int AS "maxSlot",
+      count(r."id") FILTER (WHERE r."outcome" = 'RESERVED')::int AS "reserved",
+      count(r."id") FILTER (WHERE r."outcome" = 'ACCEPTED')::int AS "accepted",
+      count(r."id") FILTER (WHERE r."outcome" = 'UNCERTAIN')::int AS "uncertain",
+      count(r."id") FILTER (WHERE r."outcome" = 'REJECTED')::int AS "rejected",
+      (SELECT max("suspendedUntil") FROM "QuotaReservation" WHERE ${same} AND "suspendedUntil" > now()) AS "suspendedUntil",
+      (SELECT count(*)::int FROM "SyncRequest" WHERE ${same} AND "state" = 'SOLICITADA') AS "pending",
+      ((date_trunc('day', now() AT TIME ZONE ${tz}) + interval '1 day') AT TIME ZONE ${tz}) AS "nextBucketAt"
+    FROM (SELECT * FROM "QuotaReservation" WHERE ${same} AND "bucketDate" = ${today}) AS r`;
+  return rows[0];
+}
+
+/** Próximo instante elegível: fim da suspensão e/ou início do próximo bucket; null = há espaço agora. */
+function nextEligible(stats: BucketStats, used: number, limit: number): Date | null {
+  const full = used >= limit;
+  const suspended = stats.suspendedUntil;
+  if (full && suspended) return new Date(Math.max(stats.nextBucketAt.getTime(), suspended.getTime()));
+  if (full) return stats.nextBucketAt;
+  return suspended ?? null;
+}
+
+const VIEW = Prisma.sql`
+  SELECT s."id"::text AS "requestId", j."id"::text AS "jobId", s."environment", s."baseCnpj", s."feed"::text AS "feed",
+    s."state", s."ticket", s."etaSeconds", s."errorCode", s."remoteErrorCode", s."rejectionPath",
+    s."rejectedSha256", s."remoteOpenedAt", s."concludedAt",
+    CASE WHEN s."remoteOpenedAt" IS NULL THEN NULL
+      ELSE floor(extract(epoch from (now() - s."remoteOpenedAt")))::int END AS "elapsedSeconds",
+    CASE WHEN s."concludedAt" IS NULL THEN NULL
+      ELSE floor(extract(epoch from (now() - s."concludedAt")))::int END AS "downloadElapsedSeconds",
+    CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt" END AS "nextAttemptAt",
+    s."updatedAt", j."state" AS "jobState", j."attempts", j."maxAttempts", j."version", j."step",
+    j."errorCode" AS "jobErrorCode", j."retryable", j."correlationId"
+  FROM "Job" AS j JOIN "SyncRequest" AS s ON s."id" = j."syncRequestId"`;
+
+function present(row: ViewRow) {
+  const { jobState, attempts, maxAttempts, version, step, jobErrorCode, retryable, correlationId: correlation, ...sync } = row;
+  return {
+    ...sync,
+    job: { state: jobState, attempts, maxAttempts, version, step, errorCode: jobErrorCode, retryable, correlationId: correlation },
+  };
+}
+
+function uniqueViolation(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === "P2002" || code === "23505") return true;
+  return code === "P2010" && /23505|UniqueConstraintViolation/.test(JSON.stringify((error as { meta?: unknown }).meta ?? {}));
+}
+
+export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient, quota: QuotaOptions): void {
+  const { timezone: tz, dailyLimit } = validateQuota(quota);
+  const base = "/internal/v1/syncs";
+
+  const guarded = <R extends FastifyRequest>(work: (request: R, reply: FastifyReply) => Promise<unknown>) =>
+    async (request: R, reply: FastifyReply) => {
+      try {
+        return await work(request, reply);
+      } catch (error) {
+        if (error instanceof JobRejection) return sendError(request, reply, error.status, error.code);
+        if (error instanceof QuotaRejection) return sendQuota(request, reply, error.status, error.nextEligibleAt);
+        throw error;
+      }
+    };
+
+  const readView = async (jobId: string, env: string, root: string) => {
+    const rows = await prisma.$queryRaw<ViewRow[]>`${VIEW}
+      WHERE j."id" = ${jobId}::uuid AND j."kind" = 'SYNC_FEED' AND j."environment" = ${env} AND j."baseCnpj" = ${root}`;
+    if (rows.length === 0) throw new JobRejection(404, "NOT_FOUND");
+    return present(rows[0]);
+  };
+
+  // ---- Criação: SyncRequest + Job numa transação; repetição reaproveita sem checar cota. ----
+  server.post<{ Body: CreateIn }>(base, {
+    errorHandler: jobErrorHandler,
+    preValidation: strictJobBody(createBody),
+    schema: { body: createBody },
+  }, guarded(async (request, reply) => {
+    const body = request.body;
+    const correlation = correlationOf(request);
+    const bucket = { environment: body.environment, credentialRef: body.credentialRef, feed: body.feed };
+    const outcome = await prisma.$transaction(async (tx) => {
+      // Ordem fixa: chave e depois bucket (open-intent só usa o bucket), sem ciclo de espera.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${KEY_LOCK}::int,
+        hashtext(${body.environment} || '|' || ${body.credentialRef} || '|' || ${body.idempotencyKey}))`;
+      await lockBucket(tx, bucket, tz);
+      const existing = await tx.$queryRaw<{ requestId: string; jobId: string | null; state: string; baseCnpj: string; feed: string }[]>`
+        SELECT s."id"::text AS "requestId", j."id"::text AS "jobId", s."state", s."baseCnpj", s."feed"::text AS "feed"
+        FROM "SyncRequest" AS s LEFT JOIN "Job" AS j ON j."syncRequestId" = s."id"
+        WHERE s."environment" = ${body.environment} AND s."credentialRef" = ${body.credentialRef}
+          AND s."idempotencyKey" = ${body.idempotencyKey}`;
+      if (existing.length > 0) {
+        const [found] = existing;
+        if (existing.length > 1 || found.baseCnpj !== body.baseCnpj || found.feed !== body.feed || found.jobId === null) {
+          throw new JobRejection(409, "IDEMPOTENCY_CONFLICT");
+        }
+        return { requestId: found.requestId, jobId: found.jobId, state: found.state, created: false };
+      }
+      const stats = await bucketStats(tx, bucket, tz);
+      const blockedUntil = nextEligible(stats, stats.used + stats.pending, dailyLimit);
+      if (blockedUntil) throw new QuotaRejection(429, blockedUntil);
+
+      const requestId = randomUUID();
+      const payload = { feed: body.feed, credentialRef: body.credentialRef };
+      await tx.$executeRaw`
+        INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey", "state",
+          "openedAt", "updatedAt", "nextAttemptAt")
+        VALUES (${requestId}::uuid, ${body.environment}, ${body.credentialRef}, ${body.baseCnpj}, ${body.feed}::"Feed",
+          ${body.idempotencyKey}, 'SOLICITADA', now(), now(), now())`;
+      const jobs = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO "Job" ("id", "kind", "environment", "baseCnpj", "idempotencyKey", "payloadHash", "payload",
+          "maxAttempts", "correlationId", "syncRequestId", "nextAttemptAt", "createdAt", "updatedAt")
+        VALUES (gen_random_uuid(), 'SYNC_FEED', ${body.environment}, ${body.baseCnpj}, ${`sync-${requestId}`},
+          ${jobPayloadHash(payload, requestId)}, ${JSON.stringify(payload)}::jsonb, ${SYNC_MAX_ATTEMPTS}::int,
+          ${correlation}, ${requestId}::uuid, now(), now(), now())
+        RETURNING "id"::text AS "id"`;
+      return { requestId, jobId: jobs[0].id, state: "SOLICITADA", created: true };
+    }, TX_OPTIONS);
+    return reply.code(outcome.created ? 201 : 200).send(outcome);
+  }));
+
+  // ---- Leitura composta (sem payload, checkpoint nem credencial). Nunca escreve. ----
+  server.get<{ Params: { jobId: string }; Querystring: { environment: string; baseCnpj: string } }>(`${base}/:jobId`, {
+    errorHandler: jobErrorHandler,
+    schema: { params: idParams, querystring: scopeQuery },
+  }, guarded(async (request, reply) => reply.send(
+    await readView(request.params.jobId, request.query.environment, request.query.baseCnpj),
+  )));
+
+  server.get<{ Querystring: { environment: string; credentialRef: string; feed: Feed } }>("/internal/v1/quota", {
+    errorHandler: jobErrorHandler,
+    schema: { querystring: quotaQuery },
+  }, guarded(async (request, reply) => {
+    const stats = await bucketStats(prisma, request.query, tz);
+    return reply.send({
+      bucketDate: stats.bucketDate, tz, limit: dailyLimit, used: stats.used,
+      byOutcome: { RESERVED: stats.reserved, ACCEPTED: stats.accepted, UNCERTAIN: stats.uncertain, REJECTED: stats.rejected },
+      suspendedUntil: stats.suspendedUntil, nextEligibleAt: nextEligible(stats, stats.used, dailyLimit),
+    });
+  }));
+
+  // ---- Intenção de abertura: reserva atômica do slot ANTES do POST à Receita. ----
+  server.post<{ Params: { jobId: string }; Body: LeaseIn }>(`${base}/:jobId/open-intent`, {
+    errorHandler: jobErrorHandler,
+    preValidation: strictJobBody(leaseBody),
+    schema: { params: idParams, body: leaseBody },
+  }, guarded(async (request, reply) => {
+    const { jobId } = request.params;
+    const lease = { jobId, owner: request.body.leaseOwner, version: request.body.version };
+    const result = await prisma.$transaction(async (tx) => {
+      const targets = await tx.$queryRaw<(Bucket & { requestId: string })[]>`
+        SELECT s."id"::text AS "requestId", s."environment", s."credentialRef", s."feed"::text AS "feed"
+        FROM "Job" AS j JOIN "SyncRequest" AS s ON s."id" = j."syncRequestId"
+        WHERE j."id" = ${jobId}::uuid AND j."kind" = 'SYNC_FEED'`;
+      if (targets.length === 0) throw new JobRejection(404, "NOT_FOUND");
+      const [target] = targets;
+      await lockBucket(tx, target, tz);
+      const job = await lockJobForPromotion(tx, jobId);
+      if (!job || !leaseHolds(job, lease)) throw new JobRejection(409, "LEASE_LOST");
+      const [sync] = await tx.$queryRaw<{ state: string }[]>`
+        SELECT "state" FROM "SyncRequest" WHERE "id" = ${target.requestId}::uuid FOR UPDATE`;
+      if (sync.state !== "SOLICITADA" && sync.state !== "COTA_ESGOTADA") throw new JobRejection(409, "OPEN_NOT_ALLOWED");
+
+      const stats = await bucketStats(tx, target, tz);
+      const blockedUntil = nextEligible(stats, stats.used, dailyLimit);
+      if (blockedUntil) {
+        // Mesmo commit: COTA_ESGOTADA, job devolvido à fila para depois do bloqueio e lease solto. Nenhum POST.
+        const retryAt = new Date(blockedUntil.getTime() + BUCKET_GRACE_SECONDS * 1000);
+        await tx.$executeRaw`
+          UPDATE "SyncRequest" SET "state" = 'COTA_ESGOTADA', "nextAttemptAt" = ${retryAt}, "updatedAt" = now()
+          WHERE "id" = ${target.requestId}::uuid`;
+        await tx.$executeRaw`
+          UPDATE "Job" SET "state" = 'QUEUED', "leaseOwner" = NULL, "leaseUntil" = NULL, "nextAttemptAt" = ${retryAt},
+            "attempts" = GREATEST("attempts" - 1, 0), "step" = 'AGUARDA_COTA', "updatedAt" = now()
+          WHERE "id" = ${jobId}::uuid`;
+        return { blocked: true as const, blockedUntil };
+      }
+      const slot = stats.maxSlot + 1;
+      await tx.$executeRaw`
+        INSERT INTO "QuotaReservation" ("id", "requestId", "environment", "credentialRef", "feed", "bucketDate", "quotaTz",
+          "slot", "outcome", "reservedAt")
+        VALUES (gen_random_uuid(), ${target.requestId}::uuid, ${target.environment}, ${target.credentialRef},
+          ${target.feed}::"Feed", ${stats.bucketDate}::date, ${tz}, ${slot}::int, 'RESERVED', now())`;
+      await tx.$executeRaw`
+        UPDATE "SyncRequest" SET "state" = 'ABRINDO', "nextAttemptAt" = NULL, "errorCode" = NULL,
+          "remoteErrorCode" = NULL, "updatedAt" = now()
+        WHERE "id" = ${target.requestId}::uuid`;
+      await tx.$executeRaw`UPDATE "Job" SET "step" = 'ABRINDO', "updatedAt" = now() WHERE "id" = ${jobId}::uuid`;
+      return { blocked: false as const, slot, bucketDate: stats.bucketDate };
+    }, TX_OPTIONS);
+    if (result.blocked) return sendQuota(request, reply, 409, result.blockedUntil);
+    return reply.send({ slot: result.slot, bucketDate: result.bucketDate });
+  }));
+
+  // ---- Transições: tabela única estado × outcome, aplicada por UPDATE condicional sob o lease. ----
+  server.post<{ Params: { jobId: string }; Body: TransitionIn }>(`${base}/:jobId/transition`, {
+    errorHandler: jobErrorHandler,
+    preValidation: [strictJobBody(transitionBody), outcomeFields],
+    schema: { params: idParams, body: transitionBody },
+  }, guarded(async (request, reply) => {
+    const { jobId } = request.params;
+    const body = request.body;
+    const lease = { jobId, owner: body.leaseOwner, version: body.version };
+    const plan = planTransition(body);
+    const scope = await prisma.$transaction(async (tx) => {
+      const job = await lockJobForPromotion(tx, jobId);
+      if (!job || job.kind !== "SYNC_FEED" || job.syncRequestId === null) throw new JobRejection(404, "NOT_FOUND");
+      if (!leaseHolds(job, lease)) throw new JobRejection(409, "LEASE_LOST");
+      const requestId = job.syncRequestId;
+      let changed: { id: string }[];
+      try {
+        changed = await tx.$queryRaw<{ id: string }[]>`
+          UPDATE "SyncRequest" SET "state" = ${plan.state},
+            "ticket" = COALESCE(${plan.ticket}::text, "ticket"),
+            "etaSeconds" = CASE WHEN ${plan.setEta}::boolean THEN ${plan.eta}::int ELSE "etaSeconds" END,
+            "remoteOpenedAt" = CASE WHEN ${plan.opened}::boolean THEN now() ELSE "remoteOpenedAt" END,
+            "concludedAt" = CASE WHEN ${plan.concluded}::boolean THEN now() ELSE "concludedAt" END,
+            "errorCode" = ${plan.errorCode}::text,
+            "remoteErrorCode" = COALESCE(${body.remoteErrorCode ?? null}::text, "remoteErrorCode"),
+            "rejectionPath" = COALESCE(${body.rejectionPath ?? null}::text, "rejectionPath"),
+            "rejectedSha256" = COALESCE(${body.rejectedSha256 ?? null}::text, "rejectedSha256"),
+            "nextAttemptAt" = CASE WHEN ${plan.nextSeconds}::int IS NULL THEN NULL
+              ELSE now() + make_interval(secs => ${plan.nextSeconds}::int) END,
+            "updatedAt" = now()
+          WHERE "id" = ${requestId}::uuid AND "state" = ANY(string_to_array(${plan.from.join(",")}, ','))
+            AND (NOT ${plan.deadline}::boolean OR "remoteOpenedAt" < now() - interval '240 minutes')
+            AND (NOT ${plan.localExpiry}::boolean OR "concludedAt" < now() - interval '48 hours')
+            AND (NOT ${plan.downloadWindow}::boolean OR "concludedAt" >= now() - interval '48 hours')
+          RETURNING "id"::text AS "id"`;
+      } catch (error) {
+        if (uniqueViolation(error)) throw new JobRejection(409, "TICKET_CONFLICT");
+        throw error;
+      }
+      if (changed.length === 0) throw new JobRejection(409, "TRANSITION_NOT_ALLOWED");
+
+      if (plan.reservation) {
+        await tx.$executeRaw`
+          UPDATE "QuotaReservation" SET "outcome" = ${plan.reservation}, "resolvedAt" = now(),
+            "suspendedUntil" = CASE WHEN ${plan.suspendSeconds}::int IS NULL THEN NULL
+              ELSE now() + make_interval(secs => ${plan.suspendSeconds}::int) END
+          WHERE "requestId" = ${requestId}::uuid AND "outcome" = 'RESERVED'`;
+      }
+      const holding = Prisma.sql`"id" = ${jobId}::uuid AND "state" = 'RUNNING' AND "leaseOwner" = ${lease.owner}
+        AND "version" = ${lease.version}::int`;
+      const updated = plan.job.kind === "fail"
+        ? await tx.$executeRaw`
+            UPDATE "Job" SET "state" = 'FAILED', "errorCode" = ${plan.job.code}, "retryable" = false, "finishedAt" = now(),
+              "version" = "version" + 1, "leaseOwner" = NULL, "leaseUntil" = NULL, "updatedAt" = now()
+            WHERE ${holding}`
+        : await tx.$executeRaw`
+            UPDATE "Job" SET "state" = 'QUEUED', "leaseOwner" = NULL, "leaseUntil" = NULL,
+              "nextAttemptAt" = now() + make_interval(secs => ${plan.job.seconds}::int),
+              "attempts" = GREATEST("attempts" - 1, 0), "step" = ${plan.job.step},
+              "checkpoint" = CASE ${plan.job.checkpoint}
+                WHEN 'reset' THEN '{"polls":0}'::jsonb
+                WHEN 'poll' THEN jsonb_set(COALESCE("checkpoint", '{}'::jsonb), '{polls}',
+                  to_jsonb(COALESCE(("checkpoint"->>'polls')::int, 0) + 1), true)
+                WHEN 'download' THEN jsonb_set(COALESCE("checkpoint", '{}'::jsonb), '{downloadTries}',
+                  to_jsonb(COALESCE(("checkpoint"->>'downloadTries')::int, 0) + 1), true)
+                ELSE "checkpoint" END,
+              "errorCode" = ${plan.job.errorCode}, "retryable" = ${plan.job.retryable}, "updatedAt" = now()
+            WHERE ${holding}`;
+      if (updated !== 1) throw new Error("Job travado mudou dentro da transação");
+      return { environment: job.environment, baseCnpj: job.baseCnpj };
+    }, TX_OPTIONS);
+    return reply.send(await readView(jobId, scope.environment, scope.baseCnpj));
+  }));
+}
+
+interface Plan {
+  from: string[]; state: string; ticket: string | null; setEta: boolean; eta: number | null; opened: boolean;
+  concluded: boolean; errorCode: string | null; nextSeconds: number | null; deadline: boolean; localExpiry: boolean;
+  downloadWindow: boolean;
+  reservation: "ACCEPTED" | "UNCERTAIN" | "REJECTED" | null; suspendSeconds: number | null;
+  job: { kind: "fail"; code: string } | {
+    kind: "requeue"; seconds: number; step: string; checkpoint: "reset" | "poll" | "download" | "keep";
+    errorCode: string | null; retryable: boolean | null;
+  };
+}
+
+/** Tabela única estado × outcome (ADR 006). O UPDATE condicional por `from` é a validação no banco. */
+function planTransition(body: TransitionIn): Plan {
+  const none = {
+    ticket: null, setEta: false, eta: null, opened: false, concluded: false, errorCode: null, nextSeconds: null,
+    deadline: false, localExpiry: false, downloadWindow: false,
+    reservation: null, suspendSeconds: null,
+  } as const;
+  const eta = body.etaSeconds === undefined || body.etaSeconds < 0 ? null : body.etaSeconds;
+  const fail = (code: string) => ({ kind: "fail", code }) as const;
+  switch (body.outcome) {
+    case "OPENED": {
+      const seconds = clampDelay(body.delaySeconds!);
+      return {
+        ...none, from: OPENING, state: "PENDENTE", ticket: body.ticket!, setEta: true, eta, opened: true,
+        nextSeconds: seconds, reservation: "ACCEPTED",
+        job: {
+          kind: "requeue", seconds, step: "AGUARDA_SITUACAO", checkpoint: "reset", errorCode: null, retryable: null,
+        },
+      };
+    }
+    case "ABERTURA_INCERTA":
+      return {
+        ...none, from: OPENING, state: "ABERTURA_INCERTA", errorCode: "ABERTURA_INCERTA", reservation: "UNCERTAIN",
+        job: fail("ABERTURA_INCERTA"),
+      };
+    case "OPEN_REJECTED":
+      return { ...none, from: OPENING, state: "ERRO", errorCode: body.errorCode!, reservation: "REJECTED", job: fail(body.errorCode!) };
+    case "RATE_LIMITED": {
+      const seconds = body.retryAfterSeconds!;
+      return {
+        ...none, from: OPENING, state: "COTA_ESGOTADA", nextSeconds: seconds, reservation: "REJECTED", suspendSeconds: seconds,
+        job: {
+          kind: "requeue", seconds, step: "AGUARDA_COTA", checkpoint: "keep", errorCode: null, retryable: null,
+        },
+      };
+    }
+    case "POLLED": {
+      const seconds = clampDelay(body.delaySeconds!);
+      return {
+        ...none, from: POLLING, state: body.situacao!, setEta: true, eta, nextSeconds: seconds,
+        job: {
+          kind: "requeue", seconds, step: "AGUARDA_SITUACAO", checkpoint: "poll", errorCode: null, retryable: null,
+        },
+      };
+    }
+    case "SITUACAO_CONCLUIDA":
+      return {
+        ...none, from: POLLING, state: "CONCLUIDA", setEta: true, eta: null, concluded: true, nextSeconds: 0,
+        job: {
+          kind: "requeue", seconds: 0, step: "AGUARDA_DOWNLOAD", checkpoint: "keep", errorCode: null, retryable: null,
+        },
+      };
+    case "SITUACAO_ERRO":
+      return { ...none, from: POLLING, state: "ERRO", setEta: true, errorCode: body.errorCode!, job: fail(body.errorCode!) };
+    case "SITUACAO_EXPIRADA":
+      return {
+        ...none, from: POLLING, state: "EXPIRADA", setEta: true, errorCode: "RFB_SITUACAO_EXPIRADA",
+        job: fail("RFB_SITUACAO_EXPIRADA"),
+      };
+    case "DEADLINE_EXCEEDED":
+      return {
+        ...none, from: POLLING, state: "ERRO", setEta: true, errorCode: "RFB_PROCESSAMENTO_EXCEDIDO", deadline: true,
+        job: fail("RFB_PROCESSAMENTO_EXCEDIDO"),
+      };
+    case "DOWNLOAD_RETRY": {
+      const seconds = Math.min(Math.max(body.delaySeconds!, DOWNLOAD_RETRY_MIN), DOWNLOAD_RETRY_MAX);
+      return {
+        ...none, from: ["CONCLUIDA"], state: "CONCLUIDA", errorCode: body.errorCode!, nextSeconds: seconds,
+        downloadWindow: true,
+        job: {
+          kind: "requeue", seconds, step: "AGUARDA_DOWNLOAD", checkpoint: "download",
+          errorCode: body.errorCode!, retryable: true,
+        },
+      };
+    }
+    case "DOWNLOAD_REJECTED":
+      return {
+        ...none, from: ["CONCLUIDA"], state: "CONCLUIDA", errorCode: body.errorCode!,
+        job: fail(body.errorCode!),
+      };
+    case "LOCAL_REJECTED":
+      // SPEC 02D (D11): recusa local antes de qualquer HTTP (raiz não numérica). Sem reserva de cota envolvida.
+      if (body.errorCode !== "RAIZ_NAO_SUPORTADA_RFB") throw new JobRejection(400, "INVALID");
+      return {
+        ...none, from: ["SOLICITADA", "COTA_ESGOTADA"], state: "ERRO", errorCode: body.errorCode,
+        job: fail(body.errorCode),
+      };
+    case "DOWNLOAD_EXPIRED": {
+      const localExpiry = body.errorCode === "RFB_DOWNLOAD_PRAZO_EXCEDIDO";
+      if (body.errorCode !== "RFB_DOWNLOAD_PRAZO_EXCEDIDO" && body.errorCode !== "RFB_SITUACAO_EXPIRADA") {
+        throw new JobRejection(400, "INVALID");
+      }
+      return {
+        ...none, from: ["CONCLUIDA"], state: "EXPIRADA", errorCode: body.errorCode!, localExpiry,
+        job: fail(body.errorCode!),
+      };
+    }
+  }
+}

@@ -1,0 +1,129 @@
+{
+  "tiqueteSolicitacao": "sint-rel-00123456-creditos",
+  "ni": "00123456",
+  "niConsumidor": "00123456000100",
+  "geradoEm": "2027-02-05T11:00:00Z",
+  "apuracao": [
+    {
+      "pa": "01/2027",
+      "creditos": [
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270199900002000100550010000001011700001010",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 100,
+            "apropriacao": {
+              "apropriado": 60,
+              "aApropriar": 40,
+              "utilizacao": {
+                "utilizado": 20,
+                "naoUtilizado": {
+                  "saldoCredor": 40
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270199900002000100550010000001021700001020",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 90,
+            "apropriacao": {
+              "apropriado": 90,
+              "utilizacao": {
+                "naoUtilizado": {
+                  "saldoCredor": 90
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270199900002000100550010000001031700001030",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 200,
+            "apropriacao": {
+              "suspenso": 200,
+              "utilizacao": {
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270199900004000100550010000001041700001040",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 70,
+            "apropriacao": {
+              "aApropriar": 70,
+              "utilizacao": {
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270199900004000100550010000001051700001050",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 30,
+            "apropriacao": {
+              "inapropriavel": 30,
+              "utilizacao": {
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "origem": 0,
+          "documento": 55,
+          "chave": "35270199900004000100550010000001071700001070",
+          "emissao": "2027-01-10T09:00:00Z",
+          "registro": "2027-01-10T09:30:00Z",
+          "atualizacao": "2027-02-04T10:00:00Z",
+          "cbs": {
+            "apurado": 15,
+            "apropriacao": {
+              "prescrito": 15,
+              "utilizacao": {
+                "naoUtilizado": {
+                  "saldoCredor": 0
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

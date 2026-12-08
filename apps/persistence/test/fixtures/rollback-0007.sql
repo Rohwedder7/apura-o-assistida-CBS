@@ -1,0 +1,10 @@
+BEGIN;
+DROP TRIGGER "Job_sap_draft_guard" ON "Job";
+DROP FUNCTION cbs_sap_job_guard();
+DROP TABLE "SapImportIssue";
+DROP TABLE "SapImportRow";
+DROP TABLE "SapImportDraft";
+DROP FUNCTION cbs_sap_staging_append_only();
+DROP FUNCTION cbs_sap_draft_guard();
+DELETE FROM "_prisma_migrations" WHERE "migration_name" = '202612050003_sap_rascunho';
+COMMIT;

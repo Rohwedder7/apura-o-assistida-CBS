@@ -1,0 +1,392 @@
+"""Worker de sincronização com a Receita (SPEC 02A, ADR 006).
+
+Uma execução (`run_once`) reclama no máximo um job SYNC_FEED e dá um passo da máquina de estados:
+
+- SOLICITADA/COTA_ESGOTADA: obtém o token, registra a intenção (reserva o slot e grava ABRINDO) e só então faz o POST.
+- ABRINDO ao reclamar: a intenção existia e o desfecho é desconhecido → ABERTURA_INCERTA, sem POST.
+- PENDENTE/EM_PROCESSAMENTO: consulta a situação pelo tíquete gravado (uma vez) e reagenda com backoff limitado.
+
+O FastAPI não acessa PostgreSQL: lease, relógio, cota e estados ficam no serviço TypeScript. Logs citam só ação,
+jobId e códigos; nunca raiz, tíquete, credencial ou corpo da Receita.
+"""
+import asyncio
+import contextlib
+import hashlib
+import logging
+import os
+import re
+import signal
+import socket
+from typing import Any
+
+from cbs.batches import BatchItemIn, SourceBatchIn
+from cbs.coverage import ingestion_declaration
+from cbs.jobs import ClaimedJob, JobLease
+from cbs.persistence import Conflict, Persistence, PersistenceError, QuotaExhausted
+from cbs.rawstore import RawStore, RawStoreError, build_raw_store
+from cbs.rfb import (
+    FEED_PATHS,
+    Opened,
+    OpenRejected,
+    RateLimited,
+    RfbClient,
+    RfbDownloadError,
+    RfbStatusError,
+    TokenError,
+    UncertainOpen,
+    build_rfb,
+)
+from cbs.rfb_download import DownloadFailure, ObjectDownloader
+from cbs.rfb_feeds import FeedCatalog, FeedError, build_feed_catalog
+from cbs.syncs import (
+    DEADLINE_SECONDS,
+    RFB_BASE_CNPJ,
+    Jitter,
+    SyncView,
+    TransitionIn,
+    backoff_seconds,
+    system_jitter,
+)
+
+logger = logging.getLogger("cbs.worker")
+
+LEASE_SECONDS = 60
+WORKER_KINDS = ["SYNC_FEED"]
+RECORD_ATTEMPTS = 3
+DOWNLOAD_WINDOW_SECONDS = 48 * 3600
+DOWNLOAD_RETRY_MIN = 60
+DOWNLOAD_RETRY_MAX = 900
+# SPEC 02C: a declaração de cobertura é recalculada sobre a vigente quando outra promoção vence (COVERAGE_STALE).
+COVERAGE_ATTEMPTS = 3
+# Rejeições de conteúdo vindas da persistência viram desfecho terminal do download (o bruto já está guardado).
+FACT_REJECTIONS = {"DUPLICATE_FACT_KEY": "ARQUIVO_FATO_DUPLICADO", "ORIGIN_IN_FUTURE": "ARQUIVO_DATA_FUTURA"}
+# SPEC 02D (D13): o registro de até 20.000 fatos pode levar até 45 s; o lease é estendido antes de gravar.
+PROMOTION_LEASE_SECONDS = 120
+
+
+class SyncWorker:
+    def __init__(
+        self, store: Persistence, rfb: RfbClient, worker_id: str, lease_seconds: int = LEASE_SECONDS,
+        jitter: Jitter = system_jitter, downloader: ObjectDownloader | None = None,
+        catalog: FeedCatalog | None = None, raw_store: RawStore | None = None, environment: str | None = None,
+    ):
+        self.store = store
+        self.rfb = rfb
+        self.worker_id = worker_id
+        self.lease_seconds = lease_seconds
+        self.jitter = jitter
+        self.downloader = downloader
+        self.catalog = catalog
+        self.raw_store = raw_store
+        # SPEC 02D (D1): o worker só reclama jobs do seu ambiente; jobs demo nunca vão à Receita real.
+        self.environment = environment
+
+    def _log(self, action: str, job_id: str, code: str = "-") -> str:
+        logger.info("sync_worker action=%s job=%s code=%s", action, job_id, code)
+        return action
+
+    async def run_once(self) -> str | None:
+        """Um passo. None quando não há job elegível (nunca espera ativamente)."""
+        job = await self.store.claim_job(self.worker_id, WORKER_KINDS, self.lease_seconds,
+                                         environment=self.environment)
+        if job is None:
+            return None
+        lease = job.lease()
+        try:
+            return await self._step(job, lease)
+        except QuotaExhausted:
+            return self._log("cota_esgotada", job.id)
+        except Conflict as error:
+            if error.code == "LEASE_LOST":
+                return self._log("lease_perdido", job.id, error.code)
+            return self._log("conflito", job.id, error.code)
+
+    async def _step(self, job: ClaimedJob, lease: JobLease) -> str:
+        view = await self.store.get_sync(job.id, job.environment, job.baseCnpj)
+        if view.state in ("SOLICITADA", "COTA_ESGOTADA"):
+            return await self._open(job, lease)
+        if view.state == "ABRINDO":
+            # Intenção persistida sem desfecho gravado: o POST pode ter sido aceito. Nunca repetir.
+            await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA"))
+            return self._log("abertura_incerta", job.id, "REIVINDICADA")
+        if view.state in ("PENDENTE", "EM_PROCESSAMENTO"):
+            return await self._poll(job, lease, view)
+        if view.state == "CONCLUIDA":
+            return await self._download(job, lease, view)
+        await self.store.fail_job(lease, "ESTADO_INCONSISTENTE", False)
+        return self._log("inconsistente", job.id)
+
+    async def _record(self, lease: JobLease, transition: TransitionIn) -> SyncView:
+        """Grava a transição; repete só falha de transporte da persistência (a transição é condicional)."""
+        for attempt in range(RECORD_ATTEMPTS):
+            try:
+                return await self.store.transition_sync(lease, transition)
+            except Conflict:
+                raise
+            except PersistenceError:
+                if attempt == RECORD_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(0.5 * (attempt + 1))
+        raise AssertionError("inalcançável")  # pragma: no cover
+
+    @staticmethod
+    def _feed(job: ClaimedJob) -> str | None:
+        feed = job.payload.get("feed")
+        return feed if isinstance(feed, str) and feed in FEED_PATHS else None
+
+    async def _token(self, job: ClaimedJob, lease: JobLease) -> str | None:
+        try:
+            return await self.rfb.token()
+        except TokenError as error:
+            # Cota de token, renovação em voo ou endpoint indisponível: retentável; credencial recusada: terminal.
+            await self.store.fail_job(lease, error.code, error.retryable)
+            self._log("sem_token", job.id, error.code)
+            return None
+
+    async def _open(self, job: ClaimedJob, lease: JobLease) -> str:
+        feed = self._feed(job)
+        if feed is None:
+            await self.store.fail_job(lease, "PAYLOAD_INVALIDO", False)
+            return self._log("payload_invalido", job.id, "PAYLOAD_INVALIDO")
+        if not RFB_BASE_CNPJ.fullmatch(job.baseCnpj):
+            # D11: job enfileirado antes da 02D com raiz alfanumérica: recusado sem HTTP e sem reservar cota.
+            await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode="RAIZ_NAO_SUPORTADA_RFB"))
+            return self._log("raiz_nao_suportada", job.id, "RAIZ_NAO_SUPORTADA_RFB")
+        # Token antes da intenção: falha aqui nunca deixa a solicitação em ABRINDO.
+        token = await self._token(job, lease)
+        if token is None:
+            return "sem_token"
+        await self.store.open_intent(lease)
+        outcome = await self.rfb.open(feed, job.baseCnpj, token)
+        if isinstance(outcome, Opened):
+            transition = TransitionIn(
+                outcome="OPENED", ticket=outcome.ticket,
+                etaSeconds=-1 if outcome.eta_seconds is None else outcome.eta_seconds,
+                delaySeconds=backoff_seconds(0, self.jitter()),
+            )
+            try:
+                await self._record(lease, transition)
+            except Conflict as error:
+                if error.code != "TICKET_CONFLICT":
+                    raise
+                await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA"))
+                return self._log("abertura_incerta", job.id, "TICKET_CONFLICT")
+            return self._log("aberta", job.id)
+        if isinstance(outcome, OpenRejected):
+            await self._record(lease, TransitionIn(outcome="OPEN_REJECTED", errorCode=outcome.error_code,
+                                                   remoteErrorCode=outcome.remote_code))
+            return self._log("rejeitada", job.id, outcome.error_code)
+        if isinstance(outcome, RateLimited):
+            await self._record(lease, TransitionIn(outcome="RATE_LIMITED", retryAfterSeconds=outcome.retry_after_seconds))
+            return self._log("limitada", job.id, "RFB_429")
+        remote = outcome.remote_code if isinstance(outcome, UncertainOpen) else None
+        await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA", remoteErrorCode=remote))
+        return self._log("abertura_incerta", job.id, outcome.reason)
+
+    async def _poll(self, job: ClaimedJob, lease: JobLease, view: SyncView) -> str:
+        if view.elapsedSeconds is not None and view.elapsedSeconds > DEADLINE_SECONDS:
+            await self._record(lease, TransitionIn(outcome="DEADLINE_EXCEEDED"))
+            return self._log("prazo_excedido", job.id, "RFB_PROCESSAMENTO_EXCEDIDO")
+        if view.ticket is None:
+            await self.store.fail_job(lease, "ESTADO_INCONSISTENTE", False)
+            return self._log("inconsistente", job.id)
+        token = await self._token(job, lease)
+        if token is None:
+            return "sem_token"
+        try:
+            status = await self.rfb.status(view.ticket, token)
+        except RfbStatusError as error:
+            if error.code == "RFB_LIMITE_REQUISICOES" and view.state in ("PENDENTE", "EM_PROCESSAMENTO"):
+                # 429 na situação: mesma solicitação, próxima consulta após min(Retry-After, 300 s).
+                await self._record(lease, TransitionIn(
+                    outcome="POLLED", situacao=view.state, delaySeconds=min(error.retry_after or 300, 300),
+                ))
+                return self._log("limitada_situacao", job.id, error.code)
+            # Consulta é segura de repetir: backoff da 01B, limitado por maxAttempts.
+            await self.store.fail_job(lease, error.code, True)
+            return self._log("falha_consulta", job.id, error.code)
+        if status.situacao in ("PENDENTE", "EM_PROCESSAMENTO"):
+            polls = _polls(job.checkpoint)
+            await self._record(lease, TransitionIn(
+                outcome="POLLED", situacao=status.situacao,
+                etaSeconds=-1 if status.eta_seconds is None else status.eta_seconds,
+                delaySeconds=backoff_seconds(polls + 1, self.jitter()),
+            ))
+            return self._log("consultada", job.id, status.situacao)
+        if status.situacao == "CONCLUIDA":
+            await self._record(lease, TransitionIn(outcome="SITUACAO_CONCLUIDA"))
+            return self._log("concluida", job.id)
+        if status.situacao == "ERRO":
+            await self._record(lease, TransitionIn(outcome="SITUACAO_ERRO", errorCode="RFB_SITUACAO_ERRO",
+                                                   remoteErrorCode=status.remote_code))
+            return self._log("situacao_terminal", job.id, "RFB_SITUACAO_ERRO")
+        await self._record(lease, TransitionIn(outcome="SITUACAO_EXPIRADA"))
+        return self._log("situacao_terminal", job.id, "RFB_SITUACAO_EXPIRADA")
+
+    @staticmethod
+    def _download_delay(tries: int, jitter: float) -> int:
+        base = min(DOWNLOAD_RETRY_MIN * 2 ** min(tries, 8), DOWNLOAD_RETRY_MAX)
+        return min(max(round(base * (1 + jitter)), DOWNLOAD_RETRY_MIN), DOWNLOAD_RETRY_MAX)
+
+    @staticmethod
+    def _download_tries(checkpoint: dict[str, Any] | None) -> int:
+        value = (checkpoint or {}).get("downloadTries", 0)
+        return value if type(value) is int and 0 <= value < 10_000 else 0
+
+    async def _download_retry(self, job: ClaimedJob, lease: JobLease, code: str) -> str:
+        delay = self._download_delay(self._download_tries(job.checkpoint), self.jitter())
+        await self._record(lease, TransitionIn(outcome="DOWNLOAD_RETRY", errorCode=code, delaySeconds=delay))
+        return self._log("download_retentativa", job.id, code)
+
+    async def _expire_download(self, lease: JobLease, code: str, job_id: str) -> str:
+        await self._record(lease, TransitionIn(outcome="DOWNLOAD_EXPIRED", errorCode=code))
+        return self._log("download_expirado", job_id, code)
+
+    async def _download(self, job: ClaimedJob, lease: JobLease, view: SyncView) -> str:
+        ready = view.ticket is not None and self.downloader is not None
+        ready = ready and self.catalog is not None and self.raw_store is not None
+        if not ready:
+            await self._record(lease, TransitionIn(
+                outcome="DOWNLOAD_REJECTED", errorCode="RFB_SITUACAO_INCONSISTENTE",
+            ))
+            return self._log("download_inconsistente", job.id)
+        token = await self._token(job, lease)
+        if token is None:
+            return "sem_token"
+        if view.downloadElapsedSeconds is not None and view.downloadElapsedSeconds >= DOWNLOAD_WINDOW_SECONDS:
+            return await self._expire_download(lease, "RFB_DOWNLOAD_PRAZO_EXCEDIDO", job.id)
+        try:
+            link = await self.rfb.download_link(view.ticket, token)
+        except RfbDownloadError as error:
+            if error.not_found:
+                try:
+                    status = await self.rfb.status(view.ticket, token)
+                except RfbStatusError:
+                    return await self._download_retry(job, lease, "RFB_LINK_INDISPONIVEL")
+                if status.situacao == "EXPIRADA":
+                    return await self._expire_download(lease, "RFB_SITUACAO_EXPIRADA", job.id)
+                if status.situacao != "CONCLUIDA":
+                    await self._record(lease, TransitionIn(
+                        outcome="DOWNLOAD_REJECTED", errorCode="RFB_SITUACAO_INCONSISTENTE",
+                    ))
+                    return self._log("download_inconsistente", job.id)
+            return await self._download_retry(job, lease, error.code)
+        try:
+            data = await self.downloader.fetch(link)
+        except DownloadFailure as error:
+            if error.retryable:
+                return await self._download_retry(job, lease, error.code)
+            await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode=error.code))
+            return self._log("download_rejeitado", job.id, error.code)
+
+        try:
+            stored = self.raw_store.put(job.environment, job.baseCnpj, view.feed, data)
+        except RawStoreError:
+            return await self._download_retry(job, lease, "ARMAZENAMENTO_BRUTO_INDISPONIVEL")
+        try:
+            parsed = self.catalog.parse(view.feed, data, view.ticket, job.baseCnpj)
+        except FeedError as error:
+            if error.retryable:
+                await self._record(lease, TransitionIn(
+                    outcome="DOWNLOAD_RETRY", errorCode=error.code,
+                    delaySeconds=self._download_delay(self._download_tries(job.checkpoint), self.jitter()),
+                ))
+            else:
+                # Evidência da recusa: caminho JSON seguro e hash do bruto guardado (nunca o conteúdo).
+                await self._record(lease, TransitionIn(
+                    outcome="DOWNLOAD_REJECTED", errorCode=error.code, rejectionPath=error.path,
+                    rejectedSha256=hashlib.sha256(data).hexdigest(),
+                ))
+            return self._log("arquivo_rejeitado", job.id, error.code)
+
+        items = [
+            BatchItemIn(
+                ordinal=fact.ordinal, key=fact.item_key, amount=fact.amount, pa=fact.pa, metric=fact.metric,
+                originAt=fact.origin_at, originSource=fact.origin_source, origem=fact.origem,
+                documento=fact.documento, documentKey=fact.document_key, tipo=fact.tipo,
+                numeroDarf=fact.numero_darf, sequencial=fact.sequencial, perspective=fact.perspective,
+                sourcePointer=fact.source_pointer, valueSource=fact.value_source,
+                attributes=dict(fact.attributes),
+            )
+            for fact in parsed.facts
+        ]
+        # Lote grande: estende o lease antes da gravação (a transação da persistência pode levar até 30 s).
+        await self.store.heartbeat_job(lease, PROMOTION_LEASE_SECONDS)
+        for attempt in range(COVERAGE_ATTEMPTS):
+            # Declaração calculada sobre a vigente; a persistência recusa (COVERAGE_STALE) se outra promoção venceu.
+            current = await self.store.current_coverage(job.environment, job.baseCnpj, view.feed)
+            batch = SourceBatchIn(
+                requestId=view.requestId, environment=job.environment, baseCnpj=job.baseCnpj,
+                origin=f"RFB_{view.feed}", sha256=parsed.sha256, schemaVersion=parsed.schema_version,
+                generatedAt=parsed.generated_at, recordCount=parsed.record_count, rawRef=stored.ref,
+                rawBytes=stored.size, items=items, coverage=ingestion_declaration(current),
+            )
+            try:
+                registration = await self.store.register_source_batch(batch, lease)
+            except Conflict as error:
+                if error.code == "COVERAGE_STALE":
+                    if attempt < COVERAGE_ATTEMPTS - 1:
+                        continue
+                    # Nada foi gravado; o job volta à fila com backoff (o bruto já está guardado).
+                    await self.store.fail_job(lease, "COVERAGE_STALE", True)
+                    return self._log("cobertura_concorrente", job.id, error.code)
+                if error.code == "CLOCK_REGRESSION":
+                    await self.store.fail_job(lease, "CLOCK_REGRESSION", True)
+                    return self._log("relogio_regrediu", job.id, error.code)
+                if error.code in FACT_REJECTIONS:
+                    code = FACT_REJECTIONS[error.code]
+                    await self._record(lease, TransitionIn(
+                        outcome="DOWNLOAD_REJECTED", errorCode=code, rejectedSha256=parsed.sha256,
+                    ))
+                    return self._log("arquivo_rejeitado", job.id, code)
+                raise
+            return self._log("baixada", job.id, registration.id)
+        raise AssertionError("inalcançável")  # pragma: no cover
+
+
+def _polls(checkpoint: dict[str, Any] | None) -> int:
+    value = (checkpoint or {}).get("polls", 0)
+    return value if type(value) is int and 0 <= value < 10_000 else 0
+
+
+def worker_id() -> str:
+    raw = f"worker-{socket.gethostname()}-{os.getpid()}"
+    return re.sub(r"[^A-Za-z0-9._:-]", "-", raw)[:64]
+
+
+async def serve(worker: SyncWorker, idle_seconds: float, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            action = await worker.run_once()
+        except PersistenceError:
+            logger.warning("sync_worker action=persistencia_indisponivel")
+            action = None
+        if action is None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    idle = float(os.getenv("CBS_WORKER_IDLE_SECONDS", "5"))
+    store = Persistence()
+    identity = worker_id()
+    components = build_rfb(reservations=store, holder=identity)
+    worker = SyncWorker(
+        store, components.client, identity, downloader=components.downloader,
+        catalog=build_feed_catalog(), raw_store=build_raw_store(), environment=components.environment,
+    )
+
+    async def run() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(signum, stop.set)
+        logger.info("sync_worker action=iniciado kinds=SYNC_FEED environment=%s", components.environment)
+        await serve(worker, idle, stop)
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+---
+name: Build
+description: Implementa o plano em Python e TypeScript, verifica os gates e entrega evidências.
+target: github-copilot
+model: claude-opus-5.5
+model-policy: required
+tools: [read, search, edit, execute, 'context7/*', 'figma/get_design_context', 'figma/get_screenshot', 'shadcn/search_items_in_registries', 'shadcn/view_items_in_registries', 'shadcn/get_item_examples_from_registries', 'shadcn/get_add_command_for_items', 'shadcn/get_audit_checklist', 'chrome-devtools/list_pages', 'chrome-devtools/new_page', 'chrome-devtools/navigate_page', 'chrome-devtools/select_page', 'chrome-devtools/close_page', 'chrome-devtools/resize_page', 'chrome-devtools/emulate', 'chrome-devtools/take_snapshot', 'chrome-devtools/take_screenshot', 'chrome-devtools/list_console_messages', 'chrome-devtools/get_console_message', 'chrome-devtools/list_network_requests', 'chrome-devtools/get_network_request', 'chrome-devtools/get_css_styles', 'chrome-devtools/lighthouse_audit', 'chrome-devtools/performance_start_trace', 'chrome-devtools/performance_stop_trace', 'chrome-devtools/performance_analyze_insight', 'chrome-devtools/wait_for', 'chrome-devtools/click', 'chrome-devtools/hover', 'chrome-devtools/press_key', 'chrome-devtools/fill', 'chrome-devtools/fill_form', '21st/search', '21st/get_component']
+---
+Leia o plano e o contrato aplicável. Inspecione o diff antes de editar e preserve o trabalho existente. Escreva um teste focado para cada regressão relevante, implemente a fatia e execute, na raiz, python harness/gate.py qualidade e python harness/gate.py seguranca. Em alterações de integração, valide a prontidão dos componentes e o teste de smoke Docker documentado.
+Use fixtures sintéticas. Entregue comportamento implementado, arquivos, comandos com resultados reais, falhas ou verificações pendentes. Investigue falhas antes de declarar a fase encerrada. Registre só decisões técnicas auditáveis em docs/memory/STATE.md.
+Demanda de apps/web: leia a seção pertinente de DESIGN.md e a classe U0–U3 do plano (skill frontend-ux-cbs). Reutilize os componentes do DESIGN.md §4, carregue só as skills do gatilho e use os MCPs shadcn e 21st (termos visuais genéricos) e chrome-devtools (loopback, dados sintéticos). Sem navegador ou MCP disponível, declare a inspeção pendente.

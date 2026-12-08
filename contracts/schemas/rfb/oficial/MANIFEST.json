@@ -1,0 +1,69 @@
+{
+  "descricao": "Schemas oficiais do arquivo de retorno da Apuração CBS, copiados byte a byte (SPEC 02D, ADR 013). Os hashes também estão fixados em apps/api/cbs/rfb_oficial.py; divergência = SCHEMA_REVISAO_ADULTERADA.",
+  "schemaVersion": "rfb-1.0.0.<sha256[:12]>",
+  "feeds": [
+    {
+      "feed": "DEBITOS",
+      "arquivo": "debito-retorno.schema.json",
+      "revisao": "1.0.0",
+      "url": "https://docs.receitafederal.gov.br/apuracao-cbs/schemas/debito-retorno.schema.json",
+      "consultadoEm": "2026-12-07",
+      "sha256": "b7e342c316e7c87948675633f6cb46592d3c5bf59cb10f67d37ca7b841ece704",
+      "draft": "2020-12",
+      "pagina": {
+        "url": "https://docs.receitafederal.gov.br/apuracao-cbs/debito.html",
+        "sha256": "8b4deb39e05bc2cdfab0baeb6cbd996e8314f3ff5adf32a7ce79c03bb33c1d98",
+        "versaoDocumento": "1.3",
+        "observacao": "Página não copiada para o repositório: exemplos com identificadores de terceiros; fixtures sintéticas em fixtures/rfb-objetos/oficial."
+      }
+    },
+    {
+      "feed": "CREDITOS",
+      "arquivo": "credito-retorno.schema.json",
+      "revisao": "1.0.0",
+      "url": "https://docs.receitafederal.gov.br/apuracao-cbs/schemas/credito-retorno.schema.json",
+      "consultadoEm": "2026-12-07",
+      "sha256": "e5520bbdb1ea587d5dac67c148d4165d25064a1684d463d735415bfd1fa58271",
+      "draft": "2020-12",
+      "pagina": {
+        "url": "https://docs.receitafederal.gov.br/apuracao-cbs/credito.html",
+        "sha256": "90c2aa52ddd14f9a2c20df9ab82f75d3d19c568d1c4fa27e2a7cc5e518e27cb4",
+        "versaoDocumento": "1.3",
+        "observacao": "Página não copiada para o repositório: exemplos com identificadores de terceiros; fixtures sintéticas em fixtures/rfb-objetos/oficial."
+      }
+    },
+    {
+      "feed": "PAGAMENTOS",
+      "arquivo": "pagamento-retorno.schema.json",
+      "revisao": "1.0.0",
+      "url": "https://docs.receitafederal.gov.br/apuracao-cbs/schemas/pagamento-retorno.schema.json",
+      "consultadoEm": "2026-12-07",
+      "sha256": "7988a96e7b64805dbe2e7a1fdce51e8d47a3834b03bc0b65117f3f5d9362769f",
+      "draft": "2020-12",
+      "pagina": {
+        "url": "https://docs.receitafederal.gov.br/apuracao-cbs/pagamentos.html",
+        "sha256": "5dec44c5bc5da7238ed2c61ffc196a50770d577bc17bd881b124e4ec675c08d4",
+        "versaoDocumento": "1.3",
+        "observacao": "Página não copiada para o repositório: exemplos com identificadores de terceiros; fixtures sintéticas em fixtures/rfb-objetos/oficial."
+      }
+    },
+    {
+      "feed": "RECOLHIMENTOS",
+      "arquivo": "recolhimento-retorno.schema.json",
+      "revisao": "1.0.0",
+      "url": "https://docs.receitafederal.gov.br/apuracao-cbs/schemas/recolhimento-retorno.schema.json",
+      "consultadoEm": "2026-12-07",
+      "sha256": "09466e7610913dcdb23d0c93eff7ea116578377e3f397d57db71a225c7805866",
+      "draft": "2020-12",
+      "pagina": {
+        "url": "https://docs.receitafederal.gov.br/apuracao-cbs/recolhimentos.html",
+        "sha256": "6926cc462118e09990e07538e66a7e84d68ebbf1549bc4db9d7d04aa75d0d193",
+        "versaoDocumento": "1.3",
+        "observacao": "Página não copiada para o repositório: exemplos com identificadores de terceiros; fixtures sintéticas em fixtures/rfb-objetos/oficial."
+      }
+    }
+  ],
+  "divergencias": [
+    "O exemplo publicado em pagamentos.html (seção 7) e a tabela da seção 5 trazem vencimento RAD como date (YYYY-MM-DD); o schema exige date-time no ramo RAD. Com FormatChecker ativo o exemplo falha; o schema prevalece (ADR 013)."
+  ]
+}

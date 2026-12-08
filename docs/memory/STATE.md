@@ -1,0 +1,347 @@
+# Estado do projeto
+
+## Escolhas confirmadas
+
+- FastAPI + serviço interno TypeScript para Prisma oficial e PostgreSQL.
+- Upload Excel/CSV do SAP como entrada do primeiro MVP.
+- Docker local. Autenticação e deploy corporativos em fase posterior.
+- Scout com Haiku, Planner com Sonnet e Build com Opus em Copilot e Claude Code. O Orquestrador usa Sonnet.
+
+## Estado da entrega
+
+O scaffold demonstra comparação de débitos com fixtures sintéticas, UI e prontidão da persistência. A implantação corporativa, o upload real e a integração Receita/SAP fazem parte das specs. O contrato público da Receita foi levantado, e as ambiguidades estão registradas em [Receita](../research/RECEITA.md).
+
+## Fase 00 · resultado local (2026-12-03)
+
+- Cópia de trabalho restaurada com `.github`, `.vscode`, `.env.example`, `.gitignore` e `.dockerignore` do pacote original. Sem eles o preflight falha.
+- Preflight, gate de qualidade (5 testes API) e gate de segurança aprovados com Node 24, uv 0.13.9 e Python 3.12 gerenciado pelo uv.
+- Smoke Docker Desktop (Compose) aprovado: `/api/ready` 200, dashboard com 2 conciliados e página publicada em 127.0.0.1:8080.
+- Correção: `cbs.main` avaliava `parents[3]` mesmo com `CBS_FIXTURES` definido e a API encerrava no container. Regressão em `test_configured_fixtures_ignore_shallow_container_layout`.
+- Pendente no editor: confirmar modelos por perfil (Scout/Planner/Build/Orquestrador), habilitar hooks e testar o bloqueio de `private/prova-sintetica.txt`. CI hospedado não executado (pasta sem Git/remoto).
+
+- Harness dual implementada para Claude Code: `CLAUDE.md`, `.claude/settings.json`, quatro subagentes, rules por caminho, skills espelhadas, `/orquestrar` e `/verificar`.
+- A política de caminhos reservados é compartilhada por `harness/policy.mjs`; o adaptador Claude falha fechado no `PreToolUse`. Pendente: validar carregamento real com `/status`, `/agents`, `/hooks`, `/tasks` e `/doctor` no cliente Claude.
+- Instalação de skills externas no escopo do projeto: 18 skills em `.github/skills`, espelhadas em `.claude/skills`, com hashes, licenças e papel por agente em `third-party/skills-manifest.json`.
+- Fontes selecionadas: Superpowers, Awesome Copilot, Prisma 7/PostgreSQL, shadcn, Vercel, Anthropic e UI UX Pro Max. Figma usa wrapper original para carregar o skill oficial pelo MCP porque o upstream não declara licença. `security-review` teve somente um marcador PEM sintético para passar o scanner.
+- Pendente no editor: confirmar descoberta das skills externas em Customizations/`/skills`, inclusive a ausência de duplicidade indesejada entre `.github/skills` e `.claude/skills`.
+
+## Fase 00 · harness alinhada às SPEC-NN (2026-12-04)
+
+Alteração revisada por diff contra snapshot (pasta sem Git). Sem mudança em `apps/`, `contracts/` ou `fixtures/`.
+
+- Preflight: `verify.py` agrupa `docs/specs/SPEC-NN[letra]-slug.md` nas fases 00–07 (17 SPECs), exige `## Critérios de aceite` com itens e falha com `Fase ausente em docs/specs: NN` ou `SPEC inválida: <arquivo> ...`. Exige também que [o índice](../specs/README.md) aponte para todas as SPECs, PRD, SPEC, BND e referências. Regressões em `harness/test_verify.py`.
+- Links: `harness/check_docs.py` resolve links relativos e caminhos do repositório citados em Markdown do projeto, perfis, instruções, skills locais, wrapper Figma (`vendored: false`) e skills só do Claude. Conteúdo upstream de skills vendorizadas e URLs externas ficam fora. Única exceção declarada: `.claude/settings.local.json` (pessoal). Corrigidos os links legados `00-harness`, `05-ui`, `06-release`, `07-darf` e `docs/specs-cbs`.
+- Wrapper `figma-design-to-code` editado (referência à fase 05); `treeSha256` recalculado com `check_skills.tree_hash` após o validador acusar a divergência.
+- Skills: `check_skills.py` compara byte a byte a árvore inteira das 7 skills locais, além das 18 externas. Nenhum espelho divergia.
+- Aceite: [registro declarativo](../specs/referencias/aceite-registro.json) com AT-01..AT-21 gerado da matriz, todos `pendente`, `teste: null`. `harness/check_acceptance.py` reprova divergência de inventário/título/RF, status desconhecido e AT `implementado`/`validado` sem arquivo de teste existente (`test_*`, `*_test.py`, `*.test|spec.*`) que cite o ID. No preflight o resultado é informativo enquanto tudo está pendente. Nenhum AT foi marcado como implementado.
+- Política dos hooks: os campos textuais `query`, `q`, `prompt`, `content`, `text`, `message`, `question` e `topic`, além de `url`/`uri`, negam CNPJ mascarado, CNPJ de 14 dígitos com DV válido e sequência isolada de 44 dígitos. Os 14 dígitos sem DV válido passam para não bloquear timestamps (ex.: migrations). Texto livre não é tratado como caminho. Escritas locais não passam pela checagem fiscal porque fixtures sintéticas exigem esses formatos. Caminhos e comandos não recebem a checagem fiscal. Os demais bloqueios foram mantidos.
+- Copilot: `.github/hooks/cbs.json` não tem chave documentada de fail-closed; nada foi inventado. Só o `PreToolUse` Claude falha fechado.
+- Resultados em 2026-12-04 10:14 -03, Python 3.14.5 local para a harness, Node 24.19.0, uv 0.13.9: testes focados 32 Python e 41 Node aprovados; `python3 harness/verify.py`, `python3 harness/gate.py qualidade` (23 testes API) e `python3 harness/gate.py seguranca` aprovados (`uv audit`/`npm audit` sem vulnerabilidades).
+- Não executado: smoke Docker (fatia sem alteração de integração), CI hospedado e validação dos hooks/skills no editor.
+
+## Fase 01A · lote por escopo, hash e versão (2026-12-04)
+
+Revisada por diff contra snapshot (pasta sem Git). Migrations anteriores intactas.
+
+- SourceBatch ganhou environment/baseCnpj/origin/version/rawRef/rawBytes; UNIQUE (escopo, sha256) e (escopo, version). Novos SourceBatchItem (itemKey VARCHAR(64), amount NUMERIC(18,2)) e SapImport (identidade própria, sem SyncRequest). Migration 202612040002 aditiva, atômica pela transação implícita do Prisma (BEGIN explícito esconde o erro); aborta com RAISE em duplicidade (escopo, hash). Rollback manual no [ADR 004](../decisions/004-identidade-lote-dinheiro-sap.md). Prefixos no [ADR 003](../decisions/003-prefixo-rotas.md).
+- Rotas /internal/v1/source-batches e /sap-imports com escopo obrigatório, versão sob pg_advisory_xact_lock, 201/200 idempotente. preValidation estrita nas rotas novas (o ajv do Fastify coagia 123456.78 para string e descartava extras). Cliente FastAPI em cbs/batches.py e cbs/persistence.py, dinheiro como "80.10".
+- Testes: validation.test.mjs (40, no gate de qualidade); test:db com PostgreSQL real via compose.test.yaml (16); pytest 64. verify, qualidade e segurança aprovados e reexecutados na orquestração.
+- Evidência: cópia via pg_dump do cbs-local migrada isolada com contagens e IDs iguais e sem drift.
+- Não executado: CI hospedado. AT-04 continua pendente.
+- Pendências: proxy /api/v1 na 02A; removeAdditional silencioso nas rotas antigas (P2); test:db fora do gate (exige Docker).
+
+## Fase 01B · fila durável de jobs com lease e fencing (2026-12-04)
+
+Revisada por diff contra snapshot (pasta sem Git). Migrations 0001/0002 intactas (checksum conferido).
+
+- Tabela Job aditiva (migration 202612040003_job_fila): UNIQUE(environment, baseCnpj, kind, idempotencyKey), syncRequestId opcional UNIQUE/FK Restrict (SyncRequest inalterada), CHECKs de state/kind/lease/tentativas/finishedAt/errorCode/hash. Rollback manual no [ADR 005](../decisions/005-jobs-lease.md).
+- /internal/v1/jobs: enqueue idempotente por sha256(canonical({payload, syncRequestId})) calculado no TS (201/200/409 IDEMPOTENCY_CONFLICT); GET com escopo e sem payload; claim com FOR UPDATE SKIP LOCKED e now() do banco (204 sem job; exaustos viram FAILED/JOB_ABANDONED); heartbeat/checkpoint/complete/fail condicionais a owner+version+leaseUntil (409 LEASE_LOST); backoff LEAST(30s·2^(n-1), 15 min). Fencing por version.
+- POST /source-batches aceita lease opcional {jobId, owner, version}: valida o job com FOR UPDATE após o advisory lock 727002, grava o lote e conclui o job na mesma transação. Resposta da 01A inalterada.
+- FastAPI: cbs/jobs.py (modelos, JSON canônico com vetor compartilhado, catálogo pt-BR, log saneado) e métodos em cbs/persistence.py. Worker apenas contrato.
+- Testes: persistência sem banco 100; test:db 40 (PostgreSQL real); pytest 122. Mutações sem SKIP LOCKED/sem checagem de lease reprovam A1/A2. verify, qualidade e segurança aprovados (reexecutados na orquestração). Smoke Docker: /api/ready 200 após a 0003; cópia pg_dump migrada isolada sem drift.
+- Critérios da SPEC-01B marcados como evidência de software, não aprovação fiscal.
+- Não executado: CI hospedado, dashboard autenticado no smoke, worker real, expiração com relógio real entre hosts.
+- Pendências: lease obrigatório em source-batches para SYNC_FEED (02B); QuotaReservation/AT-07 e rotas /api/v1 com proxy (02A); AT-04/06/07 pendentes; ADR 003/004/005 aguardam revisão; backup pré-01B no scratchpad (copiar para local durável se necessário); variável `request` sombreada em jobs.ts (cosmético).
+
+## Fase 02A · abertura de consulta, cota e tíquete (2026-12-04)
+
+Revisada por diff contra snapshot (pasta sem Git). Migrations 0001–0003 intactas (checksum conferido). Transporte só simulado (rfb.simulado.invalid); nenhum contato com a Receita.
+
+- Migration 202612040004_cota_sync_estados aditiva: SyncRequest ganhou etaSeconds/errorCode/remoteOpenedAt e CHECKs de estado/coerência (legados DONE e PENDING admitidos; guarda aborta só com contagem). QuotaReservation com slot 1..4, outcome RESERVED/ACCEPTED/UNCERTAIN/REJECTED, suspendedUntil e índice único parcial por solicitação não rejeitada. Rollback manual no [ADR 006](../decisions/006-cota-abertura-rfb.md), testado.
+- TS: /internal/v1/syncs (SyncRequest+Job SYNC_FEED maxAttempts 64 numa transação), visão composta, /quota, open-intent (advisory 727004 por bucket + lease; reserva antes do POST; sem espaço = COTA_ESGOTADA e job no próximo dia do fuso) e transition (tabela estado×outcome por UPDATE condicional; atraso 30..300 s; CONCLUIDA estacionada 47 h; 240 min = RFB_PROCESSAMENTO_EXCEDIDO). Lock 727005 por chave de idempotência.
+- FastAPI: RfbClient com transporte injetado, simulador determinístico, modo real desligado (RfbRealDisabled/NotImplementedError), worker SYNC_FEED (ABRINDO reencontrado = ABERTURA_INCERTA sem POST), /api/v1/sincronizacoes (POST 202, GET local) com envelope {code,message,correlationId,retryable} e X-Correlation-Id; rotas legadas mantêm {"detail"}. httpx/httpcore em WARNING para não logar raiz/tíquete.
+- Testes: test:db 61 (PostgreSQL real; AT-07 com barreira determinística e mutação sem lock reprovada); persistência sem banco 108; pytest 276. verify, qualidade e segurança aprovados e reexecutados na orquestração. Smoke em projeto descartável aprovado (202,202,429; timeout → ABERTURA_INCERTA e 1 POST após restart; ciclo até CONCLUIDA; proxy /api/v1 idêntico ao direto). cbs-local migrado após pg_dump e cópia isolada sem drift; /api/ready 200 com worker.
+- Aceite: AT-07 `implementado` (syncs.db.test.mjs, test_sync_worker.py); AT-05/AT-06 pendentes. Evidência de software, não aprovação fiscal.
+- Não executado: CI hospedado, workers reais concorrentes, virada do dia com relógio real, Receita real.
+- Pendências externas: manual Receita Integra/ambiente autorizado, token/escopos, nomes de campos, fuso e reset da cota, limite 4/dia e política de 2 coletas, ABERTURA_INCERTA sem listagem (resolução manual).
+- Pendências internas: 02B (download, lease obrigatório, conclusão do job estacionado, substitui DOWNLOAD_NAO_IMPLEMENTADO); JOB_ABANDONED pode deixar solicitação em ABRINDO sem job ativo; ADR 003–006 aguardam revisão; backups só no scratchpad.
+
+## Fase 02B · download, schemas sintéticos e bruto privado (2026-12-04)
+
+- Migration `202612050001_download_rfb` adiciona `SyncRequest.concludedAt`, acorda jobs `AGUARDA_DOWNLOAD` legados e exige a coluna na readiness. Backfill usa `updatedAt`; rollback manual foi exercitado. Decisão em [ADR 007](../decisions/007-download-rfb.md).
+- Cliente autenticado obtém o link; `ObjectDownloader` usa transporte separado, HTTPS/allowlist/IP público, redirect bloqueado, ausência de token/cookie/User-Agent, expiração e limite de 5 MiB por padrão. 404 autentica reconsulta a situação e nunca abre nova consulta.
+- Bruto content-addressed em volume privado do worker (`raw_data`), modos 0700/0600, escrita atômica e hash na leitura. `CBS_RAW_DIR` não é montado em API/web/persistência.
+- Quatro schemas `sint-1` são gerados pelo Pydantic, fixados por SHA-256 e validados com manifesto adulterável. Hash oficial da Receita permanece PENDENTE. Campos extras são preservados; inválido/truncado recebe códigos estáveis.
+- Promoção SYNC_FEED sem lease = `409 LEASE_REQUIRED`. Com lease, bruto/lote e término do job convergem numa transação; replay é idempotente. `DOWNLOAD_RETRY` usa 60..900 s e acumula `downloadTries`; após 48 h vira lacuna explícita.
+- Testes: 402 pytest (incluindo AT-05/AT-06 e AT-19), 108 testes TypeScript sem banco e 73 testes PostgreSQL com migrations. Quatro feeds sintéticos, token ausente no servidor de objeto, 404, truncamento, cobertura de schema, lease e rollback exercitados.
+- AT-05, AT-06 e AT-19 marcados como `implementado` no registro declarativo: evidência de software, não validação com Receita real.
+- Gates finais: qualidade (402 pytest, 108 testes TS sem banco), segurança e 73 testes PostgreSQL aprovados. Docker local reconstruiu as 6 migrations, manteve `/api/ready` 200 e o worker iniciou com o volume privado em modo 0700.
+- Não executado: CI hospedado, download da Receita real, confirmações oficiais dos schemas/allowlist/expiração e aceite fiscal.
+
+## Fase 02C · fatos versionados e declaração de cobertura (2026-12-04)
+
+Revisada por diff contra o snapshot (a pasta não tem Git). Migrations 0001–0005 intactas. Decisões no [ADR 008](../decisions/008-cobertura-fatos.md). Somente dados sintéticos e transporte simulado.
+
+- A migration `202612050002_cobertura_fatos` é aditiva. Ela cria `RfbFactVersion` (fato = env/raiz/feed/chave/PA/métrica, `versionSeq`, `contentHash`, `originAt`/`originSource`, `knownAt` vindo do `clock_timestamp()` do banco) e `FeedCoverage` (declaração por lote com seq e `validFrom`/`validTo`, uma aberta por escopo, `COMPLETA` exige baseline e revisor). Ambas têm CHECKs e gatilhos append-only. O rollback manual `rollback-0006.sql` foi testado.
+- `POST /internal/v1/source-batches` grava lote, fatos, declaração e conclusão do job numa transação sob o lock 727002 e o lease. Rejeições:
+  - DUPLICATE_FACT_KEY, antes da transação;
+  - COVERAGE_STALE, quando `basedOnSeq` difere da declaração aberta;
+  - CLOCK_REGRESSION e ORIGIN_IN_FUTURE (tolerância de 300 s).
+
+  O replay do mesmo SHA não grava fatos nem declaração. `GET /internal/v1/coverage/current` e `/evidence` usam lock compartilhado, `asOf = corte`, ordem determinística e limite de 2000 itens com marcador de truncamento.
+- Schema local `sint-2`: PA, métrica por feed e `atualizadoEm` opcional (sem ele, a origem é `geradoEm`). A `sint-1` foi retirada; arquivo nesse formato é recusado e o lote sint-1 já promovido continua sem fatos (`LOTE_SEM_PA_METRICA`). O manifesto foi regenerado por `render_contracts()` e o oficial continua PENDENTE.
+- O worker envia os fatos e a declaração calculada sobre a vigente. A ingestão nunca declara COMPLETA: sem baseline é `SEM_BASELINE`, com baseline é `CADEIA_NAO_VERIFICADA`. COVERAGE_STALE relê a declaração e tenta até 3 vezes antes de falhar o job como retentável. CLOCK_REGRESSION falha como retentável. DUPLICATE_FACT_KEY e ORIGIN_IN_FUTURE resultam em `DOWNLOAD_REJECTED`.
+- `GET /api/v1/cobertura` exige sessão, aceita só `demo` e nunca chama a Receita. Devolve rfb, sap e combinado com situação, motivos, abrangência, evidência com hash e bloqueio. A visão no corte usa o maior `originAt` entre as versões com `knownAt <= corte`. Empate divergente é CONFLITO_VERSAO, e arquivo antigo tardio não vence. SAP é INDETERMINADA (03B), o combinado nunca é COMPLETA e o fechamento completo fica bloqueado. Erros: 401, 404 ESCOPO_SEM_SINCRONIZACAO, 422 (incluindo CORTE_FUTURO) e 503.
+- Testes:
+  - pytest 515 (eram 402);
+  - TS sem banco 148 (eram 108);
+  - PostgreSQL real 94 (eram 73).
+
+  Uma regressão intencional precisou atualizar expectativas: a lista de migrations esperada em `migration.db.test.mjs` e a lista fixada de ATs em `harness/test_check_acceptance.py`. O teste de fato duplicado em `test_rfb_feeds.py` foi corrigido para copiar chave, PA e métrica juntos. Os gates qualidade e segurança foram aprovados.
+- Smoke Docker:
+  - cbs-local: backup via `pg_dump` em `/tmp/cbs-local-pre-02c.dump` (local temporário); depois a 0006 foi aplicada sobre os dados existentes, `/api/ready` respondeu 200 e a cobertura sem sessão, 401.
+  - Projeto descartável `cbs-smoke02c` (removido no fim):
+    - antes do download, 404/422/SEM_LOTE_PROMOVIDO;
+    - depois do 1º download, `INDETERMINADA/SEM_BASELINE`, 2 fatos v1 e corte 1 ms antes do `knownAt` sem lote;
+    - depois do 2º download, versões v2, declaração seq 2 aberta e seq 1 fechada;
+    - UPDATE em fato recusado pelo gatilho.
+- Aceite: AT-08 e AT-14 `implementado` (AT-14 só na camada de fatos: hash determinístico e diff por chave entre cortes; run do motor na 04A). É evidência de software, não aprovação fiscal.
+- Não executado: CI hospedado, Receita real, schemas/hash/enums oficiais, validação fiscal da política de baseline. As lacunas derivam do estado atual da `SyncRequest` e não são versionadas no tempo.
+
+## Fase 03A · leitura SAP em rascunho com staging sob lease (2026-12-05)
+
+Revisada por diff contra o snapshot (a pasta não tem Git). Migrations 0001–0006 intactas. Decisões no [ADR 009](../decisions/009-leitura-sap-rascunho.md). Backend apenas, somente dados sintéticos; nenhuma UI, SAP real ou serviço externo.
+
+- Dependências novas na API: `python-multipart`, `openpyxl` e `defusedxml` (com `et-xmlfile`), lock atualizado; `uv audit` sem vulnerabilidades.
+- `PrivateStore` extraído do `RawStore` (API e testes do bruto RFB preservados). `SapRawStore` grava `sap/{ambiente}/{raiz}/{sha256}.{csv|xlsx}` no volume `sap_raw_data`, montado só em `api` e `sap-worker`. Regressão corrigida: o temporário usava só o PID, estável em contêiner, e um órfão bloquearia a gravação para sempre; agora tem sufixo único (`test_sap_rawstore.py`).
+- Parser `sap-sint-1` (`cbs/sap_import.py`): CSV UTF-8 com BOM opcional em streaming; XLSX `read_only`, `data_only=False`, pré-checagem do ZIP (512 partes, 150 MiB, razão 200), sem DTD/entidade e sem macro. PA `AAAA-MM`, chave de 44 dígitos em texto, decimal pt-BR com até 2 casas. Fórmula, chave/CNPJ numérico no XLSX e cabeçalho ausente/ambíguo viram inconsistência com aba/linha/coluna/campo; sobreprecisão e sinal preservam o original e pedem revisão.
+- Migration `202612050003_sap_rascunho` aditiva: `SapImportDraft` (identidade env/raiz/layout/sha/optionsSha256, estados RECEBIDO/VALIDADO/BLOQUEADO com CHECKs), `SapImportRow` e `SapImportIssue` append-only, e gatilho `Job_sap_draft_guard`. Rollback manual `rollback-0007.sql` testado.
+- TS `/internal/v1/sap-drafts`: criação com job `SAP_IMPORT` na mesma transação (lock 727006, replay 200, 409 IDEMPOTENCY_CONFLICT), lotes com lease e fencing idempotentes por ordinal (409 STAGING_CONFLICT), finalização atômica com o job (409 STAGING_INCOMPLETE; o estado é decidido pelo servidor) e `/jobs/:id/complete` = 409 SAP_DRAFT_OPEN com rascunho aberto.
+- API pública `/api/v1/importacoes` (POST 202, `/previa`, `/erros`) com sessão, somente `demo`, mapeamento na parte `contexto` do multipart. O multipart fica em memória; o corpo é limitado por Content-Length e pelo stream. Erros no envelope `{code,message,correlationId,retryable}`; nada expõe `rawRef`, opções ou nome do arquivo.
+- Worker `sap-worker` (`cbs/sap_worker.py`): lease de 120 s com heartbeat durante a leitura e entre lotes; staging divergente entre tentativas = STAGING_DIVERGENTE sem retry; bruto ausente/adulterado = BRUTO_SAP_INDISPONIVEL retentável. Regressão evitada: lotes limitados também a 1,5 MiB, porque 500 linhas com células de 256 caracteres de controle passavam do corpo de 2 MiB da persistência e o job seria reclamado até JOB_ABANDONED (`test_staging_batches_respect_the_persistence_body_limit`).
+- nginx: só `location = /api/v1/importacoes` tem `client_max_body_size 26m`, sem buffering do corpo e timeouts de 60 s. Desvio do plano (25 MiB): 26m comporta o envelope multipart; o arquivo continua limitado a 25 MiB pela FastAPI (smoke: 25 MiB+1 = 413 ARQUIVO_EXCEDE_LIMITE da API, 26 MiB+1 = 413 do nginx).
+- Sem promoção: nenhum `SapImport` é criado e a cobertura SAP continua INDETERMINADA (teste no worker).
+- Testes: pytest 611 (eram 515); TS sem banco 201 (eram 148); PostgreSQL real 111 (eram 94). A lista de ATs fixada em `harness/test_check_acceptance.py` foi atualizada antes do registro. Gates qualidade e segurança aprovados após as últimas edições.
+- Smoke Docker: projeto descartável `cbs-smoke03a` (porta 18080, removido com `down -v`). Resultados: 7 serviços com a 0007 aplicada; `/api/ready` 200; CSV da fixture 202 → VALIDADO (4 aptas, total 2193.35); replay com o mesmo `importId`; XLSX com fórmula → BLOQUEADO com `FORMULA_EM_CAMPO_MAPEADO` em `Saidas!D2`; cross-origin 403; sem sessão 401. Volume SAP só em api/sap-worker, modos 0700/0600, uid 10001; sem chave/valor nos logs. O CI ganhou o passo de upload SAP no smoke. cbs-local: `pg_dump` em `/tmp/cbs-local-pre-03a.dump` (temporário), 0007 aplicada, `/api/ready` 200 e `sap-worker` rodando.
+- Aceite: AT-02 e AT-03 `implementado` (evidência de software sobre layout sintético, não aceite fiscal). AT-04 (confirmação/promoção, 03B) e AT-21 (só a parcela de leitura) continuam pendentes.
+- Não executado: CI hospedado, SAP real, UI.
+- Pendências: layout SAP real, arredondamento e sinal com o Fiscal; 03B (confirmar, corrigir, substituir e promover); autorização por escopo (06A); UI de envio/prévia (05A); rascunho com job FAILED não é reprocessado pelo replay; retenção e expurgo do bruto SAP; ADR 009 aguarda revisão.
+
+## Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)
+
+Implementada em sessão anterior e só registrada aqui, após reconferência de artefatos e gates. Decisões no [ADR 010](../decisions/010-promocao-sap.md); migration `202612050004_sap_promocao`.
+
+- Contrato: `POST /api/v1/importacoes/{id}/confirmacoes` com `Idempotency-Key`, corpo estrito `{versaoPrevia, baseVersao, modo, controles, abrangencia}`; 409 para versão vencida e `BRUTO_JA_PROMOVIDO`, 422 para dados inválidos. `modo` = `SUBSTITUI` ou `COMPLEMENTA`. A abrangência declarada não é verificada, então a cobertura SAP nunca é COMPLETA.
+- Testes: `sap-promocao.db.test.mjs` (PostgreSQL real), `sapLots.validation.test.mjs`, `test_confirmacoes_api.py`, `test_coverage_sap.py`.
+- Aceite: AT-04 `implementado` (evidência de software sobre layout sintético, não aceite fiscal). AT-21 só na parcela de leitura/promoção.
+- Verificado nesta retomada: `verify.py` (21 SPECs; 12 pendentes, 9 implementados, 0 validados), gates qualidade e segurança aprovados. Não reexecutados: `test:db` com Docker, smoke Docker, CI hospedado.
+- Sem UI de confirmação; layout real e aprovação do Fiscal pendentes.
+
+## Fase 04A-1 · motor puro de débitos, sem persistência, rota ou UI (2026-12-05)
+
+Revisada por diff contra snapshot (pasta sem Git); só quatro arquivos novos. Decisões e premissas no [ADR 011](../decisions/011-motor-debitos.md).
+
+- Arquivos: `apps/api/cbs/motor_debitos.py`, `apps/api/tests/test_motor_debitos.py` (48 testes), `apps/api/tests/fixtures_motor.py` (caso A–E do PRD §4.1, sintético) e o ADR 011. `reconcile.py`, `apps/persistence`, `harness/` e o registro de aceite não foram tocados.
+- Motor: full outer join por (PA, natureza, modelo, origem, chave, métrica), 8 status, delta = SAP − RFB em `Decimal` (null sem comparação), ponte com unilaterais assinados (`efeitoPonte`) e não elegíveis à parte, hash SHA-256 do JSON canônico de manifesto + resultados.
+- **Decisão do usuário (2026-12-05):** a regra N:1 de itens distintos é injetada em `manifesto.agregacao`, entra no hash e tem padrão desligado. Ela **não foi aprovada pelo Fiscal**. Sem a regra, mais de um item na identidade é `AMBIGUO`; `itemId` repetido é sempre `AMBIGUO`.
+- Caso A–E: 5 grupos, 3 pares, 2 conciliados, 1 divergente, 2 unilaterais; SAP 235,10, RFB 250,00, ponte +0,10 +35,00 −50,00 = −14,90. É evidência de software, não aprovação fiscal.
+- Recusas definidas pelo Build e sujeitas a revisão: item ou cobertura fora do PA do escopo, mesmo `itemId` em identidades distintas, cobertura repetida para um grupo.
+- Testes: pytest 687 → 735. Quatro mutações deliberadas (somar repetido, inverter sinal, cobertura de um lado, N:1 sempre ligada) foram detectadas. `verify.py`, gates qualidade e segurança aprovados, reexecutados na orquestração.
+- Não executado: `test:db`, smoke Docker e CI (sem migration nem integração alterada).
+- AT-09, AT-10 e AT-21 seguem pendentes. Faltam run persistido com publicação atômica, rotas `/api/v1/conciliacoes` e `/api/v1/resultados/{id}`, ponteiro da linha SAP e a pista de competência para chave em outro PA.
+- Pendências: regra de sinal/estorno (negativos são comparados como vieram); ligação com a cobertura real de `cbs/coverage.py`; revisão do Fiscal das premissas (métrica, N:1, tolerância, sinal do unilateral); ADR 011 aguarda revisão.
+
+## Fase 04A-2a · run persistido do motor de débitos e rotas de conciliação (2026-12-05)
+
+Revisada por diff contra snapshot (pasta sem Git). Decisões no [ADR 012](../decisions/012-run-conciliacao.md); migration `202612050005_conciliacao_run` (aditiva). Somente dados sintéticos; nenhum contato externo.
+
+- Fronteira: a FastAPI (`cbs/conciliacao.py`) valida a evidência na forma do `Entrada` (+ `evidenciaTipo = SINTETICA_SOFTWARE`, até 5000 itens/grupos por lado), executa o motor e calcula `inputSha256` e `runKey = sha256({manifesto, inputSha256})`. O TS (`src/reconciliation.ts`) só confere estrutura e coerência mecânica e grava numa transação sob o lock 727007 + UNIQUE (environment, baseCnpj, runKeySha256). Mesmo conteúdo = 200; novo = 201; mesmo runKey com outro hash = 409 `RUN_CONFLICT`.
+- Rotas: `POST /api/v1/conciliacoes` e `GET /api/v1/conciliacoes/{id}/resultados` (limit 1..500; cursor opaco; adulterado ou de outro run = 400 `CURSOR_INVALID`; outro escopo = 404 `CONCILIACAO_NAO_ENCONTRADA`). Só `demo`; toda resposta traz `aprovacaoFiscal = NAO_APROVADA` e `evidencia {tipo, coberturaOrigem = INJETADA, rfb, sap}`. Desvio declarado: 201/200 síncrono em vez de 202 (contrato §5).
+- Dados: `ReconciliationRun` e `ReconciliationFinding` (dinheiro `NUMERIC(24,2)` anulável, sem CHECK de sinal; CHECK delta = sap − rfb), append-only, completude deferida. `rollback-0009.sql` testado (apaga os runs). A readiness exige as tabelas novas.
+- Testes: pytest 735 → 782; TS sem banco 208 → 262; `test:db` 130 → 145 (concorrência 2/20 = 1 run, atomicidade, keyset com 1300 resultados). Vetor A–E compartilhado Python↔TS. Mutações detectadas: sem lock, sem UNIQUE, TS aceitando ou recalculando `findingCount`, cursor sem hash.
+- Verificação na orquestração: `verify.py`, gates qualidade (782 pytest, 262 TS) e segurança reexecutados e aprovados. `test:db` e o smoke Docker foram executados pelo Build (projeto descartável `cbs-smoke04a2a`, `down -v`: ready 200, POST 201 e depois 200, GET em 3 páginas, cursor adulterado 400, `producao` 422, corpo > 1 MiB = 413 do nginx) e **não foram reexecutados** na orquestração. cbs-local: `pg_dump` temporário no scratchpad, 0008 e 0009 aplicadas (a base estava em 0007), `/api/ready` 200.
+- Aceite: AT-09, AT-10 e AT-21 seguem pendentes; AT-14 inalterado. Evidência de software, não aprovação fiscal.
+- Pendências: nginx limita `/api/v1/conciliacoes` a 1 MiB (~3000 itens típicos por lado) e precisa de decisão; `GET /api/v1/resultados/{id}`, ponteiro SAP, pista de competência e adaptador sobre `SapFact`/`RfbFactVersion` com cobertura real (04A-2b); sinal/estorno; autorização por empresa (06A); smoke de conciliação no CI; ADR 012 aguarda revisão; CI hospedado não executado.
+
+## Fase 04A-2b (parcial) · detalhe do resultado, limite do nginx e keyset sob volume (2026-12-05)
+
+- `GET /api/v1/resultados/{id}?environment&baseCnpj`: o id é o UUID público do finding, incluído nos itens da lista. O detalhe traz `linhasRfb`/`linhasSap` `{itemId, valor}` copiadas da composição e `rastreabilidade = ITEM_ID_INJETADO`, sem ponteiro JSON. Não expõe hashes de manifesto, entrada ou runKey. Id inexistente e outro escopo recebem o mesmo 404 `RESULTADO_NAO_ENCONTRADO`. Rota interna só leitura `/internal/v1/reconciliation-findings/:id` (uma query por PK com JOIN no run).
+- `criar()` roda motor e hashes em `run_in_threadpool`, com teste que falha sem isso.
+- nginx: 10m só em `location = /api/v1/conciliacoes` (45 s de leitura/envio, sem buffer de requisição). `/api/` segue com 1m e as importações com 26m. Pior caso medido: 6,97 MiB compacto, 8,98 MiB indentado; 201 em 1,27 s pelo nginx.
+- Keyset com 50 mil resultados: Index Scan em `runId_ordinal_key`, 501 linhas, 29 buffers, p95 4,6 ms por página, no máximo 2 queries por request. Detalhe: Index Scan na PK. Sem migration nova.
+- Smoke `harness/smoke_conciliacao.py` (stdlib) adicionado ao job smoke do CI. Testes: pytest 782 → 799; TS sem banco 262 → 271; `test:db` 145 → 151.
+- Verificação: `verify.py`, gates qualidade e segurança reexecutados na orquestração e aprovados. `test:db` e o smoke em `cbs-smoke04a2b` (`down -v`) foram executados pelo Build, não reexecutados. cbs-local reconstruído, `/api/ready` 200.
+- Não executado: CI hospedado. ADR 012 editada (contrato da rota e limite do nginx) e aguarda revisão.
+- Pendências: ponteiro SAP real e adaptador `SapFact`/`RfbFactVersion`; AT-10; sinal/estorno; 06A; aprovação fiscal (`NAO_APROVADA`). O projeto compose órfão `cbs-smoke03b` não foi removido (o classificador negou o `down -v`).
+
+## Fases 05C–05E e 06C · interface operacional, somente frontend (2026-12-05)
+
+- Escopo: só `apps/web` e documentação. Sem mudança em API, persistência, Prisma ou banco; sem dependência nova. Chamadas apenas same-origin em `/api`. Snapshot anterior em `/tmp/cbs-web-pre-ui` (temporário).
+- SPECs novas (critérios todos `- [ ]`, sem AT novo, apenas RF/AT já existentes): [05C](../specs/SPEC-05C-shell-e-navegacao.md), [05D](../specs/SPEC-05D-conciliacoes-e-relatorios.md), [05E](../specs/SPEC-05E-configuracoes.md), [06C](../specs/SPEC-06C-perfis-na-interface.md). O inventário fixado em `harness/test_verify.py` passou de 17 para 21 SPECs (só essa constante mudou); `harness/gate.py` não foi editado.
+- Rotas: `/conciliacoes`, `/relatorios`, `/configuracoes/{empresas,chaves,usuarios,sistema}`; `/` → `/conciliacoes`; `/empresas` e `/usuarios` redirecionam para `/configuracoes/*` preservando a query; rota desconhecida = 404 da SPA. Shell com sidebar (≥1024 px), drawer modal no celular (foco preso, Esc e retorno de foco) e barra de contexto (recolhida em `<details>` em 390 px).
+- Estado na URL: situação, busca, página e documento aberto (`doc`) são canônicos na query; valores inválidos são normalizados. A chave na URL só é aceitável com dados sintéticos e precisa de revisão antes de dados reais.
+- Dinheiro: centavos em `bigint` com formatação pt-BR feita à mão (`lib/money.ts`); nenhum `Number`, `parseFloat` ou `toFixed` em valor monetário (grep limpo).
+- Conciliações: `/api/demo/dashboard` exibido sempre como Demonstração, com ponte Receita → SAP verificada em centavos. Relatórios: cobertura real em `/api/v1/cobertura` com o escopo da fixture da demo; o catálogo mostra os relatórios indisponíveis e a SPEC de que dependem.
+- RBAC na interface é só conveniência: o OPERADOR não vê chaves nem usuários e não cria empresa. O backend continua como autoridade e responde 403, confirmado no smoke.
+- CSP: o zod 4.6 testa `new Function` ao construir schemas, o que violava `default-src 'self'`. Correção: `z.config({ jitless: true })` em `lib/zod-config.ts`, que é o primeiro import de `main.tsx`.
+- Tabela do shadcn: removido o `overflow-x-auto` interno (scroll aninhado, sem foco nem rótulo). Quem rola é uma região externa com `role=region`, rótulo e `tabIndex=0`. Grids usam `minmax(0,1fr)` contra overflow em 390 px.
+- Higiene: removido `.github/skills/ui-ux-pro-max/scripts/__pycache__`, que reprovava o verify e indica execução de um script vendorizado.
+- Testes: `npm test -w @cbs/web` com `node --test` e remoção de tipos do Node 24, sem dependência: 37/37. `npm run build:web` ok. `verify.py` aprovado (21 SPECs; ATs 13 pendentes, 8 implementados, 0 validados). Gates qualidade (pytest 611) e segurança (0 achados, 0 vulnerabilidades) aprovados após as últimas edições.
+- Smoke Docker: projeto descartável `cbs-smokeui` (porta 18081, removido com `down -v`). Resultados:
+  - smoke do CI aprovado: ready 200; demo sem sessão 401; totais 2123.45/2193.35;
+  - OPERADOR recebe 403 em chaves, usuários e criação de empresa, e 200 na listagem de empresas;
+  - cobertura: 404 `ESCOPO_SEM_SINCRONIZACAO` antes da sincronização; depois, 200 com RFB, SAP e combinado INDETERMINADA e fechamento bloqueado.
+  O cbs-local foi reconstruído (web), com `/api/ready` 200 e as rotas da SPA em 200.
+- Revisão visual em 1440/768/390 px via Chrome headless (CDP), com capturas em `/tmp/cbs-ui-shots` (temporárias). Corrigidos durante a revisão:
+  - overflow em 390 px;
+  - foco ao navegar pelo drawer;
+  - chave do documento sobrepondo as colunas de valores (herdava `whitespace-nowrap`);
+  - rolagem da tabela com o detalhe aberto.
+  Também foi trocada a alegação "Trilha de auditoria" do login, porque a auditoria ainda não existe.
+- Pendências:
+  - axe e e2e Playwright não fazem parte dos gates;
+  - `npm test -w @cbs/web` não está no `gate.py` e precisa de OK para entrar;
+  - revisão no Figma pendente, porque o MCP estava indisponível;
+  - aceite fiscal dos rótulos;
+  - login com restyle apenas, sem retorno à rota após o login;
+  - AT-01 e AT-20 continuam pendentes.
+
+## Refino visual S1–S7 das telas 05C–05E/06C, somente frontend (2026-12-05)
+
+- Escopo: só `apps/web` e documentação; sem API, Prisma, banco ou dependência nova. Layout atual evoluído, sem reversão. Snapshot anterior em `/tmp/cbs-web-pre-s1s7` (temporário).
+- Decisões:
+  - Barra de contexto sem leitura de cobertura: badge neutro "Não verificada" (`contextCoverageLabel()`), link para `/relatorios` (oculto na própria rota). A flag da fixture `coberturaSimuladaCompleta` não é mais lida pela UI (grep: só `lib/demo.ts`). Sticky só ≥1024 px. A altura vai para `--contextbar-h` via ResizeObserver; `scroll-padding-top` e o `top` do detalhe somam topbar + barra.
+  - Chave em uma linha no desktop: `abbreviateKey` 6 + … + 16 (texto visual `aria-hidden`, chave completa em `sr-only` e `title`). No celular, chave completa em duas metades (`splitKey` + `<wbr>`). No detalhe, completa com `break-all`. A busca casa trechos da parte elidida sem destacá-los.
+  - Exportação e relatórios indisponíveis viram texto/selo estático com a SPEC dependente, fora da ordem de Tab (0 `aria-disabled` e 0 `cursor-not-allowed` nas rotas).
+  - Vazio distinto: `emptyKind` separa demo sem documentos (sem ação) de filtro sem resultado (descreve os filtros e oferece limpar). Usuários vazio tem estado próprio. Estados embutidos ficam alinhados ao recuo do painel, não centralizados.
+  - Tokens: `--gutter` (16/20 px), raios surface/control 6, chip 4, hair 2, `--folha-2`, `--tinta-2`, `--regua-demo`. `cn()` passou a usar `extendTailwindMerge` com esses tokens: sem isso `p-0` não anulava `p-gutter` e a tabela ficava 20 px recuada em relação ao título (teste `test/utils.test.ts`).
+  - Sistema: pendências em `<details>` fechado com contagem ("· 11"); última linha sem borda dupla.
+- Medido (Chrome headless/CDP, stack descartável, fixtures sintéticas; antes → depois):
+  - topo do painel Documentos: 527 → 394 px em 1440 (alvo do plano ≤ 340 **não atingido**; resumo, ponte e nota do motor foram mantidos visíveis); 731 → 540 em 768 (≤ 560); 920 → 735 em 390.
+  - barra de contexto em 1440: 56 px/2 níveis → 45 px em uma linha; linha da tabela 76 → 45 px; chave 1 linha.
+  - raio de superfícies 2 → 6 px; filetes do detalhe com largura do `dl` (sem vão); `?q=zzz` passou de 2 para 1 região `status`.
+  - teclado: skip link primeiro; abrir detalhe foca o título e fechar devolve ao botão da linha (1440 e 390); drawer abre com foco no fechar e Esc devolve ao menu; `summary` abre com Enter; filtros persistem na URL após recarga; foco não fica sob a barra sticky.
+- Verificação: `npm test -w @cbs/web` 44/44; `npm run build:web` ok; `verify.py` aprovado; gates qualidade e segurança aprovados. Smoke do CI em projeto descartável `cbs-s1s7` (porta 18082, `down -v`): ready, 401, bootstrap, register, `conciliado == 2`, 03A VALIDADO, 26 MB → 413. cbs-local reconstruído (web) com `/api/ready` 200.
+- Pendências: aceite do Fiscal para "Não verificada" e para os segmentos visíveis da chave (6+16); axe e e2e fora dos gates; `npm test -w @cbs/web` fora do `gate.py`; legenda do gráfico (`chart.tsx`) mantém `rounded-[2px]` do vendor.
+
+## Refino UI A1+C1 · nota do motor e contraste do placeholder, somente frontend (2026-12-05)
+
+- Escopo: `apps/web` (`pages/reconciliations/summary.tsx`, `index.tsx`, `components/ui/input.tsx`) e documentação. Sem API, banco ou dependência nova.
+- A nota do motor saiu da faixa de resumo e virou rodapé do painel Documentos (`border-t border-regua`, sem caixa). A ponte passou a `py-2`. O placeholder usa `text-muted-foreground` em vez de `#6b7b8d` (4,34:1 → 6,34:1).
+- Medido (Chromium headless via CDP, stack descartável `cbs-uimeasure` com `down -v`, dados sintéticos): topo do card Documentos em 1440 ≈ 342 px (antes 394; meta 340) e título em 354 px; `scrollWidth == clientWidth` em 390/768/1440; placeholder computado `rgb(80, 97, 118)`; sem linha dupla entre tabela e nota.
+- Achado P3: em 1440, o filtro "Cobertura pendente" quebra para uma segunda linha.
+- Gates: `npm test -w @cbs/web` 44/44, build, `verify.py`, qualidade e segurança aprovados. `npm test -w @cbs/web` entrou no gate de qualidade (`harness/gate.py`) com OK do usuário.
+- Não executado: Lighthouse (LCP/CLS), os quatro estados, foco por teclado e reduced-motion; capturas em 390/768 não revistas. O MCP `chrome-devtools` continua sem Chrome; a medição usou o Chromium do Playwright em cache via script CDP no scratchpad.
+- Atenção: rodar `search.py` do `ui-ux-pro-max` cria `__pycache__` e reprova o `verify.py`.
+
+## Refino UI F1–F3 · performance, limpeza e retorno de rota, somente frontend (2026-12-05)
+
+Sem API, banco ou dependência nova. Medições do Build via CDP no Chromium headless do Playwright, em stacks descartáveis com `down -v`; os números abaixo são do Build e não foram remedidos na orquestração. Gates reexecutados na orquestração: `npm test -w @cbs/web` 57/57, persistência 271/271, qualidade e segurança aprovados; `cbs-local` reconstruído (web), `/api/ready` 200.
+
+- **F1 Performance:** Recharts saiu do chunk de conciliações via `React.lazy` (`status-chart-lazy.tsx`: boundary local, Suspense e altura de 200 px). Chunk `reconciliations` 440,5 → 66,8 kB (129 → 19 kB gzip); `status-chart` 374 kB carrega só com o painel. Transferência de `/conciliacoes` 915 → 301 kB; LCP em rede lenta 5,2 → 1,6 s; CLS e overflow sem mudança. nginx: `/assets/` com gzip, `immutable` e `try_files =404`; `/` com `no-cache`; headers de segurança repetidos em cada location; `/api` inalterado. Falha simulada do chunk mostra "Gráfico indisponível" na mesma altura. Mudança de comportamento: asset com hash antigo devolve 404 em vez de `index.html`.
+- **F2 (parcial):** `chart.tsx` de 373 para 96 linhas (remove a pendência da legenda `rounded-[2px]`); busca com `name="q"` e placeholder "Buscar trecho da chave…". **P-F2-1 aberta:** em 1440 os 6 chips de situação seguem em 2 linhas (744 px contra 710 px úteis; com `px-2` + `gap-1` ainda faltam 0,12 px). Exige decisão: encurtar o rótulo "Cobertura pendente", ocultar chip com contagem 0, token tipográfico (U3), aceitar ou mexer na coluna lateral de 360 px.
+- **F3 Retorno de rota:** destino em memória de módulo (`lib/return-path.ts`), allowlist derivada de `PAGES`, sem `?next=` e sem storage; em `/conciliacoes` só `situacao` e `pagina`. Testes com entradas hostis (`//evil`, `https://`, `\\`, `javascript:`, `%2f%2f`, CRLF). No navegador: deep link, 401 no meio da sessão, logout, open redirect bloqueado e sem laço em `/login`.
+- Não executado: Lighthouse, axe, teclado completo, reduced-motion, MCP `chrome-devtools` (sem Chrome), revisão pelo Planner após o Build.
+- Pendências: P-F2-1; recarregar em `/login` perde o destino; `registerFirstAdmin` não chama `forgetReturnPath()`; chunk `index` de ~400 kB como candidato a fatia futura.
+
+## Adaptação das specs ao contrato oficial da Receita (2026-12-06)
+
+Somente documentação e o contador do `harness/test_verify.py` (21 → 22 SPECs). Sem alteração em `apps/`.
+
+- Fonte governante da integração: [api-rfb](../specs/referencias/api-rfb/00-indice.md) (18 páginas, consulta de 06/12/2026). O `api-receita.md` foi removido por outra sessão. O mapa de normalização das métricas foi recuperado em `contratos-do-projeto.md`, e os 9 links quebrados foram reapontados para o índice do pacote.
+- Diagnóstico: o formato implementado até a 02C (`sint-2`, plano, PA `AAAA-MM`) difere do oficial (aninhado, PA `MM/AAAA`, `ni` numérico, `niConsumidor` obrigatório, `atualizacao` por item, schemas Draft 2020-12 v1.0.0). O provedor de token real não existe (oficial: `POST /token`, 1 h, 2 tokens/h). O sistema só integra com a API real depois da 02D.
+- Nova [SPEC 02D](../specs/SPEC-02D-contrato-oficial.md) (parser oficial, schemas fixados por hash, token real desligado por padrão, mapa de erros HTTP, fixtures no formato oficial). Não bloqueia a demonstração sintética da 04A/05A; bloqueia run sobre formato oficial, a 04B/04C no formato real e a 06B.
+- Notas nas SPECs 02A/02B/02C (evidência vale só para o formato sintético), dicionários oficiais de `origem`/`documento` na 04A (deixam de ser pendência; permanecem com o Fiscal as origens comparadas e o sinal de devolução/cancelamento), critérios oficiais na 04B/04C, itens a homologar na 06B e divergências de DARF na 07 (CNPJ de 14 dígitos contra exemplo de 8; `dataMaximaPagamento` contra `dataVencimento`). BND e PRD apontam o pacote. Conformidade em `aceite-e-operacao.md`.
+- Decisões do usuário: executar a 02D; `ni` numérico no arquivo oficial (o alfanumérico fica só na camada SAP); lotes `sint-2` já promovidos permanecem legíveis, sem apagar.
+- Verificação: `verify.py` (22 SPECs, 108 documentos), `test_verify.py`, gates qualidade e segurança aprovados.
+
+### Pendências objetivas (não resolvidas nesta fatia)
+
+- Prefixo de rotas: decidido no ADR 003 (resolvido na 01A).
+- Quota Receita: QuotaReservation e reserva atômica implementadas na 02A (AT-07 implementado; fuso/limite pendentes de homologação).
+- P1 · Autenticação/autorização corporativa (06A, AT-15) pendente. O modo local não substitui SSO nem auditoria.
+- P1 · Testes e2e de navegador e testes contra PostgreSQL com migrations reais não existem nos gates; os ATs continuam pendentes.
+- P1 · Produto de reconciliação (04A em diante) ainda não implementado; a demo atual não equivale ao motor da SPEC.
+- P2 · Fontes externas vigentes: manual Receita Integra e ambiente autorizado não confirmados (ver [Receita](../research/RECEITA.md)).
+- P2 · Licença do template Figma Community e do upstream `figma/mcp-server-guide` não confirmadas. Nenhum asset original incorporado.
+- P2 · Hook Copilot sem fail-closed. A detecção fiscal textual não reconhece CNPJ alfanumérico nem identificadores fragmentados.
+
+## Próxima fatia
+
+Concluir as pendências de editor da fase 00, revisar ADRs 003–012 e validar com o Fiscal a política de baseline da 02C, o layout SAP e as premissas do motor (N:1, tolerância, sinal). Seguir para a 04A-2b: `GET /api/v1/resultados/{id}` com ponteiro da linha SAP, adaptador sobre `RfbFactVersion`, `SapFact` e `coverage.assess`, e pista de competência (AT-10). Ela depende de decisões do Fiscal sobre natureza/modelo/origem, sinal/estorno (CHECK `amount >= 0` em `SapFact`) e critério de cobertura COMPLETA. Dependências externas: manual Receita Integra vigente, schemas/host oficial e ambiente autorizado; exportações SAP sanitizadas, layout real e aprovação do Fiscal.
+
+Ao retomar, registrar fase, alteração revisada, teste observado, decisão/referência e pendência objetiva. Não registrar segredos, CNPJs de cliente, payloads reais ou conteúdo de conversas.
+
+## Harness · camada de Frontend e UI/UX (2026-12-05)
+
+Sem alteração em `apps/`, `contracts/` ou `fixtures/`; sem agentes novos; modelos preservados. Detalhes, matriz e limitações em [FRONTEND-HARNESS.md](../research/FRONTEND-HARNESS.md).
+
+- Novo [DESIGN.md](../../DESIGN.md) (referência visual central, derivado do código); `harness/check_design.py` mantém os 39 tokens em sincronia com `index.css` e valida MCPs fixados, sem segredo e agentes ligados ao fluxo. Entrou no preflight e no gate de qualidade.
+- Skills novas: `frontend-ux-cbs` (roteador U0–U3), `design-motion-principles` (íntegra) e `design-taste-frontend` (reduzida: sem `assets/` e `scripts/`, hook `Stop` removido, `disable-model-invocation`). Awesome Claude Design como catálogo sob demanda. Manifesto com `prunedPaths`, `mcpServers` e `browserExtensions`.
+- MCPs em `.mcp.json` e `.vscode/mcp.json`: `shadcn@4.24.1`, `chrome-devtools-mcp@1.15.0` (isolado, sem telemetria) e `21st` (sucessor do Magic; chave em `API_KEY_21ST`). A lista `tools:` do agente não filtra MCP no Claude Code 2.1.81; a restrição real é `permissions.deny` em `.claude/settings.json`.
+- Validado: `claude agents` (4 agentes/modelos), `claude mcp list` (shadcn e chrome-devtools conectados; 21st exige chave), `build` com deny efetivo, roteamento do Orquestrador (U2) e descoberta das skills; gates qualidade e seguranca aprovados.
+- Roteador automático: `harness/skill-router.mjs` + hook `UserPromptSubmit` e `PreToolUse` em `apps/web` (testes em `test_claude_hooks.mjs`, prova ponta a ponta no CLI 2.1.81 com hook em string). O CLI 2.1.81 do terminal ignora `args` dos hooks do projeto (exigem 2.1.295+), então nele nenhum hook do projeto roda.
+- **Pendente**: inspeção real de página com `chrome-devtools` (sem Chrome na máquina); autenticação do 21st; instalação manual do Design.md Chrome; confirmar os perfis Copilot no VS Code; hooks no editor.
+
+## SPEC 02D · contrato oficial da Receita e token real desligado (2026-12-07)
+
+Executada em 4 sub-fatias, com decisões D1–D13 no [ADR 013](../decisions/013-contrato-oficial-rfb.md). **O sistema não está conectado à Receita real**: o modo real continua desligado por padrão e nada foi homologado; nenhuma aprovação fiscal decorre desta fase.
+
+- **02D-1 · erros HTTP e token.** `RealTokenProvider` (client credentials, Basic, sem scope, validade `min(expires_in,3600)` com margem de 60 s, token só em memória); orçamento de 2 tokens/h deslizante e uma renovação em voo em `RfbTokenReservation` (lock 727008); `TokenError(code, retryable)` substitui `NotImplementedError`. Modo real falha na partida citando só o nome da variável (D3). Mapa HTTP de abertura, situação e link com `codigoErro` saneado em `SyncRequest.remoteErrorCode` (D6). Worker só reclama jobs do seu ambiente (D1). Migration `202612070001_rfb_token_erros` + `rollback-0010.sql`.
+- **02D-2 · schemas e parser.** Quatro schemas oficiais baixados de `docs.receitafederal.gov.br` em 07/12/2026 (documento público, sem credencial), copiados byte a byte em `contracts/schemas/rfb/oficial` com manifesto e SHA-256 também fixados no código (`rfb-1.0.0.<sha12>`). Parser puro `apps/api/cbs/rfb_oficial.py` (Draft 2020-12, FormatChecker com `rfc3339-validator`, Decimal, sem `$ref` remota, revalidação `[0-9]`, JSON Pointer seguro). Dependências novas: `jsonschema` 4.26.0 e `rfc3339-validator` 0.1.4. Omissão de zeros (D9) confirmada nos bytes das páginas de débito e crédito.
+- **02D-3 · persistência.** Migration `202612070002_fatos_oficiais` aditiva (itemKey 128, forma oficial com CHECK tudo-ou-nada e itemKey = identidade `of1`, métricas superconjunto, `rejectionPath`/`rejectedSha256`), `rollback-0011.sql` aborta com fato oficial. Rota de lote aceita até 20.000 itens, 12 MiB, transação 30 s (cliente 45 s), inserção em blocos de 1.000. Evidência de cobertura sint-2 comparada byte a byte antes/depois da 0011.
+- **02D-4 · virada.** Gerador e schemas sint-2 removidos (fixtures antigas em `fixtures/rfb-objetos/legado-sint{1,2}` só como recusa); worker com parser oficial, forma oficial do fato, `heartbeat_job(lease,120)` e rejeição com caminho e hash; transição nova `LOCAL_REJECTED` (D11, sem HTTP nem cota). Simulador no formato oficial, raízes `99900001..99900012`. UI U0 (raiz de 8 dígitos). `harness/smoke_rfb.py` no CI.
+- **Resultados reais:** pytest 903; persistência sem banco 298/298; `test:db` 179/179 (PostgreSQL real); `npm test -w @cbs/web` 167/167; `verify.py` e gates qualidade e segurança aprovados na rodada final (durante a 02D-4 o gate de qualidade chegou a reprovar só por arquivos do fluxo paralelo de frontend, já resolvidos por ele). Smoke em `cbs-smoke02d` (porta 18083, `down -v`): 4 feeds `99900001` até SUCCEEDED com lotes `rfb-1.0.0.*`, cobertura 200 nos quatro, raiz alfanumérica 422, `99900008` em ERRO com `remoteErrorCode`, logs sem URL assinada/token. `cbs-local`: dump `/tmp/cbs-local-pre-02d.dump` (93.850 bytes, temporário), migrations 0010/0011 aplicadas, `/api/ready` 200, contagem+md5 de SourceBatch/SourceBatchItem/RfbFactVersion/FeedCoverage idênticos (as quatro tabelas estavam vazias); nenhum job sint-2 em voo virou lacuna.
+- **Divergência registrada:** o exemplo publicado de pagamentos (e a tabela da página) traz `vencimento` RAD como date; o schema exige date-time e o exemplo falha com FormatChecker. O schema prevalece; critério 1 da SPEC não marcado. Confirmar na 06B.
+- **Desvios:** o web não foi reconstruído no smoke nem no `cbs-local` porque o build do web falhava no `tsc` por trabalho em andamento do fluxo paralelo de frontend; usada a imagem web existente (só a borda nginx). A política AT-19 muda no contrato fechado: campo extra isola o lote (bruto guardado).
+- **Pendências (06B):** formato e escopos do token; hosts reais de API, token e objeto; egress do worker; fuso e horário do reinício da cota; limites de tamanho e de fatos; vencimento RAD; um token por processo (2/h limita a 2 workers reais).
+
+## SPEC 05G · painel de análise de `/conciliacoes` e menu retrátil (2026-12-07)
+
+Frontend U3 por decisão do usuário ([SPEC-05G](../specs/SPEC-05G-painel-analise-conciliacoes.md)); DESIGN.md atualizado antes do código. Sem API, contrato ou dependência nova; URL (`situacao`, `q`, `pagina`, `doc`) e `GET /api/demo/dashboard` inalterados.
+
+- **Decisões:** tokens `--analise-*` só em `[data-painel="analise"]` (o `--primary` global segue `#3e6ae0`); `shadow-card` só em `pages/reconciliations/`; sem raio novo; `--regua-demo` e `DemoFrame` removidos, selo de Demonstração sólido em todo o app; pendente usa `Clock`; nenhuma borda tracejada; `/conciliacoes` sem barra de contexto superior (faixa fixa ≥1024 px + card "Contexto e filtros"); menu lateral claro, recolhido por padrão, expandido sobre o conteúdo por hover (120/250 ms) ou foco visível, Esc dispensa, sem botão, sem `localStorage`, sem dica flutuante (`lib/nav-hover.ts`; `nav-pref.ts` e `rail-tip.tsx` excluídos).
+- **Resultados reais:** antes da implementação 146 testes, 19 falhas (as novas); depois `npm test -w @cbs/web` 167/167, `build:web`, `check_design` (50 tokens), `verify.py` (23 SPECs), `test_verify` 8/8, gates qualidade e segurança aprovados. Inspeção em loopback (mock Node 127.0.0.1:4175, fixtures sintéticos, Chromium do cache do Playwright; MCP chrome-devtools sem Chrome): sem rolagem horizontal em 390/768/1024/1280/1440/1536 e em zoom 200%; linhas de 56 px; ponte fecha; menu com `main` e ícones idênticos aberto/fechado (x = 36, alvo 44 px), passagem rápida não abre, Esc não reabre com ponteiro parado nem com Tab dentro, Enter leva o foco ao `main`, toque navega sem expandir, reduced-motion sem transição; detalhe, chips, busca, doc inexistente e retorno de foco funcionando; faixa fixa em `top: 56` com `--contextbar-h` 88 px; borda em `forced-colors`, sombra zerada na impressão.
+- **Pendências:** revisão do Fiscal (rótulos e diferença) e licença comercial do template (critérios da SPEC não marcados); auditoria axe/Lighthouse não executada (sem axe-core e sem Chrome para o MCP); a busca sem borda depende de `shadow-card` como contorno (WCAG 1.4.11 a revisar); o ícone `CircleDashed` da cobertura na barra de contexto das outras rotas fiscais permanece (fora do escopo pedido); revisão do Planner pendente.
+- **Rodada única de correção (2026-12-07):** detalhe lateral só ≥1720 px (abaixo fica acima da lista); células 16 px só ≥1360; ponte em grade só ≥1360, `Alert` de erro antes do gráfico quando não fecha, sem documentos só a lista, gráfico não montado <640 px (o Recharts escondido avisava largura 0) e eixo "Pendente"; `CircleDashed` → `ShieldQuestion` (zero `Dashed|Dotted|strokeDasharray` em todo o `src`, inclusive `pages/sync`); "Sem par" mostra "Não verificado" com cobertura incompleta ou pendente (`unpairedValue`); cards "Receita"/"SAP" com selo "Débito apurado" e "Por situação"; card de contexto só PA/Métrica/Cobertura (Ambiente/Raiz/PA/Corte na faixa, visível em todas as larguras, filete inferior quando fixa); Esc recolhe sem animação; chip pressionado com borda de 3 px e item ativo em `Highlight` em `forced-colors`; Recharts sem `accessibilityLayer` (SVGs focáveis sem foco visível saíram da ordem de Tab); justificativa WCAG 1.4.11 da busca no DESIGN.md. Testes: RED com 5 falhas novas + 2 de achados do navegador, depois 175/175; `build:web`, `check_design`, `verify.py`, gates qualidade e segurança aprovados. Navegador (mock 127.0.0.1:4175): região da tabela `scrollWidth == clientWidth` em 768/1024/1280/1440, 1280/1440/1536/1720 com detalhe; nenhum estilo tracejado computado; estados pendente, não fecha, vazio, erro 500 e carregando exercitados; contraste computado ≥4,66:1 (Detalhes e Ver cobertura real 4,66). Capturas em `/tmp/cbs-ui-05g/shots-final/` (temporárias).
+- **Pendências P3 registradas (não aplicadas):** rótulos do menu somem logo no início do fechamento; Esc seguido de troca de janela pode reabrir o menu; `inputMode="numeric"` na busca (anterior à 05G). Auditoria axe/Lighthouse segue não executada.
+
+
+## Fechamento conjunto 02D + 05G (2026-12-07)
+
+- O orquestrador do frontend foi interrompido por limite de uso depois da rodada de correção; a retomada conferiu o conjunto sem novo ciclo de revisão. Hooks, permissões e agentes sem alteração.
+- Gates sobre o conjunto: qualidade (903 pytest, 298 persistência sem banco, 175 web) e segurança aprovados. `test:db` não foi reexecutado após a 02D.
+- `cbs-local` reconstruído (inclusive web), `/api/ready` 200.
+- Inspeção em stack descartável `cbs-shot` (`down -v`), Chromium headless via CDP, dados sintéticos: `/conciliacoes` em 1440 e 390 sem rolagem horizontal, nenhum elemento tracejado/pontilhado, sem erro de console; menu expande no hover sem deslocar o conteúdo; `/sincronizacoes` com raiz padrão 00123456. Não inspecionados nesta retomada: 768 px, teclado no menu, detalhe do documento, axe/Lighthouse.
+- Observado: ambiente, raiz e PA se repetem entre a coluna de resumo, a barra de contexto e o card de filtros (candidato a ajuste).
+- O snapshot `/tmp/cbs-pre-02d` não existe mais (limpeza do temporário).
+
+## Teste de conexão com a Receita (2026-12-07)
+
+- Feito sem subagentes, a pedido de continuidade da integração. `python -m cbs.rfb_check` (`apps/api/cbs/rfb_check.py`) confere a configuração real sem rede e, só com `--executar`, pede um único token, descartado. `compose.rfb-real.yaml` é opt-in (perfil `rfb-real`), com serviço próprio `rfb-check`, rede `egress` e credencial montada de pasta fora do repositório; o worker segue simulado e sem saída. `TokenError` passou a levar status HTTP e o `error` padronizado do OAuth2. Guia em [CONEXAO-RFB.md](../CONEXAO-RFB.md).
+- Nenhuma chamada à Receita foi feita; o teste real depende de credencial e autorização do usuário.
+- Lacunas para consulta real: a API pública só aceita `demo` (nenhum job real pode ser criado), a tela de chaves guarda um segredo sem `client_id` e não é consumida, o host de armazenamento é desconhecido, a cota local é 2 (oficial: 4) e a 06A está pendente.
+
+## SPEC 02E · leitura RFB local (2026-12-07)
+
+- Entregue o backend da [02E](../specs/SPEC-02E-leitura-rfb.md): `GET /api/v1/sincronizacoes` (lista com `consulta` e `ingestao` separados), `GET /api/v1/lotes-rfb`, `GET /api/v1/lotes-rfb/{loteId}/fatos` e `GET /api/v1/fatos-rfb` (última versão conhecida por `itemKey, metrica`). Só `demo`, sem escrita, sem Receita, sem migration, sem índice novo, sem mudança no nginx. Rotas internas novas em `apps/persistence/src/rfbReads.ts`; códigos novos `CURSOR_INVALIDO` e `LOTE_RFB_NAO_ENCONTRADO`; `CursorNotFound` (subclasse de `NotFound`) no cliente Python.
+- TDD: testes TS de validação e de banco e testes Python de contrato e API escritos e vistos falhando antes da implementação.
+- Gates: `verify.py` aprovado; qualidade aprovada (947 pytest, 301 persistência sem banco, 175 web); segurança aprovada; `test:db` 182/182 na segunda execução. Na primeira, o teste de volume da 02D (`oficial.db.test.mjs`, 20.000 fatos) estourou o timeout de 120 s dentro da suíte completa; isolado passou em 7 s, e a suíte completa repetida passou: intermitência de ambiente, não reproduzida.
+- Smoke `harness/smoke_rfb.py` estendido com as leituras da 02E e aprovado em projeto descartável `cbs-leitura-smoke` (porta 18085, `down -v` ao fim). `cbs-local` reconstruído sem `-v`, `/api/ready` 200; as três rotas novas respondem 401 sem sessão pelo proxy.
+- Residuais: tíquete fora da lista até existir mascaramento por perfil (06C); a chave de DF-e e o `itemKey` repetem o CNPJ do emitente. UI não alterada.
+
+## Specs do backend alinhadas à api-rfb (2026-12-07)
+
+- A pedido do usuário, a fatia 06A em execução foi interrompida antes de alterar código; o controle de acesso por empresa **não foi implementado**.
+- SPECs 02A–02E, 03A, 04A–04C, 06A, 06B e 07 ganharam a seção "Contrato da Receita (api-rfb)"; criada a matriz [conformidade](../specs/referencias/conformidade-api-rfb.md). Corrigidos: vencimento de recolhimentos é date; exemplo oficial de pagamentos falha no schema; significado de `niConsumidor` rebaixado a hipótese; métricas de crédito incompletas no mapa; nota da `sint-2` desatualizada.
+- Lacunas explicitadas, sem código: janela de 8 dias e hiato entre consultas, chave de documento acima de 44 dígitos no SAP e no motor, credencial por empresa, cota local 2 (oficial 4), campos oficiais não expostos na 02E, callback e DARF.

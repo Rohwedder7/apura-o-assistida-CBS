@@ -1,0 +1,20 @@
+{
+  "tiqueteSolicitacao": "sim-ciclo-000000000000000000000000",
+  "ni": "SIMCICLO",
+  "geradoEm": "2026-12-04T10:00:00Z",
+  "registros": [
+    {
+      "idPagamento": "000PGT001",
+      "valor": "80.10"
+    },
+    {
+      "idPagamento": "000PGT002",
+      "valor": "0.00"
+    },
+    {
+      "idPagamento": "000PGT003",
+      "valor": "1234.56"
+    }
+  ],
+  "niConsumidor": "PROCURA1"
+}
