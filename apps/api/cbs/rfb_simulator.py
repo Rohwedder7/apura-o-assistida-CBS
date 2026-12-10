@@ -5,6 +5,11 @@ Cenário escolhido pela raiz sintética (fixtures/rfb-simulador.demo.json). O t�
 do recurso, da raiz e de um contador, com hash: nunca contém a raiz. O cenário fica codificado no tíquete, então a
 situação continua consultável depois de reiniciar o processo. O log `rfb_sim_post` cita só cenário, recurso e status.
 
+SPEC 05I: o cenário com `"dados": "relatorios"` serve os bytes de `<fixtures>/relatorios/<raiz>/rfb-<feed>.json`
+(o mesmo diretório da definição), trocando só a string literal de `tiqueteSolicitacao` pelo tíquete da sessão (os
+decimais ficam exatos, sem passar por float). Sem arquivo para o par raiz x feed, serve o objeto oficial vazio
+(`apuracao: []`) com `geradoEm` fixo, determinístico. Arquivo ilegível ou sem o literal = 500 (nunca bytes alterados).
+
 SPEC 02D: o objeto segue os schemas oficiais 1.0.0 (aninhado, PA MM/AAAA, ni numérico, niConsumidor obrigatório) e os
 erros trazem `codigoErro` e `mensagemErro` sintéticos. Raízes numéricas fictícias (99900001..99900012).
 """
@@ -39,6 +44,8 @@ ERROR_BODIES = {
     503: {"codigoErro": "INDISPONIVEL", "mensagemErro": "Mensagem sintética do simulador."},
 }
 STATUS_PATH = re.compile(r"^/apuracao-cbs/v2/situacao/sim-([a-z0-9]{1,24})-([0-9a-f]{24})$")
+RELATORIOS_FEEDS = ("DEBITOS", "CREDITOS")
+RELATORIOS_VAZIO_GERADO_EM = "2026-09-05T11:00:00Z"
 DOWNLOAD_PATH = re.compile(r"^/apuracao-cbs/v2/download/(sim-[a-z0-9]{1,24}-[0-9a-f]{24})$")
 
 
@@ -50,7 +57,7 @@ def default_fixture() -> Path:
 
 
 class RfbSimulator:
-    def __init__(self, definition: dict[str, Any], seed: str | None = None):
+    def __init__(self, definition: dict[str, Any], seed: str | None = None, data_dir: Path | None = None):
         if definition.get("host") != SIMULATED_HOST:
             raise ValueError("O simulador só aceita o host rfb.simulado.invalid")
         self.scenarios: dict[str, dict[str, Any]] = definition["cenarios"]
@@ -60,6 +67,9 @@ class RfbSimulator:
             raise ValueError("Cenário inexistente na definição do simulador")
         if any(not re.fullmatch(r"[a-z0-9]{1,24}", name) for name in self.scenarios):
             raise ValueError("Nome de cenário inválido")
+        if any(spec.get("dados") not in (None, "relatorios") for spec in self.scenarios.values()):
+            raise ValueError("Fonte de dados de cenário inválida")
+        self.data_dir = data_dir
         self.seed = seed if seed else secrets.token_hex(8)
         self.post_count = 0
         self.status_count = 0
@@ -214,6 +224,12 @@ class RfbSimulator:
             return httpx.Response(404)
         feed, root = self._tickets[ticket]
         self.object_count += 1
+        scenario = ticket.split("-")[1]
+        if self.scenarios[scenario].get("dados") == "relatorios":
+            content = self._relatorios(feed, root, ticket)
+            if content is None:
+                return httpx.Response(500, json=ERROR_BODIES[500])
+            return httpx.Response(200, content=content)
         generated = datetime.now(UTC).replace(microsecond=0)
         body = {
             "tiqueteSolicitacao": ticket,
@@ -225,5 +241,28 @@ class RfbSimulator:
         return httpx.Response(200, content=self._encode(body))
 
 
+    def _relatorios(self, feed: str, root: str, ticket: str) -> bytes | None:
+        """Arquivo oficial do cenário com o tíquete da sessão; None se ilegível ou sem o literal (nunca adivinha)."""
+        if self.data_dir is None or not re.fullmatch(r"[0-9]{8}", root) or feed not in RELATORIOS_FEEDS:
+            return None
+        path = self.data_dir / "relatorios" / root / f"rfb-{feed.lower()}.json"
+        if not path.exists():
+            return json.dumps({"tiqueteSolicitacao": ticket, "ni": root, "niConsumidor": SIMULATED_CONSUMER,
+                               "geradoEm": RELATORIOS_VAZIO_GERADO_EM, "apuracao": []}).encode("utf8")
+        try:
+            data = path.read_bytes()
+            literal = json.loads(data)["tiqueteSolicitacao"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not isinstance(literal, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", literal):
+            return None
+        marker = f'"tiqueteSolicitacao": {json.dumps(literal)}'.encode()
+        if data.count(marker) != 1:
+            return None
+        logger.info("rfb_sim_objeto cenario=relatorios feed=%s", feed)
+        return data.replace(marker, f'"tiqueteSolicitacao": {json.dumps(ticket)}'.encode())
+
+
 def load_simulator(path: str | Path, seed: str | None = None) -> RfbSimulator:
-    return RfbSimulator(json.loads(Path(path).read_text(encoding="utf-8")), seed=seed)
+    path = Path(path)
+    return RfbSimulator(json.loads(path.read_text(encoding="utf-8")), seed=seed, data_dir=path.parent)

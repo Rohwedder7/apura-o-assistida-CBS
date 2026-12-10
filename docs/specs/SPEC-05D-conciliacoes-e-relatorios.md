@@ -18,6 +18,7 @@
 4. Detalhe com foco no título ao abrir e retorno ao botão da linha ao fechar ou voltar. Origem da linha e tratativas aparecem como indisponíveis, com a SPEC de que dependem.
 5. `/relatorios` consulta a cobertura só quando o escopo da demonstração é consultável. `404 ESCOPO_SEM_SINCRONIZACAO` vira estado vazio explicado; demais erros mostram o protocolo (`correlationId`). Mostrar RFB, SAP e combinado, motivos, bloqueio e evidência (hash, sequência, lotes, conflitos, lacunas, truncamento, corte).
 6. Catálogo de relatórios: cobertura disponível, conciliação como prévia e dossiê, créditos, pagamentos e tratativas indisponíveis com a dependência (04B, 04C, 04D, 05B).
+   Nota (05H): o item "Créditos" do catálogo foi substituído pela prévia sintética da [SPEC 05H](SPEC-05H-relatorios-e-conciliacao.md) (créditos por estágio, débitos e saldo).
 
 ## Contrato desta entrega
 

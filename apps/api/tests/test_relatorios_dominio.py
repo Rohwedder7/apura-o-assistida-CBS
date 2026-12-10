@@ -7,15 +7,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from relatorios_cenario import relatorio_cenario
 
 from cbs import motor_debitos
-from cbs.rfb_oficial import OfficialFact
 from cbs.relatorios import (
     INDICADORES,
     Cobertura,
     FeedReceita,
-    Filtros,
     FiltroInvalido,
+    Filtros,
     composicao,
     construir,
     detalhe,
@@ -23,14 +23,14 @@ from cbs.relatorios import (
     filtrar,
     resumo,
 )
-from cbs.relatorios_fontes import carregar_relatorio
+from cbs.rfb_oficial import OfficialFact
 from cbs.sap_relatorio import LoteSap, LoteSapCarregado
 
 FORNECEDOR_A = "99900002" + "000100"
 FORNECEDOR_B = "99900004" + "000100"
 CLIENTE = "99900003" + "000100"
 MATRIZ = "00123456" + "000100"
-CORTE = datetime(2027, 2, 5, 12, tzinfo=UTC)
+CORTE = datetime(2026, 9, 5, 12, tzinfo=UTC)
 COMPLETA = {"ENTRADA": Cobertura("COMPLETA", ()), "SAIDA": Cobertura("COMPLETA", ())}
 
 
@@ -38,18 +38,16 @@ def chave(emitente: str, nnf: int) -> str:
     return "35" + "2701" + emitente + "55" + "001" + f"{nnf:09d}" + "1" + f"{70000000 + nnf:08d}" + "0"
 
 
-def rel(base="00123456", pa="2027-01"):
-    relatorio = carregar_relatorio(base, pa)
-    assert relatorio is not None
-    return relatorio
+def rel(base="00123456", pa="2026-08"):
+    return relatorio_cenario(base, pa)
 
 
 def doc_por_numero(relatorio, operacao, numero):
     return next(d for d in relatorio.documentos if d.operacao == operacao and d.numero and d.numero.valor == numero)
 
 
-def valor(relatorio, visao, indicador, filtros=Filtros()):
-    data = resumo(relatorio, visao, filtros)
+def valor(relatorio, visao, indicador, filtros=None):
+    data = resumo(relatorio, visao, filtros or Filtros())
     return next(item for item in data["indicadores"] if item["id"] == indicador)
 
 
@@ -66,7 +64,7 @@ def test_aceite_apropriacao_100_60_100_58():
         Decimal("60.00"), Decimal("58.00"), Decimal("-2.00"))
 
 
-# ---- totais do cenário 00123456 / 2027-01 ----
+# ---- totais do cenário 00123456 / 2026-08 ----
 
 @pytest.mark.parametrize(("visao", "indicador", "esperado"), [
     ("creditos", "credito_apurado", "505.00"),
@@ -119,7 +117,7 @@ def test_filtro_parceiro_em_creditos():
 
 
 def test_pa_com_coleta_incompleta_nunca_vira_so_sap():
-    relatorio = rel(pa="2027-02")
+    relatorio = rel(pa="2026-09")
     e301 = doc_por_numero(relatorio, "entrada", "301")
     assert e301.apuracao.status == "cobertura_pendente"
     assert e301.apuracao.motivo == "COBERTURA_RECEITA_INCOMPLETA" and e301.apuracao.ladoObservado == "SAP"
@@ -262,12 +260,12 @@ def test_detalhe_traz_composicao_lado_a_lado_e_evidencia():
 
 # ---- casos negativos sintéticos (unitários) ----
 
-def fato(chave_doc, metric, amount, *, origem=0, documento=55, source="INFORMADO", pa="2027-01"):
+def fato(chave_doc, metric, amount, *, origem=0, documento=55, source="INFORMADO", pa="2026-08"):
     return OfficialFact(
         ordinal=1, item_key=f"of1:{origem}:{documento}:{chave_doc}", pa=pa, metric=metric, amount=Decimal(amount),
         value_source=source, origin_at=CORTE, origin_source="ATUALIZADO_EM", source_pointer="/apuracao/0/debitos/0",
         origem=origem, documento=documento, document_key=chave_doc,
-        attributes={"emissao": "2027-01-10T09:00:00Z", "registro": "2027-01-10T09:30:00Z"},
+        attributes={"emissao": "2026-08-10T09:00:00Z", "registro": "2026-08-10T09:30:00Z"},
     )
 
 
@@ -276,9 +274,9 @@ def feed(name, facts):
                        facts=tuple(facts))
 
 
-def lote_de(linhas, *, corte="2027-02-05T12:00:00Z", coluna=True):
+def lote_de(linhas, *, corte="2026-09-05T12:00:00Z", coluna=True):
     data = {
-        "layout": "sap-rel-1", "baseCnpj": "00123456", "pa": "2027-01", "corte": corte,
+        "layout": "sap-rel-1", "baseCnpj": "00123456", "pa": "2026-08", "corte": corte,
         "colunaApropriacao": {"significado": "CREDITO_APROPRIADO_CBS", "homologacao": "SINTETICA"} if coluna else None,
         "abrangencia": {"ENTRADA": "COMPLETA", "SAIDA": "COMPLETA"}, "linhas": linhas,
     }
@@ -294,7 +292,7 @@ def linha_sap(item, chave_doc, tipo, valor_cbs, apropriado=None, numero="1", par
 
 
 def montar(debitos=(), creditos=(), linhas=(), **kwargs):
-    return construir(base_cnpj="00123456", pa="2027-01", corte=CORTE,
+    return construir(base_cnpj="00123456", pa="2026-08", corte=CORTE,
                      receita={"DEBITOS": feed("DEBITOS", debitos), "CREDITOS": feed("CREDITOS", creditos)},
                      cobertura_receita=kwargs.pop("cobertura", COMPLETA), lote=lote_de(list(linhas), **kwargs))
 
@@ -348,7 +346,7 @@ def test_apropriacao_parcial_nas_linhas_nao_soma_parcial():
 def test_corte_diferente_na_apropriacao():
     k = chave(FORNECEDOR_A, 5)
     relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00"), fato(k, "CREDITO_APROPRIADO", "10.00")],
-                       linhas=[linha_sap("E-1", k, "ENTRADA", "10.00", "10.00")], corte="2027-02-06T12:00:00Z")
+                       linhas=[linha_sap("E-1", k, "ENTRADA", "10.00", "10.00")], corte="2026-09-06T12:00:00Z")
     doc = relatorio.documentos[0]
     assert doc.apuracao.status == "conciliado"
     assert (doc.apropriacao.status, doc.apropriacao.motivo) == ("nao_comparavel", "CORTE_DIFERENTE")
@@ -370,7 +368,7 @@ def test_entrada_embaralhada_produz_a_mesma_saida():
     for values in facts.values():
         rng.shuffle(values)
     rng.shuffle(linhas)
-    outro = construir(base_cnpj="00123456", pa="2027-01", corte=CORTE,
+    outro = construir(base_cnpj="00123456", pa="2026-08", corte=CORTE,
                       receita={nome: feed(nome, values) for nome, values in facts.items()},
                       cobertura_receita=COMPLETA, lote=lote_de(linhas))
     for visao in ("creditos", "debitos", "saldo", "conciliacao"):
@@ -381,7 +379,7 @@ def test_entrada_embaralhada_produz_a_mesma_saida():
 
 # ---- paridade com o motor de débitos (ADR 011) ----
 
-@pytest.mark.parametrize(("base", "pa"), [("00123456", "2027-01"), ("00123456", "2027-02"), ("00999999", "2027-01")])
+@pytest.mark.parametrize(("base", "pa"), [("00123456", "2026-08"), ("00123456", "2026-09"), ("00999999", "2026-08")])
 def test_paridade_com_o_motor_de_debitos(base, pa):
     relatorio = rel(base=base, pa=pa)
     saidas = [doc for doc in relatorio.documentos if doc.operacao == "saida"]
@@ -397,7 +395,7 @@ def test_paridade_com_o_motor_de_debitos(base, pa):
                         "metrica": "DEBITO_APURADO", "itemId": linha.itemId, "valor": f"{linha.valorCbs:f}"})
     cobertura = relatorio.cobertura
     entrada = {
-        "manifesto": {"escopo": {"ambiente": "demo", "baseCnpj": base, "pa": pa}, "corte": "2027-02-05T12:00:00Z",
+        "manifesto": {"escopo": {"ambiente": "demo", "baseCnpj": base, "pa": pa}, "corte": "2026-09-05T12:00:00Z",
                       "layout": "sap-rel-1", "regraVersao": "paridade", "agregacao": {
                           "DEBITO_APURADO": "N1_ITENS_DISTINTOS"}},
         "rfb": rfb, "sap": sap,
@@ -411,3 +409,112 @@ def test_paridade_com_o_motor_de_debitos(base, pa):
         esperado = motor[doc.chave]
         assert doc.apuracao.status == esperado.status.value.lower()
         assert (None if doc.apuracao.delta is None else f"{doc.apuracao.delta:f}") == esperado.delta
+
+
+# ---- SPEC 05I · E6: parceiro pela chave (diretiva do usuário, NAO_APROVADA), procedência e lote ----
+
+def chave_modelo(emitente: str, nnf: int, modelo: str = "55") -> str:
+    return "35" + "2701" + emitente + modelo + "001" + f"{nnf:09d}" + "1" + f"{70000000 + nnf:08d}" + "0"
+
+
+def _doc(relatorio, chave_doc, operacao):
+    return next(d for d in relatorio.documentos if d.chave == chave_doc and d.operacao == operacao)
+
+
+def test_parceiro_entrada_derivado_da_chave_sem_sap():
+    k = chave_modelo(FORNECEDOR_B, 501)
+    doc = _doc(montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")]), k, "entrada")
+    assert doc.parceiro is not None
+    assert (doc.parceiro.papel, doc.parceiro.cnpj, doc.parceiro.origem) == ("FORNECEDOR", FORNECEDOR_B,
+                                                                              "DERIVADO_DA_CHAVE")
+    assert doc.parceiro_motivo is None
+
+
+def test_sap_vence_a_chave():
+    k = chave_modelo(FORNECEDOR_B, 502)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")],
+                       linhas=[linha_sap("E-502", k, "ENTRADA", "10.00", parceiro=FORNECEDOR_A)])
+    doc = _doc(relatorio, k, "entrada")
+    assert (doc.parceiro.cnpj, doc.parceiro.origem) == (FORNECEDOR_A, "SAP")
+
+
+@pytest.mark.parametrize(("emitente", "motivo"), [
+    ("00123456" + "000199", "EMITENTE_E_A_PROPRIA_EMPRESA"),
+    ("000" + "12345678901", "EMITENTE_INVALIDO_NA_CHAVE"),
+])
+def test_emitente_proprio_ou_com_prefixo_000_nao_vira_parceiro(emitente, motivo):
+    k = chave_modelo(emitente, 503)
+    doc = _doc(montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")]), k, "entrada")
+    assert doc.parceiro is None and doc.parceiro_motivo == motivo
+
+
+def test_saida_sem_sap_nao_deriva_parceiro():
+    k = chave_modelo(MATRIZ, 504)
+    doc = _doc(montar(debitos=[fato(k, "DEBITO_APURADO", "10.00")]), k, "saida")
+    assert doc.parceiro is None and doc.parceiro_motivo == "SAIDA_SEM_DESTINATARIO_NA_CHAVE"
+
+
+def test_modelo_57_sem_regra_confirmada():
+    k = chave_modelo(FORNECEDOR_B, 505, "57")
+    doc = _doc(montar(creditos=[fato(k, "CREDITO_APURADO", "10.00", documento=57)]), k, "entrada")
+    assert doc.parceiro is None and doc.parceiro_motivo == "MODELO_SEM_REGRA_CONFIRMADA"
+    assert doc.numero is None
+
+
+@pytest.mark.parametrize("ajuste", [lambda k: k[:-1], lambda k: k + "0", lambda k: k[:-1] + "X"],
+                         ids=["43", "45", "letra"])
+def test_chave_fora_do_formato_44_mantem_documento_sem_parceiro(ajuste):
+    k = ajuste(chave_modelo(FORNECEDOR_B, 506))
+    doc = _doc(montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")]), k, "entrada")
+    assert doc.parceiro is None and doc.parceiro_motivo == "CHAVE_FORA_DO_FORMATO_44"
+    assert doc.apuracao.receita == Decimal("10.00")
+
+
+def test_documento_divergente_do_modelo_da_chave_cancela_a_derivacao():
+    k = chave_modelo(FORNECEDOR_B, 507, "55")
+    doc = _doc(montar(creditos=[fato(k, "CREDITO_APURADO", "10.00", documento=65)]), k, "entrada")
+    assert doc.parceiro is None and doc.parceiro_motivo == "MODELO_DIVERGENTE_DA_CHAVE"
+
+
+def test_parceiro_motivo_e_procedencia_saem_no_contrato_sem_ni_consumidor():
+    from cbs.relatorios import EvidenciaLote, LoteRef
+
+    k = chave_modelo(FORNECEDOR_B, 508)
+    s = chave_modelo(MATRIZ, 509)
+    lote = LoteRef("00000000-0000-4000-8000-0000000000d1", "c" * 64, CORTE)
+    evidencia = EvidenciaLote("00000000-0000-4000-8000-0000000000d1", "d" * 64, 3, "of1.0.0.abc", CORTE, CORTE,
+                              "RECEITA_FEDERAL")
+    creditos = FeedReceita(feed="CREDITOS", sha256="d" * 64, schema_version="of1.0.0.abc", generated_at=CORTE,
+                           facts=(fato(k, "CREDITO_APURADO", "10.00"),), evidencia=evidencia,
+                           lotes={f"of1:0:55:{k}|CREDITO_APURADO": lote})
+    persistida = {n: Cobertura("INCOMPLETA", ("SEM_BASELINE",), "PERSISTIDA_NO_BANCO") for n in ("ENTRADA", "SAIDA")}
+    relatorio = construir(base_cnpj="00123456", pa="2026-08", corte=CORTE,
+                          receita={"DEBITOS": feed("DEBITOS", [fato(s, "DEBITO_APURADO", "5.00")]),
+                                   "CREDITOS": creditos},
+                          cobertura_receita=persistida, lote=None)
+    ctx = resumo(relatorio, "conciliacao", Filtros())["contexto"]
+    assert ctx["procedencia"]["receita"]["rotulo"] == "Receita Federal"
+    assert ctx["procedencia"]["receita"]["codigo"] == "RECEITA_FEDERAL"
+    assert ctx["procedencia"]["receita"]["feeds"]["CREDITOS"] == {
+        "loteId": evidencia.lote_id, "sha256": "d" * 64, "versao": 3, "schemaVersion": "of1.0.0.abc",
+        "capturedAt": "2026-09-05T12:00:00Z", "generatedAt": "2026-09-05T12:00:00Z"}
+    assert ctx["procedencia"]["receita"]["feeds"]["DEBITOS"] is None
+    assert ctx["procedencia"]["sap"] == {"rotulo": "SAP (cenário sintético)", "codigo": "SINTETICA_SOFTWARE"}
+    assert ctx["cobertura"]["receita"]["entrada"] == {"situacao": "INCOMPLETA", "motivos": ["SEM_BASELINE"],
+                                                      "origem": "PERSISTIDA_NO_BANCO"}
+    assert ctx["cobertura"]["sap"]["saida"]["origem"] == "DECLARADA_PELO_CENARIO_SINTETICO"
+    lista = documentos(relatorio, "conciliacao", Filtros(), None, 1, 10)
+    saida = next(item for item in lista["itens"] if item["operacao"] == "saida")
+    assert saida["parceiro"] is None and saida["parceiroMotivo"] == "SAIDA_SEM_DESTINATARIO_NA_CHAVE"
+    entrada = next(item for item in lista["itens"] if item["operacao"] == "entrada")
+    assert entrada["parceiroMotivo"] is None and entrada["parceiro"]["origem"] == "DERIVADO_DA_CHAVE"
+    dado = detalhe(relatorio, entrada["docId"])
+    assert dado["registrosReceita"][0]["lote"] == {"loteId": lote.lote_id, "sha256": "c" * 64,
+                                                   "capturedAt": "2026-09-05T12:00:00Z"}
+    assert dado["registrosReceita"][0]["emissao"] == "2026-08-10T09:00:00Z"
+    assert dado["evidencia"]["receita"]["tipo"] == "LOTE_PERSISTIDO_NO_BANCO"
+    assert dado["evidencia"]["receita"]["procedencia"] == {"rotulo": "Receita Federal", "codigo": "RECEITA_FEDERAL"}
+    assert dado["evidencia"]["receita"]["loteId"] == evidencia.lote_id
+    import json as _json
+    texto = _json.dumps([ctx, lista, dado], default=str)
+    assert "niConsumidor" not in texto and "attributes" not in texto and "rawRef" not in texto

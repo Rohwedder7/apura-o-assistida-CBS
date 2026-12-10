@@ -1,8 +1,8 @@
 {
   "layout": "sap-rel-1",
   "baseCnpj": "00123456",
-  "pa": "2027-01",
-  "corte": "2027-02-05T12:00:00Z",
+  "pa": "2026-08",
+  "corte": "2026-09-05T12:00:00Z",
   "colunaApropriacao": {
     "significado": "CREDITO_APROPRIADO_CBS",
     "homologacao": "SINTETICA"

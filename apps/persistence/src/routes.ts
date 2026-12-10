@@ -5,6 +5,7 @@ import { registerCoverageRoutes } from "./coverage.js";
 import { registerJobRoutes } from "./jobs.js";
 import { registerReconciliationRoutes } from "./reconciliation.js";
 import { registerRfbReadRoutes } from "./rfbReads.js";
+import { registerRfbSnapshotRoutes } from "./rfbSnapshot.js";
 import { registerRfbTokenRoutes } from "./rfbToken.js";
 import { registerSapDraftRoutes } from "./sapDrafts.js";
 import { registerSapLotRoutes } from "./sapLots.js";
@@ -216,6 +217,7 @@ export function registerRoutes(
   registerJobRoutes(server, prisma);
   registerSyncRoutes(server, prisma, quota);
   registerRfbReadRoutes(server, prisma);
+  registerRfbSnapshotRoutes(server, prisma);
   registerRfbTokenRoutes(server, prisma);
   registerSapDraftRoutes(server, prisma);
   registerSapLotRoutes(server, prisma);

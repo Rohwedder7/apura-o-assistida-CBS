@@ -18,6 +18,9 @@ const TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 const SOURCE_BATCH_BODY_LIMIT = 12 * 1024 * 1024;
 const SOURCE_BATCH_MAX_ITEMS = 20_000;
 const SOURCE_BATCH_TX = { maxWait: 10_000, timeout: 30_000 } as const;
+// SPEC 05I (ADR 015): procedência do lote, definida pelo servidor. O corpo não a aceita (additionalProperties: false
+// + strictBody); o CHECK do banco só admite este valor.
+export const PROCEDENCIA_RECEITA = "RECEITA_FEDERAL";
 
 const environment = { type: "string", enum: ["demo", "homologacao", "producao"] } as const;
 const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
@@ -232,6 +235,7 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
             ...scope,
             ...(prepared ? { capturedAt: prepared.knownAt } : {}),
             requestId: body.requestId, sha256: body.sha256, version: (_max.version ?? 0) + 1,
+            procedencia: PROCEDENCIA_RECEITA,
             schemaVersion: body.schemaVersion, generatedAt: new Date(body.generatedAt), recordCount: body.recordCount,
             rawRef: body.rawRef ?? null, rawBytes: body.rawBytes ?? null,
           },

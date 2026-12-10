@@ -57,3 +57,11 @@ test("execução sintética é rota própria, sem contexto da demonstração, pa
     if (route.kind === "page") { assert.equal(route.id, "execucoes"); assert.equal(route.fiscal, false); }
   }
 });
+
+test("relatórios (05H) têm faixa de contexto própria, sem a barra da demonstração", () => {
+  for (const role of ["ADMIN", "OPERADOR"] as const) {
+    const route = resolveRoute("/relatorios", role);
+    assert.equal(route.kind, "page");
+    if (route.kind === "page") { assert.equal(route.id, "relatorios"); assert.equal(route.fiscal, false); }
+  }
+});

@@ -34,6 +34,7 @@ from cbs.jobs import (
     log_job_failure,
     safe_correlation,
 )
+from cbs.rfb_snapshot import Cabeca, Escopos, SnapshotPagina
 from cbs.sap_drafts import (
     SapDraftCreateIn,
     SapDraftOut,
@@ -512,6 +513,34 @@ class Persistence:
             params["after"] = str(UUID(after))
         params["limit"] = limit
         return RfbFactPage.model_validate(await self._call("GET", "/rfb-facts", params=params))
+
+    # ---- Receita persistida para os relatórios (SPEC 05I, ADR 015). Somente leitura. ----
+
+    async def rfb_snapshot(
+        self, environment: str, base_cnpj: str, pa: str, feed: str, after: str | None = None, limit: int = 1000,
+        cutoff: datetime | None = None,
+    ) -> SnapshotPagina:
+        """Fatos de documento vigentes no corte de conhecimento (padrão: relógio do banco). Contrato estrito."""
+        params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "pa": pa, "feed": feed}
+        if after is not None:
+            params["after"] = str(UUID(after))
+        if cutoff is not None:
+            params["corteConhecimento"] = utc_text(cutoff)
+        params["limit"] = limit
+        return SnapshotPagina.model_validate(await self._call("GET", "/rfb-snapshot", params=params, timeout=10.0))
+
+    async def rfb_snapshot_head(
+        self, environment: str, base_cnpj: str, pa: str, cutoff: datetime | None = None,
+    ) -> Cabeca:
+        """Lote-cabeça e cobertura vigente por feed de documento; feed sem lote fica ausente."""
+        params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "pa": pa}
+        if cutoff is not None:
+            params["corteConhecimento"] = utc_text(cutoff)
+        return Cabeca.model_validate(await self._call("GET", "/rfb-snapshot/head", params=params))
+
+    async def rfb_scopes(self, environment: str) -> Escopos:
+        """(raiz, PAs) com fato de documento oficial persistido no ambiente."""
+        return Escopos.model_validate(await self._call("GET", "/rfb-scopes", params={"environment": environment}))
 
     async def sync_quota(self, environment: str, credential_ref: str, feed: str) -> QuotaView:
         params = {"environment": environment, "credentialRef": credential_ref, "feed": feed}

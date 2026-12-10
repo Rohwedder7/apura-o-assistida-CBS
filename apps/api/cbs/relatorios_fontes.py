@@ -1,33 +1,42 @@
-"""Fontes dos relatórios (SPEC 05H, ADR 014): Receita no formato oficial e SAP `sap-rel-1`, ambas sintéticas.
+"""Fontes dos relatórios (SPEC 05H/05I, ADR 014/015).
 
-- `CenarioSintetico` lê `fixtures/relatorios/cenario.json`: por matriz, os tíquetes dos arquivos da Receita e, por PA,
-  o corte e a cobertura da Receita por natureza (declarada pelo cenário, não verificada).
-- `FonteReceitaSintetica` passa `rfb-{debitos,creditos}.json` pelo parser oficial (`OfficialCatalog.parse`, schemas
-  fixados) e devolve os `OfficialFact` do PA, com sha256, versão do schema e geradoEm do arquivo.
-- `FonteSapSintetica` lê `sap-<pa>.json` pelo contrato `sap-rel-1`; ausente = nenhum lote importado (None).
+- Receita: `FonteReceitaBanco` lê do banco, pela persistência (`/internal/v1/rfb-snapshot*`), os fatos gravados pelo
+  fluxo real de sincronização (simulador ou Receita -> worker -> `/source-batches`), com a procedência persistida
+  ("Receita Federal") e o lote de cada fato. A cobertura vem da declaração persistida vigente: COMPLETA continua
+  COMPLETA; qualquer outro estado vira INCOMPLETA com os motivos gravados; sem declaração = INCOMPLETA
+  `SEM_DECLARACAO`. `FeedCoverage` não tem PA: a cobertura vale para o feed no escopo todo (limitação registrada).
+- SAP: `FonteSapSintetica` lê `sap-<pa>.json` (`sap-rel-1`) do cenário sintético; ausente = nenhum lote (None).
+- `CenarioSintetico` (`fixtures/relatorios/cenario.json`) só declara o corte do lado SAP por PA.
+- `FonteReceitaSintetica` passa os arquivos oficiais do cenário pelo parser; fica restrita a testes de contrato e ao
+  insumo do simulador. As rotas nunca leem a Receita de arquivo.
 
-O diretório é resolvido a cada uso (`CBS_FIXTURES`, senão `parents[3]/fixtures`): já houve bug de contêiner ao
-avaliar `parents[3]` na importação. Qualquer falha de leitura, parse ou modelo vira `FonteIndisponivel` (503): nunca
-um total parcial.
+Qualquer falha de leitura, parse ou contrato vira `FonteIndisponivel` (503): nunca um total parcial. Logs e erros
+nunca citam CNPJ, chave, valor ou caminho.
 """
 import os
+from collections import OrderedDict
+from collections.abc import Hashable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from cbs.batches import BaseCnpj
+from cbs.relatorios import Cobertura, EvidenciaLote, FeedReceita, LoteRef, Relatorio, construir
 from cbs.rfb_feeds import PA_PATTERN
 from cbs.rfb_oficial import FeedError, OfficialCatalog, OfficialFact, build_official_catalog
 from cbs.sap_relatorio import LoteSapCarregado, ler_lote_sap
 
 FEEDS = ("DEBITOS", "CREDITOS")
+NATUREZA_DO_FEED = {"DEBITOS": "SAIDA", "CREDITOS": "ENTRADA"}
 ARQUIVO_FEED = {"DEBITOS": "rfb-debitos.json", "CREDITOS": "rfb-creditos.json"}
-Natureza = Literal["ENTRADA", "SAIDA"]
-SituacaoCobertura = Literal["COMPLETA", "INCOMPLETA"]
+AMBIENTE = "demo"
 MAX_ARQUIVO = 12 * 1024 * 1024
+MAX_PAGINAS = 50
+LIMITE_PAGINA = 1000
+CACHE_ENTRADAS = 8
 
 
 class FonteIndisponivel(Exception):
@@ -44,15 +53,9 @@ class _Modelo(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class CoberturaDeclarada(_Modelo):
-    situacao: SituacaoCobertura
-    motivos: list[str] = Field(max_length=16)
-
-
 class Periodo(_Modelo):
     pa: str = Field(pattern=PA_PATTERN)
-    corte: AwareDatetime
-    coberturaReceita: dict[Natureza, CoberturaDeclarada]
+    corte: AwareDatetime  # corte do lado SAP declarado pelo cenário
 
 
 class Matriz(_Modelo):
@@ -62,7 +65,7 @@ class Matriz(_Modelo):
 
 
 class CenarioSintetico(_Modelo):
-    layout: Literal["relatorios-cenario-1"]
+    layout: Literal["relatorios-cenario-2"]
     evidencia: Literal["SINTETICA_SOFTWARE"]
     matrizes: list[Matriz]
 
@@ -86,19 +89,16 @@ class CenarioSintetico(_Modelo):
 
 
 @dataclass(frozen=True)
-class FeedReceita:
-    feed: str
-    sha256: str
-    schema_version: str
-    generated_at: datetime
-    facts: tuple[OfficialFact, ...]
-
-
-@dataclass(frozen=True)
 class ReceitaCarregada:
-    """`feeds[feed]` = None quando não há arquivo da Receita para o feed (nenhum documento, nunca zero)."""
+    """`feeds[feed]` = None quando não há lote da Receita para o feed (nenhum documento, nunca zero).
+
+    `cobertura` (por natureza) e `conhecido_em` (maior captura entre os lotes-cabeça) vêm do banco; None nos testes
+    que injetam a cobertura.
+    """
 
     feeds: dict[str, FeedReceita | None]
+    cobertura: dict[str, Cobertura] | None = None
+    conhecido_em: datetime | None = None
 
 
 def _ler(path: Path) -> bytes:
@@ -110,6 +110,8 @@ def _ler(path: Path) -> bytes:
 
 
 class FonteReceitaSintetica:
+    """Somente testes de contrato: os arquivos oficiais do cenário pelo parser (as rotas nunca usam esta classe)."""
+
     def __init__(self, directory: Path | None = None, catalog: OfficialCatalog | None = None):
         self._directory = directory
         self._catalog = catalog
@@ -167,3 +169,140 @@ class FonteSapSintetica:
         if carregado.lote.baseCnpj != base_cnpj or carregado.lote.pa != pa:
             raise FonteIndisponivel()
         return carregado
+
+
+# ---- Receita do banco (SPEC 05I) ----
+
+class CacheReceita:
+    """LRU em processo. Chave inclui o lote-cabeça e a declaração vigente de cada feed: dado versionado é imutável e
+    um lote novo muda a chave, então não há invalidação manual. Só é consultado depois de um cabeça lido com sucesso."""
+
+    def __init__(self, entradas: int = CACHE_ENTRADAS):
+        self._entradas = entradas
+        self._itens: OrderedDict[Hashable, Any] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._itens)
+
+    def obter(self, chave: Hashable) -> Any:
+        if chave not in self._itens:
+            return None
+        self._itens.move_to_end(chave)
+        return self._itens[chave]
+
+    def guardar(self, chave: Hashable, valor: Any) -> None:
+        self._itens[chave] = valor
+        self._itens.move_to_end(chave)
+        while len(self._itens) > self._entradas:
+            self._itens.popitem(last=False)
+
+
+_CACHE_PADRAO = CacheReceita()
+
+
+def _cobertura(cabeca: Any) -> Cobertura:
+    declarada = None if cabeca is None else cabeca.cobertura
+    if declarada is None:
+        return Cobertura("INCOMPLETA", ("SEM_DECLARACAO",), "PERSISTIDA_NO_BANCO")
+    if declarada.state == "COMPLETA":
+        return Cobertura("COMPLETA", (), "PERSISTIDA_NO_BANCO")
+    return Cobertura("INCOMPLETA", tuple(declarada.reasons) or (declarada.state,), "PERSISTIDA_NO_BANCO")
+
+
+def _fato_oficial(row: Any) -> OfficialFact:
+    atributos = {nome: valor for nome, valor in (("emissao", row.emissao), ("registro", row.registro))
+                 if valor is not None}
+    return OfficialFact(
+        ordinal=row.ordinal, item_key=row.itemKey, pa=row.pa, metric=row.metric, amount=row.valor(),
+        value_source=row.valueSource, origin_at=row.originAt, origin_source=row.originSource,
+        source_pointer=row.sourcePointer, origem=row.origem, documento=row.documento, document_key=row.documentKey,
+        attributes=atributos,
+    )
+
+
+class FonteReceitaBanco:
+    """Receita persistida, lida pela persistência. `store` segue o cliente `cbs.persistence.Persistence`."""
+
+    def __init__(self, store: Any, cache: CacheReceita | None = None, max_paginas: int = MAX_PAGINAS,
+                 limite: int = LIMITE_PAGINA):
+        self._store = store
+        self._cache = _CACHE_PADRAO if cache is None else cache
+        self._max_paginas = max_paginas
+        self._limite = limite
+
+    async def escopos(self) -> dict[str, list[str]]:
+        try:
+            resposta = await self._store.rfb_scopes(AMBIENTE)
+        except Exception as error:
+            raise FonteIndisponivel() from error
+        if resposta.truncated:
+            raise FonteIndisponivel()
+        return {escopo.baseCnpj: list(escopo.pas) for escopo in resposta.scopes}
+
+    async def _fatos(self, base_cnpj: str, pa: str, feed: str, corte: datetime) -> list[Any]:
+        linhas: list[Any] = []
+        depois: str | None = None
+        for _ in range(self._max_paginas):
+            pagina = await self._store.rfb_snapshot(AMBIENTE, base_cnpj, pa, feed, after=depois, limit=self._limite,
+                                                    cutoff=corte)
+            linhas.extend(pagina.facts)
+            depois = pagina.nextAfter
+            if depois is None:
+                return linhas
+        raise FonteIndisponivel()  # acima do teto: nunca um total parcial
+
+    async def carregar(self, base_cnpj: str, pa: str) -> ReceitaCarregada | None:
+        try:
+            cabeca = await self._store.rfb_snapshot_head(AMBIENTE, base_cnpj, pa)
+        except Exception as error:
+            raise FonteIndisponivel() from error
+        if not cabeca.feeds or not any(feed.temFatosNoPa for feed in cabeca.feeds.values()):
+            return None
+        chave = (base_cnpj, pa, tuple(sorted(
+            (feed, item.loteId, None if item.cobertura is None else item.cobertura.seq)
+            for feed, item in cabeca.feeds.items())))
+        guardada = self._cache.obter(chave)
+        if guardada is not None:
+            return guardada
+        feeds: dict[str, FeedReceita | None] = {}
+        try:
+            for feed in FEEDS:
+                head = cabeca.feeds.get(feed)
+                if head is None:
+                    feeds[feed] = None
+                    continue
+                linhas = await self._fatos(base_cnpj, pa, feed, cabeca.corteConhecimento) if head.temFatosNoPa else []
+                if any(linha.feed != feed or linha.pa != pa for linha in linhas):
+                    raise FonteIndisponivel()
+                feeds[feed] = FeedReceita(
+                    feed=feed, sha256=head.sha256, schema_version=head.schemaVersion, generated_at=head.generatedAt,
+                    facts=tuple(_fato_oficial(linha) for linha in linhas),
+                    evidencia=EvidenciaLote(
+                        lote_id=head.loteId, sha256=head.sha256, versao=head.versao,
+                        schema_version=head.schemaVersion, captured_at=head.capturedAt,
+                        generated_at=head.generatedAt, procedencia=head.procedencia),
+                    lotes={f"{linha.itemKey}|{linha.metric}": LoteRef(linha.loteId, linha.loteSha256,
+                                                                      linha.loteCapturedAt) for linha in linhas},
+                )
+        except FonteIndisponivel:
+            raise
+        except Exception as error:
+            raise FonteIndisponivel() from error
+        carregada = ReceitaCarregada(
+            feeds=feeds,
+            cobertura={NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS},
+            conhecido_em=max(item.capturedAt for item in cabeca.feeds.values()),
+        )
+        self._cache.guardar(chave, carregada)
+        return carregada
+
+
+def montar_relatorio(base_cnpj: str, pa: str, receita: ReceitaCarregada, lote: LoteSapCarregado | None,
+                     corte: datetime | None = None, cobertura: dict[str, Cobertura] | None = None) -> Relatorio:
+    """Relatório do escopo. Corte: o do cenário SAP quando declarado; senão o instante conhecido da Receita."""
+    cobertura_receita = cobertura or receita.cobertura
+    corte_final = corte or receita.conhecido_em
+    if cobertura_receita is None or set(cobertura_receita) != {"ENTRADA", "SAIDA"} or corte_final is None:
+        raise FonteIndisponivel()
+    return construir(base_cnpj=base_cnpj, pa=pa, corte=corte_final, receita=receita.feeds,
+                     cobertura_receita=cobertura_receita, lote=lote)

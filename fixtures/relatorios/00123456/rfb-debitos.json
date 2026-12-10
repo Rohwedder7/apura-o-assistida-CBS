@@ -2,18 +2,18 @@
   "tiqueteSolicitacao": "sint-rel-00123456-debitos",
   "ni": "00123456",
   "niConsumidor": "00123456000100",
-  "geradoEm": "2027-02-05T11:00:00Z",
+  "geradoEm": "2026-09-05T11:00:00Z",
   "apuracao": [
     {
-      "pa": "01/2027",
+      "pa": "08/2026",
       "debitos": [
         {
           "origem": 0,
           "documento": 55,
           "chave": "35270100123456000100550010000002011700002010",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 70,
             "extinto": 10,
@@ -26,9 +26,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270100123456000100550010000002021700002020",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 377.8,
             "saldoDevedor": 377.8
@@ -38,9 +38,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270100123456000100550010000002031700002030",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 85.2,
             "saldoDevedor": 85.2
@@ -50,9 +50,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270100123456000100550010000002051700002050",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 100,
             "extinto": 30,
@@ -62,15 +62,15 @@
       ]
     },
     {
-      "pa": "02/2027",
+      "pa": "09/2026",
       "debitos": [
         {
           "origem": 0,
           "documento": 55,
           "chave": "35270100123456000100550010000003021700003020",
-          "emissao": "2027-02-03T09:00:00Z",
-          "registro": "2027-02-03T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-09-03T09:00:00Z",
+          "registro": "2026-09-03T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 50,
             "saldoDevedor": 50

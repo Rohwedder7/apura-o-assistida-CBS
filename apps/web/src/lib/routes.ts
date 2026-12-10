@@ -9,7 +9,8 @@ export const PAGES: readonly PageDef[] = [
   { id: "sincronizacoes", path: "/sincronizacoes", title: "Sincronização", capability: "fiscal.view", fiscal: false },
   // Execução do motor com evidência sintética injetada (ADR 012): escopo próprio da fixture A–E, sem a barra da demonstração.
   { id: "execucoes", path: "/execucoes", title: "Execução sintética", capability: "fiscal.view", fiscal: false },
-  { id: "relatorios", path: "/relatorios", title: "Relatórios", capability: "fiscal.view", fiscal: true },
+  // Relatórios (05H): faixa de contexto própria com matriz, PA, corte e cobertura do escopo filtrado (RF-01).
+  { id: "relatorios", path: "/relatorios", title: "Relatórios", capability: "fiscal.view", fiscal: false },
   { id: "empresas", path: "/configuracoes/empresas", title: "Empresas", capability: "companies.view", fiscal: false, section: "Configurações" },
   { id: "chaves", path: "/configuracoes/chaves", title: "Chaves de API", capability: "apiKeys.manage", fiscal: false, section: "Configurações" },
   { id: "usuarios", path: "/configuracoes/usuarios", title: "Usuários", capability: "users.manage", fiscal: false, section: "Configurações" },

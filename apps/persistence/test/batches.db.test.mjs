@@ -299,3 +299,46 @@ describe("evidência SAP", () => {
     assert.equal(new Set(responses.map((r) => r.json().id)).size, 1);
   });
 });
+
+// SPEC 05I · procedência persistida: o servidor grava RECEITA_FEDERAL; o cliente nunca a envia.
+describe("procedência do lote (SPEC 05I)", () => {
+  const procedencia = async (id) => (await withClient(pg, url, (client) => client.query(
+    `SELECT "procedencia" FROM "SourceBatch" WHERE "id" = $1`, [id]))).rows[0]?.procedencia;
+
+  test("lote RFB grava RECEITA_FEDERAL; replay do mesmo sha256 = 200 sem duplicar nem mudar a procedência", async () => {
+    const baseCnpj = freshRoot();
+    const requestId = await syncRequest({ baseCnpj, feed: "CREDITOS" });
+    const body = batchBody({ requestId, baseCnpj, origin: "RFB_CREDITOS", sha256: sha("proc-1") });
+    const first = await postBatch(body);
+    assert.equal(first.statusCode, 201, first.body);
+    assert.equal(await procedencia(first.json().id), "RECEITA_FEDERAL");
+    const replay = await postBatch(body);
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.equal(replay.json().id, first.json().id);
+    assert.equal(await countBatches(baseCnpj), 1);
+    assert.ok(!("procedencia" in first.json()), "resposta de registro inalterada");
+  });
+
+  test("corpo com procedencia (qualquer valor) = 400 INVALID e nada gravado", async () => {
+    const baseCnpj = freshRoot();
+    const requestId = await syncRequest({ baseCnpj });
+    for (const value of ["RECEITA_FEDERAL", "SAP"]) {
+      const response = await postBatch({ ...batchBody({ requestId, baseCnpj, sha256: sha(`proc-${value}`) }), procedencia: value });
+      assert.equal(response.statusCode, 400, response.body);
+      assert.deepEqual(response.json(), { code: "INVALID" });
+    }
+    assert.equal(await countBatches(baseCnpj), 0);
+  });
+
+  test("CHECK do banco recusa procedência diferente de RECEITA_FEDERAL", async () => {
+    const baseCnpj = freshRoot();
+    const requestId = await syncRequest({ baseCnpj });
+    const created = await postBatch(batchBody({ requestId, baseCnpj, sha256: sha("proc-check") }));
+    assert.equal(created.statusCode, 201, created.body);
+    await withClient(pg, url, async (client) => {
+      await assert.rejects(client.query(`UPDATE "SourceBatch" SET "procedencia" = 'SAP' WHERE "id" = $1`, [created.json().id]),
+        /SourceBatch_procedencia_check/);
+    });
+    assert.equal(await procedencia(created.json().id), "RECEITA_FEDERAL");
+  });
+});

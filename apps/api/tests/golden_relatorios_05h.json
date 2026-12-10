@@ -1,0 +1,455 @@
+{
+ "A1": {
+  "documentos": {
+   "entrada|35270199900002000100550010000001011700001010": [
+    "conciliado",
+    null,
+    "apropriacao_divergente"
+   ],
+   "entrada|35270199900002000100550010000001021700001020": [
+    "conciliado",
+    null,
+    "apropriacao_conciliada"
+   ],
+   "entrada|35270199900002000100550010000001031700001030": [
+    "divergente",
+    null,
+    "apropriacao_nao_informada"
+   ],
+   "entrada|35270199900004000100550010000001041700001040": [
+    "ambiguo",
+    "SAP_ITEM_REPETIDO",
+    "ambiguo"
+   ],
+   "entrada|35270199900004000100550010000001051700001050": [
+    "so_receita",
+    null,
+    "apropriacao_nao_informada"
+   ],
+   "entrada|35270199900004000100550010000001061700001060": [
+    "so_sap",
+    null,
+    "so_sap"
+   ],
+   "entrada|35270199900004000100550010000001071700001070": [
+    "conciliado",
+    null,
+    "apropriacao_conciliada"
+   ],
+   "saida|35270100123456000100550010000002011700002010": [
+    "conciliado",
+    null,
+    null
+   ],
+   "saida|35270100123456000100550010000002021700002020": [
+    "divergente",
+    null,
+    null
+   ],
+   "saida|35270100123456000100550010000002031700002030": [
+    "so_receita",
+    null,
+    null
+   ],
+   "saida|35270100123456000100550010000002041700002040": [
+    "so_sap",
+    null,
+    null
+   ],
+   "saida|35270100123456000100550010000002051700002050": [
+    "conciliado",
+    null,
+    null
+   ]
+  },
+  "indicadores": {
+   "conciliacao.apropriacao_delta": [
+    "-2.00",
+    3
+   ],
+   "conciliacao.apropriacao_sap": [
+    "148.00",
+    4
+   ],
+   "conciliacao.credito_apropriado": [
+    "150.00",
+    6
+   ],
+   "conciliacao.credito_apurado": [
+    "505.00",
+    6
+   ],
+   "conciliacao.debito_apurado": [
+    "633.00",
+    4
+   ],
+   "conciliacao.entrada_delta": [
+    "-0.10",
+    4
+   ],
+   "conciliacao.entrada_sap_cbs": [
+    "429.90",
+    5
+   ],
+   "conciliacao.saida_delta": [
+    "0.10",
+    3
+   ],
+   "conciliacao.saida_sap_cbs": [
+    "702.90",
+    4
+   ],
+   "creditos.credito_a_apropriar": [
+    "110.00",
+    6
+   ],
+   "creditos.credito_apropriado": [
+    "150.00",
+    6
+   ],
+   "creditos.credito_apurado": [
+    "505.00",
+    6
+   ],
+   "creditos.credito_excedente": [
+    "0.00",
+    6
+   ],
+   "creditos.credito_inapropriavel": [
+    "30.00",
+    6
+   ],
+   "creditos.credito_inutilizavel": [
+    "0.00",
+    6
+   ],
+   "creditos.credito_pedido_ressarcimento": [
+    "0.00",
+    6
+   ],
+   "creditos.credito_prescrito": [
+    "15.00",
+    6
+   ],
+   "creditos.credito_restabelecido": [
+    "0.00",
+    6
+   ],
+   "creditos.credito_saldo": [
+    "130.00",
+    6
+   ],
+   "creditos.credito_suspenso": [
+    "200.00",
+    6
+   ],
+   "creditos.credito_utilizado": [
+    "20.00",
+    6
+   ],
+   "debitos.debito_apurado": [
+    "633.00",
+    4
+   ],
+   "debitos.debito_excedente": [
+    "0.00",
+    4
+   ],
+   "debitos.debito_extinto": [
+    "40.00",
+    4
+   ],
+   "debitos.debito_inexigivel": [
+    "5.00",
+    4
+   ],
+   "debitos.debito_pgto_antecipado": [
+    "0.00",
+    4
+   ],
+   "debitos.debito_saldo": [
+    "573.00",
+    4
+   ],
+   "debitos.debito_suspenso": [
+    "15.00",
+    4
+   ],
+   "saldo.credito_saldo": [
+    "130.00",
+    6
+   ],
+   "saldo.debito_saldo": [
+    "573.00",
+    4
+   ]
+  }
+ },
+ "A2": {
+  "documentos": {
+   "entrada|35270199900002000100550010000003011700003010": [
+    "cobertura_pendente",
+    "COBERTURA_RECEITA_INCOMPLETA",
+    "apropriacao_nao_informada"
+   ],
+   "saida|35270100123456000100550010000003021700003020": [
+    "conciliado",
+    null,
+    null
+   ]
+  },
+  "indicadores": {
+   "conciliacao.apropriacao_delta": [
+    null,
+    0
+   ],
+   "conciliacao.apropriacao_sap": [
+    null,
+    0
+   ],
+   "conciliacao.credito_apropriado": [
+    null,
+    0
+   ],
+   "conciliacao.credito_apurado": [
+    null,
+    0
+   ],
+   "conciliacao.debito_apurado": [
+    "50.00",
+    1
+   ],
+   "conciliacao.entrada_delta": [
+    null,
+    0
+   ],
+   "conciliacao.entrada_sap_cbs": [
+    "12.00",
+    1
+   ],
+   "conciliacao.saida_delta": [
+    "0.00",
+    1
+   ],
+   "conciliacao.saida_sap_cbs": [
+    "50.00",
+    1
+   ],
+   "creditos.credito_a_apropriar": [
+    null,
+    0
+   ],
+   "creditos.credito_apropriado": [
+    null,
+    0
+   ],
+   "creditos.credito_apurado": [
+    null,
+    0
+   ],
+   "creditos.credito_excedente": [
+    null,
+    0
+   ],
+   "creditos.credito_inapropriavel": [
+    null,
+    0
+   ],
+   "creditos.credito_inutilizavel": [
+    null,
+    0
+   ],
+   "creditos.credito_pedido_ressarcimento": [
+    null,
+    0
+   ],
+   "creditos.credito_prescrito": [
+    null,
+    0
+   ],
+   "creditos.credito_restabelecido": [
+    null,
+    0
+   ],
+   "creditos.credito_saldo": [
+    null,
+    0
+   ],
+   "creditos.credito_suspenso": [
+    null,
+    0
+   ],
+   "creditos.credito_utilizado": [
+    null,
+    0
+   ],
+   "debitos.debito_apurado": [
+    "50.00",
+    1
+   ],
+   "debitos.debito_excedente": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_extinto": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_inexigivel": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_pgto_antecipado": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_saldo": [
+    "50.00",
+    1
+   ],
+   "debitos.debito_suspenso": [
+    "0.00",
+    1
+   ],
+   "saldo.credito_saldo": [
+    null,
+    0
+   ],
+   "saldo.debito_saldo": [
+    "50.00",
+    1
+   ]
+  }
+ },
+ "B1": {
+  "documentos": {
+   "saida|35270100999999000100550010000004011700004010": [
+    "cobertura_pendente",
+    "COBERTURA_SAP_INCOMPLETA",
+    null
+   ]
+  },
+  "indicadores": {
+   "conciliacao.apropriacao_delta": [
+    null,
+    0
+   ],
+   "conciliacao.apropriacao_sap": [
+    null,
+    0
+   ],
+   "conciliacao.credito_apropriado": [
+    null,
+    0
+   ],
+   "conciliacao.credito_apurado": [
+    null,
+    0
+   ],
+   "conciliacao.debito_apurado": [
+    "10.00",
+    1
+   ],
+   "conciliacao.entrada_delta": [
+    null,
+    0
+   ],
+   "conciliacao.entrada_sap_cbs": [
+    null,
+    0
+   ],
+   "conciliacao.saida_delta": [
+    null,
+    0
+   ],
+   "conciliacao.saida_sap_cbs": [
+    null,
+    0
+   ],
+   "creditos.credito_a_apropriar": [
+    null,
+    0
+   ],
+   "creditos.credito_apropriado": [
+    null,
+    0
+   ],
+   "creditos.credito_apurado": [
+    null,
+    0
+   ],
+   "creditos.credito_excedente": [
+    null,
+    0
+   ],
+   "creditos.credito_inapropriavel": [
+    null,
+    0
+   ],
+   "creditos.credito_inutilizavel": [
+    null,
+    0
+   ],
+   "creditos.credito_pedido_ressarcimento": [
+    null,
+    0
+   ],
+   "creditos.credito_prescrito": [
+    null,
+    0
+   ],
+   "creditos.credito_restabelecido": [
+    null,
+    0
+   ],
+   "creditos.credito_saldo": [
+    null,
+    0
+   ],
+   "creditos.credito_suspenso": [
+    null,
+    0
+   ],
+   "creditos.credito_utilizado": [
+    null,
+    0
+   ],
+   "debitos.debito_apurado": [
+    "10.00",
+    1
+   ],
+   "debitos.debito_excedente": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_extinto": [
+    "10.00",
+    1
+   ],
+   "debitos.debito_inexigivel": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_pgto_antecipado": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_saldo": [
+    "0.00",
+    1
+   ],
+   "debitos.debito_suspenso": [
+    "0.00",
+    1
+   ],
+   "saldo.credito_saldo": [
+    null,
+    0
+   ],
+   "saldo.debito_saldo": [
+    "0.00",
+    1
+   ]
+  }
+ }
+}

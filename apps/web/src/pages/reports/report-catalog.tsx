@@ -10,7 +10,8 @@ const ENTRIES: Entry[] = [
   { name: "Cobertura da Receita e do SAP", state: "disponivel", description: "Situação da cobertura por escopo, com motivos, bloqueio e hash da evidência. Leitura do banco, sem chamar a Receita." },
   { name: "Conciliação por documento", state: "demo", to: "/conciliacoes", description: "Receita × SAP por chave, com ponte de totais. Hoje é uma prévia com dados sintéticos fixos.", dependency: "Motor de conciliação real: SPEC 04A." },
   { name: "Dossiê de fechamento", state: "indisponivel", description: "Pacote auditável do período: cobertura, conciliação, tratativas e evidências.", dependency: "Depende das SPECs 04D e 05B." },
-  { name: "Créditos", state: "indisponivel", description: "Conciliação de créditos apropriados e utilizados.", dependency: "Depende da SPEC 04B." },
+  { name: "Créditos por estágio", state: "demo", to: "/relatorios?visao=creditos", description: "Apurado, apropriado pela Receita, a apropriar, suspenso, inapropriável, prescrito, utilizado e saldo credor, por documento. Prévia sobre cenário sintético (SPEC 05H).", dependency: "Dados reais: upload SAP e leitura dos fatos persistidos (ver SPEC 05H)." },
+  { name: "Débitos e saldo", state: "demo", to: "/relatorios?visao=debitos", description: "Débito apurado, extinto, suspenso e saldo devedor; saldo do período com devedor e credor separados. Prévia sobre cenário sintético (SPEC 05H).", dependency: "Dados reais: upload SAP e leitura dos fatos persistidos (ver SPEC 05H)." },
   { name: "Pagamentos", state: "indisponivel", description: "Conciliação de pagamentos e DARF com débitos apurados.", dependency: "Depende da SPEC 04C." },
   { name: "Tratativas", state: "indisponivel", description: "Divergências com causa, responsável e prazo.", dependency: "Depende da SPEC 04D." },
 ];

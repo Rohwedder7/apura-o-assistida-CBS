@@ -45,10 +45,14 @@ def open_(sim: RfbSimulator, base: str, feed: str = "DEBITOS"):
 def test_fixture_is_synthetic_and_consistent():
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert data["host"] == SIMULATED_HOST == "rfb.simulado.invalid"
-    # SPEC 02D: raízes numéricas fictícias 99900001..99900012, na ordem dos cenários.
-    assert list(data["raizes"]) == [f"999{index:05d}" for index in range(1, 13)]
+    # SPEC 02D: raízes numéricas fictícias 99900001..99900012, na ordem dos cenários; SPEC 05I: as duas raízes
+    # sintéticas do cenário de relatórios servem os arquivos de fixtures/relatorios.
+    ciclo = [root for root in data["raizes"] if root.startswith("999")]
+    assert ciclo == [f"999{index:05d}" for index in range(1, 13)]
+    assert {root: name for root, name in data["raizes"].items() if root not in ciclo} == {
+        "00123456": "relatorios", "00999999": "relatorios"}
     for root, scenario in data["raizes"].items():
-        assert re.fullmatch(r"999[0-9]{5}", root)
+        assert re.fullmatch(r"[0-9]{8}", root)
         assert scenario in data["cenarios"]
     assert data["raizes"]["99900001"] == "ciclo" and data["raizes"]["99900008"] == "erro"
     assert data["cenarioPadrao"] in data["cenarios"]
@@ -156,3 +160,97 @@ def test_simulator_rejects_alphanumeric_root_without_request():
     with pytest.raises(ValueError):
         open_(sim, "SIMNOVO1")
     assert sim.post_count == 0
+
+
+# ---- SPEC 05I · E8: cenário "relatorios" (arquivos oficiais do cenário, tíquete da sessão) ----
+
+def _baixar(sim: RfbSimulator, base: str, feed: str) -> tuple[str, bytes]:
+    rfb = client(sim)
+    opened = run(rfb.open(feed, base, TOKEN))
+    assert isinstance(opened, Opened)
+    link = run(rfb.download_link(opened.ticket, TOKEN))
+
+    async def get(url):
+        async with httpx.AsyncClient(transport=sim.object_transport()) as http:
+            return await http.get(url)
+
+    response = run(get(link.url))
+    assert response.status_code == 200
+    return opened.ticket, response.content
+
+
+@pytest.mark.parametrize(("base", "feed", "arquivo"), [
+    ("00123456", "DEBITOS", "rfb-debitos.json"), ("00123456", "CREDITOS", "rfb-creditos.json"),
+    ("00999999", "DEBITOS", "rfb-debitos.json"),
+])
+def test_relatorios_serve_o_arquivo_do_cenario_com_o_tiquete_da_sessao(base, feed, arquivo):
+    from decimal import Decimal
+
+    from cbs.rfb_oficial import build_official_catalog
+
+    ticket, data = _baixar(simulator(), base, feed)
+    assert ticket.startswith("sim-relatorios-")
+    original = (FIXTURE.parent / "relatorios" / base / arquivo).read_bytes()
+    literal = json.loads(original)["tiqueteSolicitacao"]
+    assert data == original.replace(json.dumps(literal).encode(), json.dumps(ticket).encode())
+    catalogo = build_official_catalog()
+    servido = catalogo.parse(feed, data, ticket, base)
+    referencia = catalogo.parse(feed, original, literal, base)
+    assert servido.record_count == referencia.record_count > 0
+    assert [(f.item_key, f.metric, f.amount) for f in servido.facts] == [
+        (f.item_key, f.metric, f.amount) for f in referencia.facts]
+    assert all(isinstance(f.amount, Decimal) for f in servido.facts)
+
+
+def test_relatorios_sem_arquivo_serve_o_objeto_oficial_vazio_deterministico():
+    from cbs.rfb_oficial import build_official_catalog
+
+    ticket, data = _baixar(simulator(), "00999999", "CREDITOS")
+    lote = build_official_catalog().parse("CREDITOS", data, ticket, "00999999")
+    assert lote.facts == () and lote.record_count == 0
+    documento = json.loads(data)
+    assert documento["apuracao"] == [] and documento["geradoEm"] == "2026-09-05T11:00:00Z"
+    _ticket2, outro = _baixar(simulator("outra-semente"), "00999999", "CREDITOS")
+    assert json.loads(outro)["geradoEm"] == documento["geradoEm"]
+
+
+def test_raiz_desconhecida_continua_no_ciclo_e_ciclo_nao_le_arquivo():
+    sim = simulator()
+    ticket, data = _baixar(sim, "99900003", "DEBITOS")
+    assert ticket.startswith("sim-ciclo-")
+    assert json.loads(data)["apuracao"][0]["pa"] == "11/2026"
+    assert open_(sim, "88800001").ticket.startswith("sim-ciclo-")
+
+
+def test_relatorios_so_no_host_simulado():
+    sim = simulator()
+    rfb = client(sim)
+    opened = run(rfb.open("DEBITOS", "00123456", TOKEN))
+    link = run(rfb.download_link(opened.ticket, TOKEN))
+
+    async def get(url):
+        async with httpx.AsyncClient(transport=sim.object_transport()) as http:
+            return await http.get(url)
+
+    with pytest.raises(httpx.ConnectError):
+        run(get(link.url.replace("objetos.simulado.invalid", "objetos.fora.invalid")))
+
+
+def test_relatorios_com_arquivo_adulterado_nao_e_servido(tmp_path):
+    import shutil
+
+    copia = tmp_path / "fixtures"
+    shutil.copytree(FIXTURE.parent / "relatorios", copia / "relatorios")
+    shutil.copy(FIXTURE, copia / FIXTURE.name)
+    alvo = copia / "relatorios" / "00123456" / "rfb-debitos.json"
+    alvo.write_text(alvo.read_text(encoding="utf-8").replace('"tiqueteSolicitacao"', '"tiquete"'), encoding="utf-8")
+    sim = load_simulator(copia / FIXTURE.name, seed="s")
+    rfb = client(sim)
+    opened = run(rfb.open("DEBITOS", "00123456", TOKEN))
+    link = run(rfb.download_link(opened.ticket, TOKEN))
+
+    async def get(url):
+        async with httpx.AsyncClient(transport=sim.object_transport()) as http:
+            return await http.get(url)
+
+    assert run(get(link.url)).status_code == 500

@@ -15,7 +15,17 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from cbs import auth, cobertura, companies, conciliacao, importacoes, lotes_rfb, lotes_sap, sincronizacoes
+from cbs import (
+    auth,
+    cobertura,
+    companies,
+    conciliacao,
+    importacoes,
+    lotes_rfb,
+    lotes_sap,
+    relatorios_api,
+    sincronizacoes,
+)
 from cbs.envelope import assign_correlation, error_response, is_v1, status_code_error
 from cbs.persistence import PersistenceError
 from cbs.rawstore import RawStoreError
@@ -39,6 +49,7 @@ app.include_router(lotes_rfb.router)
 app.include_router(lotes_rfb.facts_router)
 app.include_router(conciliacao.router)
 app.include_router(conciliacao.resultados_router)
+app.include_router(relatorios_api.router)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MESSAGES = {

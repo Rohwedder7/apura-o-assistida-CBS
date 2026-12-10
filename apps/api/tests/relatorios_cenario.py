@@ -1,0 +1,114 @@
+"""Cenário sintético dos relatórios para os testes de domínio (SPEC 05H/05I). Somente dados sintéticos.
+
+A Receita vem dos arquivos oficiais do cenário pelo parser (`FonteReceitaSintetica`, restrita a testes) e a cobertura
+da Receita é INJETADA aqui com as declarações da 05H, para exercitar SO_RECEITA/SO_SAP, que o fluxo real nunca produz
+(a ingestão nunca declara COMPLETA). As rotas leem a Receita do banco (`FonteReceitaBanco`).
+"""
+from cbs.relatorios import Cobertura
+from cbs.relatorios_fontes import CenarioSintetico, FonteReceitaSintetica, FonteSapSintetica, montar_relatorio
+
+PA1, PA2 = "2026-08", "2026-09"
+ESCOPOS = {"A1": ("00123456", PA1), "A2": ("00123456", PA2), "B1": ("00999999", PA1)}
+COMPLETA = {"ENTRADA": Cobertura("COMPLETA", ()), "SAIDA": Cobertura("COMPLETA", ())}
+PARCIAL = {natureza: Cobertura("INCOMPLETA", ("COLETA_RECEITA_PARCIAL",)) for natureza in ("ENTRADA", "SAIDA")}
+COBERTURA_05H = {("00123456", PA1): COMPLETA, ("00123456", PA2): PARCIAL, ("00999999", PA1): COMPLETA}
+
+
+def relatorio_cenario(base: str, pa: str, cobertura=None, directory=None):
+    """Relatório do cenário com a cobertura da Receita declarada (padrão: a da 05H)."""
+    periodo = CenarioSintetico.carregar(directory).periodo(base, pa)
+    assert periodo is not None
+    receita = FonteReceitaSintetica(directory).carregar(base, pa)
+    assert receita is not None
+    return montar_relatorio(base, pa, receita, FonteSapSintetica(directory).carregar(base, pa), periodo.corte,
+                            cobertura or COBERTURA_05H[(base, pa)])
+
+
+# ---- banco fake: o cenário como o worker o gravaria (SPEC 05I) ----
+
+class BancoFake:
+    """Persistência em memória com as leituras `rfb_snapshot*`/`rfb_scopes`, carregada como o fluxo real faria: cada
+    arquivo oficial do cenário passa pelo parser e vira um lote RECEITA_FEDERAL com declaração INDETERMINADA
+    SEM_BASELINE. O par sem arquivo (00999999 x CREDITOS) recebe o lote vazio que o simulador serve."""
+
+    def __init__(self, directory=None, vazio: bool = False):
+        import hashlib
+        import json
+        from datetime import UTC, datetime
+
+        from cbs.rfb_oficial import build_official_catalog
+        from cbs.rfb_snapshot import Cabeca, Escopos, SnapshotPagina
+
+        self._cabeca, self._escopos, self._pagina = Cabeca, Escopos, SnapshotPagina
+        self.corte = datetime(2026, 12, 9, 10, 0, 0, 123456, tzinfo=UTC)
+        self.lotes: dict[tuple[str, str], dict] = {}
+        self.fatos: dict[tuple[str, str], list[dict]] = {}
+        self.chamadas: list[str] = []
+        self.falha: Exception | None = None
+        if vazio:
+            return
+        from cbs.relatorios_fontes import fixtures_relatorios_dir
+
+        base_dir = directory or fixtures_relatorios_dir()
+        catalogo = build_official_catalog()
+        capturado = datetime(2026, 10, 6, 8, 0, tzinfo=UTC)
+        for numero, (base, feed) in enumerate(
+                [(b, f) for b in ("00123456", "00999999") for f in ("DEBITOS", "CREDITOS")], start=1):
+            path = base_dir / base / f"rfb-{feed.lower()}.json"
+            if path.exists():
+                data = path.read_bytes()
+                lote = catalogo.parse(feed, data, json.loads(data)["tiqueteSolicitacao"], base)
+                sha, gerado, schema, facts = lote.sha256, lote.generated_at, lote.schema_version, lote.facts
+            else:
+                sha, gerado, schema, facts = hashlib.sha256(f"vazio|{base}|{feed}".encode()).hexdigest(), \
+                    capturado, catalogo.schema_version(feed), ()
+            lote_id = f"00000000-0000-4000-8000-{numero:012d}"
+            self.lotes[(base, feed)] = {
+                "loteId": lote_id, "sha256": sha, "versao": 1, "schemaVersion": schema, "capturedAt": capturado,
+                "generatedAt": gerado, "procedencia": "RECEITA_FEDERAL",
+                "cobertura": {"seq": 1, "state": "INDETERMINADA", "reasons": ["SEM_BASELINE"], "validFrom": capturado},
+            }
+            self.fatos[(base, feed)] = [{
+                "id": f"00000000-0000-4000-9{numero:03d}-{indice:012d}", "feed": feed, "pa": f.pa, "metric": f.metric,
+                "amount": f"{f.amount:.2f}", "valueSource": f.value_source, "itemKey": f.item_key, "origem": f.origem,
+                "documento": f.documento, "documentKey": f.document_key, "ordinal": f.ordinal,
+                "sourcePointer": f.source_pointer, "versionSeq": 1, "originAt": f.origin_at,
+                "originSource": f.origin_source, "knownAt": capturado, "emissao": f.attributes.get("emissao"),
+                "registro": f.attributes.get("registro"), "loteId": lote_id, "loteSha256": sha, "loteVersao": 1,
+                "schemaVersion": schema, "loteCapturedAt": capturado, "loteGeneratedAt": gerado,
+                "procedencia": "RECEITA_FEDERAL",
+            } for indice, f in enumerate(sorted(facts, key=lambda x: (x.item_key, x.metric)), start=1)]
+
+    def _falhar(self):
+        if self.falha is not None:
+            raise self.falha
+
+    async def rfb_snapshot_head(self, environment, base_cnpj, pa, cutoff=None):
+        self.chamadas.append("head")
+        self._falhar()
+        assert environment == "demo"
+        feeds = {}
+        for (base, feed), lote in self.lotes.items():
+            if base == base_cnpj:
+                feeds[feed] = {**lote, "temFatosNoPa": any(f["pa"] == pa for f in self.fatos[(base, feed)])}
+        return self._cabeca.model_validate({"corteConhecimento": self.corte, "feeds": feeds})
+
+    async def rfb_snapshot(self, environment, base_cnpj, pa, feed, after=None, limit=1000, cutoff=None):
+        self.chamadas.append("snapshot")
+        self._falhar()
+        assert cutoff == self.corte
+        linhas = [f for f in self.fatos.get((base_cnpj, feed), []) if f["pa"] == pa]
+        inicio = 0 if after is None else next(i for i, f in enumerate(linhas) if f["id"] == after) + 1
+        pagina = linhas[inicio:inicio + limit]
+        proximo = pagina[-1]["id"] if inicio + limit < len(linhas) else None
+        return self._pagina.model_validate({"facts": pagina, "nextAfter": proximo})
+
+    async def rfb_scopes(self, environment):
+        self.chamadas.append("scopes")
+        self._falhar()
+        pares = sorted({(base, f["pa"]) for (base, _feed), fatos in self.fatos.items() for f in fatos})
+        escopos: dict[str, list[str]] = {}
+        for base, pa in pares:
+            escopos.setdefault(base, []).append(pa)
+        return self._escopos.model_validate({"scopes": [{"baseCnpj": b, "pas": p} for b, p in escopos.items()],
+                                             "truncated": False})

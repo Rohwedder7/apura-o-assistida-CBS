@@ -1,5 +1,5 @@
 {
-  "layout": "relatorios-cenario-1",
+  "layout": "relatorios-cenario-2",
   "evidencia": "SINTETICA_SOFTWARE",
   "matrizes": [
     {
@@ -10,36 +10,12 @@
       },
       "periodos": [
         {
-          "pa": "2027-01",
-          "corte": "2027-02-05T12:00:00Z",
-          "coberturaReceita": {
-            "ENTRADA": {
-              "situacao": "COMPLETA",
-              "motivos": []
-            },
-            "SAIDA": {
-              "situacao": "COMPLETA",
-              "motivos": []
-            }
-          }
+          "pa": "2026-08",
+          "corte": "2026-09-05T12:00:00Z"
         },
         {
-          "pa": "2027-02",
-          "corte": "2027-03-05T12:00:00Z",
-          "coberturaReceita": {
-            "ENTRADA": {
-              "situacao": "INCOMPLETA",
-              "motivos": [
-                "COLETA_RECEITA_PARCIAL"
-              ]
-            },
-            "SAIDA": {
-              "situacao": "INCOMPLETA",
-              "motivos": [
-                "COLETA_RECEITA_PARCIAL"
-              ]
-            }
-          }
+          "pa": "2026-09",
+          "corte": "2026-10-05T12:00:00Z"
         }
       ]
     },
@@ -50,18 +26,8 @@
       },
       "periodos": [
         {
-          "pa": "2027-01",
-          "corte": "2027-02-05T12:00:00Z",
-          "coberturaReceita": {
-            "ENTRADA": {
-              "situacao": "COMPLETA",
-              "motivos": []
-            },
-            "SAIDA": {
-              "situacao": "COMPLETA",
-              "motivos": []
-            }
-          }
+          "pa": "2026-08",
+          "corte": "2026-09-05T12:00:00Z"
         }
       ]
     }

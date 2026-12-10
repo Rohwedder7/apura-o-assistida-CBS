@@ -1,5 +1,5 @@
 {
-  "descricao": "Simulador determinístico da Receita (SPEC 02A; formato oficial desde a SPEC 02D). Somente dados SINTÉTICOS: raízes numéricas fictícias 99900001..99900012, sem CNPJ real. Os arquivos seguem os schemas oficiais 1.0.0 (contracts/schemas/rfb/oficial); os erros trazem codigoErro e mensagemErro sintéticos. 99900001 conclui o ciclo; 99900008 termina em falha (situação ERRO).",
+  "descricao": "Simulador determinístico da Receita (SPEC 02A; formato oficial desde a SPEC 02D). Somente dados SINTÉTICOS: raízes numéricas fictícias 99900001..99900012, sem CNPJ real. Os arquivos seguem os schemas oficiais 1.0.0 (contracts/schemas/rfb/oficial); os erros trazem codigoErro e mensagemErro sintéticos. 99900001 conclui o ciclo; 99900008 termina em falha (situação ERRO). SPEC 05I: as raízes sintéticas 00123456 e 00999999 usam o cenário 'relatorios', que serve os arquivos oficiais de fixtures/relatorios/<raiz>/rfb-<feed>.json com o tíquete da sessão (feed sem arquivo = objeto oficial vazio).",
   "host": "rfb.simulado.invalid",
   "cenarioPadrao": "ciclo",
   "raizes": {
@@ -14,7 +14,9 @@
     "99900009": "expirada",
     "99900010": "semtiquete",
     "99900011": "lento",
-    "99900012": "indisponivel"
+    "99900012": "indisponivel",
+    "00123456": "relatorios",
+    "00999999": "relatorios"
   },
   "cenarios": {
     "ciclo": {
@@ -87,6 +89,18 @@
       "abertura": {
         "status": 503
       }
+    },
+    "relatorios": {
+      "abertura": {
+        "status": 201,
+        "tEASegundos": -1
+      },
+      "situacoes": [
+        "PENDENTE",
+        "EM_PROCESSAMENTO",
+        "CONCLUIDA"
+      ],
+      "dados": "relatorios"
     }
   }
 }

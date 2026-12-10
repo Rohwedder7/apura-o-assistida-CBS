@@ -57,6 +57,8 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
       await prisma.sourceBatch.findFirst({
         select: { id: true, environment: true, baseCnpj: true, origin: true, version: true, rawRef: true, rawBytes: true },
       });
+      // SPEC 05I: procedência persistida do lote (migration 202612090001).
+      await prisma.sourceBatch.findFirst({ select: { id: true, procedencia: true } });
       await prisma.sourceBatchItem.findFirst({ select: { id: true, itemKey: true, amount: true } });
       await prisma.sapImport.findFirst({ select: { id: true, layoutVersion: true, version: true } });
       // SPEC 02C: fatos versionados e declaração de cobertura (migration 202612050002).

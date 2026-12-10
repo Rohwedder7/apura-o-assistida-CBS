@@ -309,6 +309,10 @@ ERROR_MESSAGES: dict[str, str] = {
     "CURSOR_INVALID": "O cursor de paginação é inválido ou pertence a outra consulta. Recomece da primeira página.",
     # SPEC 04A-2b · detalhe de um resultado da conciliação.
     "RESULTADO_NAO_ENCONTRADO": "Resultado da conciliação não encontrado neste escopo.",
+    # SPEC 05H · relatórios e conciliação de CBS por documento.
+    "RELATORIO_ESCOPO_SEM_DADOS": (
+        "Não há dados da Receita Federal para esta matriz e período. Sincronize os feeds de débitos e créditos."),
+    "RELATORIO_DOCUMENTO_NAO_ENCONTRADO": "Documento não encontrado neste relatório e escopo.",
 }
 RETRYABLE_CODES = frozenset({"INTERNAL", "QUOTA_EXHAUSTED", "SERVICE_UNAVAILABLE"})
 

@@ -2,18 +2,18 @@
   "tiqueteSolicitacao": "sint-rel-00123456-creditos",
   "ni": "00123456",
   "niConsumidor": "00123456000100",
-  "geradoEm": "2027-02-05T11:00:00Z",
+  "geradoEm": "2026-09-05T11:00:00Z",
   "apuracao": [
     {
-      "pa": "01/2027",
+      "pa": "08/2026",
       "creditos": [
         {
           "origem": 0,
           "documento": 55,
           "chave": "35270199900002000100550010000001011700001010",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 100,
             "apropriacao": {
@@ -32,9 +32,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270199900002000100550010000001021700001020",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 90,
             "apropriacao": {
@@ -51,9 +51,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270199900002000100550010000001031700001030",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 200,
             "apropriacao": {
@@ -70,9 +70,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270199900004000100550010000001041700001040",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 70,
             "apropriacao": {
@@ -89,9 +89,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270199900004000100550010000001051700001050",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 30,
             "apropriacao": {
@@ -108,9 +108,9 @@
           "origem": 0,
           "documento": 55,
           "chave": "35270199900004000100550010000001071700001070",
-          "emissao": "2027-01-10T09:00:00Z",
-          "registro": "2027-01-10T09:30:00Z",
-          "atualizacao": "2027-02-04T10:00:00Z",
+          "emissao": "2026-08-10T09:00:00Z",
+          "registro": "2026-08-10T09:30:00Z",
+          "atualizacao": "2026-09-04T10:00:00Z",
           "cbs": {
             "apurado": 15,
             "apropriacao": {

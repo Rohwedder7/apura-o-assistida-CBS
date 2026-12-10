@@ -32,7 +32,7 @@ def chave(emitente: str, nnf: int) -> str:
 
 def lote(**overrides) -> dict:
     data = {
-        "layout": "sap-rel-1", "baseCnpj": "00123456", "pa": "2027-01", "corte": "2027-02-05T12:00:00Z",
+        "layout": "sap-rel-1", "baseCnpj": "00123456", "pa": "2026-08", "corte": "2026-09-05T12:00:00Z",
         "colunaApropriacao": {"significado": "CREDITO_APROPRIADO_CBS", "homologacao": "SINTETICA"},
         "abrangencia": {"ENTRADA": "COMPLETA", "SAIDA": "COMPLETA"},
         "linhas": [
@@ -84,8 +84,8 @@ def test_ausente_e_diferente_de_zero_informado():
     pytest.param(lambda d: d["linhas"][0].update(tipoOperacao="DEBITO"), id="operacao-invalida"),
     pytest.param(lambda d: d["linhas"][0].update(extra="x"), id="campo-extra"),
     pytest.param(lambda d: d.update(layout="sap-sint-1"), id="layout"),
-    pytest.param(lambda d: d.update(pa="01/2027"), id="pa-oficial"),
-    pytest.param(lambda d: d.update(corte="2027-02-05T12:00:00"), id="corte-sem-fuso"),
+    pytest.param(lambda d: d.update(pa="08/2026"), id="pa-oficial"),
+    pytest.param(lambda d: d.update(corte="2026-09-05T12:00:00"), id="corte-sem-fuso"),
     pytest.param(lambda d: d["linhas"][1].update(itemId="E1-1"), id="itemid-em-documentos-distintos"),
 ])
 def test_lote_invalido_e_recusado(mutate):
@@ -109,19 +109,19 @@ def test_lote_json_invalido_e_recusado():
 def test_modelo_e_frozen():
     modelo = LoteSap.model_validate(lote())
     with pytest.raises(ValidationError):
-        modelo.pa = "2027-02"
+        modelo.pa = "2026-09"
 
 
 # ---- fontes sintéticas ----
 
 def test_fixtures_passam_pelo_parser_oficial_sem_alterar_schemas():
-    receita = FonteReceitaSintetica(FIXTURES).carregar("00123456", "2027-01")
+    receita = FonteReceitaSintetica(FIXTURES).carregar("00123456", "2026-08")
     assert receita is not None
     creditos = receita.feeds["CREDITOS"]
     debitos = receita.feeds["DEBITOS"]
     assert creditos is not None and debitos is not None
     assert creditos.schema_version.startswith("rfb-1.0.0.") and len(creditos.sha256) == 64
-    assert {fact.pa for fact in [*creditos.facts, *debitos.facts]} == {"2027-01"}
+    assert {fact.pa for fact in [*creditos.facts, *debitos.facts]} == {"2026-08"}
     keys = {fact.document_key for fact in creditos.facts}
     assert len(keys) == 6 and all(isinstance(key, str) and len(key) == 44 for key in keys)
     e103 = [f for f in creditos.facts if f.document_key == chave(FORNECEDOR_A, 103)]
@@ -130,41 +130,44 @@ def test_fixtures_passam_pelo_parser_oficial_sem_alterar_schemas():
 
 
 def test_pa_sem_creditos_da_receita_nao_inventa_fatos():
-    receita = FonteReceitaSintetica(FIXTURES).carregar("00123456", "2027-02")
+    receita = FonteReceitaSintetica(FIXTURES).carregar("00123456", "2026-09")
     assert receita is not None
     assert receita.feeds["CREDITOS"] is not None and receita.feeds["CREDITOS"].facts == ()
     assert [f.amount for f in receita.feeds["DEBITOS"].facts if f.metric == "DEBITO_APURADO"] == [Decimal("50.00")]
 
 
 def test_matriz_sem_arquivo_de_creditos_tem_feed_ausente():
-    receita = FonteReceitaSintetica(FIXTURES).carregar("00999999", "2027-01")
+    receita = FonteReceitaSintetica(FIXTURES).carregar("00999999", "2026-08")
     assert receita is not None and receita.feeds["CREDITOS"] is None
 
 
-def test_cenario_declara_escopos_corte_e_cobertura():
+def test_cenario_declara_escopos_e_corte_sap_sem_cobertura_da_receita():
     cenario = CenarioSintetico.carregar(FIXTURES)
-    assert cenario.escopos() == {"00123456": ["2027-01", "2027-02"], "00999999": ["2027-01"]}
-    periodo = cenario.periodo("00123456", "2027-02")
-    assert periodo is not None and periodo.coberturaReceita["ENTRADA"].situacao == "INCOMPLETA"
+    assert cenario.escopos() == {"00123456": ["2026-08", "2026-09"], "00999999": ["2026-08"]}
+    periodo = cenario.periodo("00123456", "2026-09")
+    assert periodo is not None and periodo.corte.isoformat() == "2026-10-05T12:00:00+00:00"
+    # SPEC 05I: a cobertura da Receita vem do banco; o cenário não a declara mais.
+    raw = json.loads((FIXTURES / "cenario.json").read_text(encoding="utf-8"))
+    assert "coberturaReceita" not in json.dumps(raw)
     assert cenario.periodo("00123456", "2026-12") is None
 
 
 def test_fonte_sap_por_escopo():
     sap = FonteSapSintetica(FIXTURES)
-    lote_01 = sap.carregar("00123456", "2027-01")
-    assert lote_01 is not None and lote_01.lote.pa == "2027-01"
-    assert sap.carregar("00999999", "2027-01") is None
+    lote_01 = sap.carregar("00123456", "2026-08")
+    assert lote_01 is not None and lote_01.lote.pa == "2026-08"
+    assert sap.carregar("00999999", "2026-08") is None
 
 
 def test_lote_de_outro_escopo_e_fonte_indisponivel(tmp_path):
     copia = tmp_path / "relatorios"
     shutil.copytree(FIXTURES, copia)
-    origem = copia / "00123456" / "sap-2027-01.json"
+    origem = copia / "00123456" / "sap-2026-08.json"
     data = json.loads(origem.read_text())
     data["baseCnpj"] = "00999999"
     origem.write_text(json.dumps(data))
     with pytest.raises(FonteIndisponivel):
-        FonteSapSintetica(copia).carregar("00123456", "2027-01")
+        FonteSapSintetica(copia).carregar("00123456", "2026-08")
 
 
 def test_arquivo_oficial_adulterado_e_fonte_indisponivel_nunca_total_parcial(tmp_path):
@@ -175,7 +178,7 @@ def test_arquivo_oficial_adulterado_e_fonte_indisponivel_nunca_total_parcial(tmp
     data["apuracao"][0]["creditos"][0]["cbs"]["apurado"] = 1.001
     alvo.write_text(json.dumps(data))
     with pytest.raises(FonteIndisponivel):
-        FonteReceitaSintetica(copia).carregar("00123456", "2027-01")
+        FonteReceitaSintetica(copia).carregar("00123456", "2026-08")
 
 
 def test_diretorio_resolvido_de_forma_preguicosa(monkeypatch, tmp_path):
@@ -183,3 +186,33 @@ def test_diretorio_resolvido_de_forma_preguicosa(monkeypatch, tmp_path):
     assert fixtures_relatorios_dir() == tmp_path / "relatorios"
     monkeypatch.delenv("CBS_FIXTURES")
     assert fixtures_relatorios_dir() == FIXTURES
+
+
+# ---- SPEC 05I · E2: calendário do cenário no passado (a persistência recusa ORIGIN_IN_FUTURE) ----
+
+LIMITE_CALENDARIO = "2026-11-30T23:59:59+00:00"
+
+
+def test_cenario_inteiro_no_passado_pelo_parser_oficial():
+    from datetime import datetime
+
+    from cbs.rfb_oficial import build_official_catalog
+
+    limite = datetime.fromisoformat(LIMITE_CALENDARIO)
+    catalogo = build_official_catalog()
+    vistos = 0
+    for path in sorted(FIXTURES.glob("*/rfb-*.json")):
+        documento = json.loads(path.read_text(encoding="utf-8"))
+        feed = "DEBITOS" if path.name == "rfb-debitos.json" else "CREDITOS"
+        lote_rfb = catalogo.parse(feed, path.read_bytes(), documento["tiqueteSolicitacao"], path.parent.name)
+        assert lote_rfb.generated_at <= limite
+        for fato in lote_rfb.facts:
+            vistos += 1
+            assert fato.origin_at <= limite and fato.pa <= "2026-11"
+            for nome in ("emissao", "registro"):
+                assert fato.attributes[nome] <= LIMITE_CALENDARIO[:10]
+    for path in sorted(FIXTURES.glob("*/sap-*.json")):
+        carregado = ler_lote_sap(path.read_bytes())
+        assert carregado.lote.corte <= limite and carregado.lote.pa <= "2026-11"
+        assert path.name == f"sap-{carregado.lote.pa}.json"
+    assert vistos > 0

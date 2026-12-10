@@ -78,7 +78,7 @@ class PhaseInventoryTests(unittest.TestCase):
     def test_repository_specs_cover_all_phases(self):
         phases = verify.verify_phases(verify.ROOT / "docs/specs")
         self.assertEqual(len(phases), 8)
-        self.assertEqual(sum(map(len, phases.values())), 24)
+        self.assertEqual(sum(map(len, phases.values())), 26)
         verify.verify_spec_index(verify.ROOT / "docs/specs")
 
 

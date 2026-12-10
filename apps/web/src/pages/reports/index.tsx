@@ -1,54 +1,140 @@
-import { RefreshCw } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { DemoBadge } from "@/components/demo-mark";
 import { PageHeader } from "@/components/page-header";
-import { EmptyState, ErrorState, LoadingState, PendingList } from "@/components/states";
+import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { Panel } from "@/components/ui/card";
-import { api } from "@/lib/api";
-import { coverageOutcome, coverageQuery, coverageSchema } from "@/lib/coverage";
-import { useDemoScope } from "@/lib/demo-scope";
+import { Badge, Panel } from "@/components/ui/card";
+import { detailFocusPlan } from "@/lib/conciliacoes";
+import { formatPa } from "@/lib/demo";
+import {
+  applyFiltersState, buildRelSearch, changeVisaoState, clearFiltersState, closeDocState, DEFAULT_REL, fetchDetalhe,
+  fetchDocumentos, fetchEscopos, fetchResumo, filtersFormKey, listKey, openDocState, pageState, parseRelSearch, type RelFilters,
+  type RelState, summaryKey, toggleIndicatorState, toggleSituacaoState, VISAO_LABEL, VISOES, type Visao,
+} from "@/lib/relatorios";
+import { navigate, useSearch } from "@/lib/router";
 import { useResource } from "@/lib/use-resource";
-import { CoverageCards } from "./coverage-cards";
+import { cn } from "@/lib/utils";
+import { ContextStrip } from "./context-strip";
+import { RealCoverage } from "./coverage-panel";
+import { DETAIL_HEADING, DocumentDetail } from "./detail";
+import { DOCS_HEADING, DocumentsPanel } from "./documents";
+import { ReportFilters } from "./filters";
+import { Indicators } from "./indicators";
 import { ReportCatalog } from "./report-catalog";
 
-export default function ReportsPage() {
-  const demo = useDemoScope();
-  const context = demo.data?.context;
-  const query = context ? coverageQuery({ baseCnpj: context.raiz, pa: context.pa, metrica: context.metricaV1 }) : undefined;
-  const coverage = useResource((signal) => api("GET", query ?? "", coverageSchema, undefined, signal), [query], Boolean(query));
-  const scopeLabel = context ? `Raiz ${context.raiz} · PA ${context.paLabel} · ${context.metricaLabel}` : undefined;
+const PATH = "/relatorios";
 
-  let body;
-  if (demo.loading && !demo.data) body = <LoadingState label="Carregando escopo da demonstração" className="p-gutter" />;
-  else if (demo.error) body = <ErrorState title="Escopo da demonstração indisponível" error={demo.error} onRetry={demo.retry} embedded />;
-  else if (!query) body = <EmptyState embedded title="Escopo sem consulta de cobertura">
-    A métrica ou o período da demonstração não corresponde a um escopo consultável em /api/v1/cobertura.
-  </EmptyState>;
-  else if (coverage.loading && !coverage.data) body = <LoadingState label="Consultando cobertura" className="p-gutter" lines={4} />;
-  else if (coverage.error && coverageOutcome(coverage.error) === "sem-sincronizacao") body = <div>
-    <EmptyState embedded title="Nenhuma sincronização registrada para este escopo">
-      A cobertura real só existe depois de uma sincronização com a Receita para a raiz {context?.raiz}. Sem ela, a situação não é inventada.
-    </EmptyState>
-    <PendingList ids={["sincronizacao"]} className="mx-gutter mb-gutter" />
-  </div>;
-  else if (coverage.error) body = <ErrorState title="Não foi possível consultar a cobertura" error={coverage.error} onRetry={coverage.retry} embedded />;
-  else if (coverage.data) body = <CoverageCards data={coverage.data} />;
+/** Carga ligada a uma chave: resposta de outra chave (escopo, filtro ou página anteriores) nunca é exibida. */
+function useKeyed<T>(key: string, load: (signal: AbortSignal) => Promise<T>, enabled = true) {
+  const resource = useResource(async (signal) => ({ key, value: await load(signal) }), [key], enabled);
+  const fresh = resource.data?.key === key ? resource.data.value : undefined;
+  return { data: fresh, error: resource.error, loading: resource.loading || (enabled && fresh === undefined && !resource.error), retry: resource.retry };
+}
+
+const focusById = (id: string) => window.requestAnimationFrame(() => document.getElementById(id)?.focus());
+/** Botão Detalhes visível da linha (tabela ≥1440 px ou cartão abaixo). O id já passou pela validação. */
+const findTrigger = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-detail-trigger="${CSS.escape(id)}"]`))
+  .find((element) => element.offsetParent !== null);
+
+export default function ReportsPage() {
+  const search = useSearch();
+  const { state, canonical } = parseRelSearch(search);
+  const go = (next: RelState, replace = false) => navigate(`${PATH}${buildRelSearch(next)}`, replace);
+
+  // URL fora do formato: normaliza sem nova entrada de histórico.
+  useEffect(() => { if (canonical !== search) navigate(`${PATH}${canonical}`, true); }, [canonical, search]);
+
+  const escopos = useResource((signal) => fetchEscopos(signal), []);
+  const resumo = useKeyed(summaryKey(state), (signal) => fetchResumo(state, signal));
+  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal));
+  const doc = state.doc;
+  const detalhe = useKeyed(`${state.raiz}|${state.pa}|${doc ?? ""}`, (signal) => fetchDetalhe(state, doc!, signal), Boolean(doc));
+
+  // Foco: abrir leva ao título do detalhe; fechar (botão ou Voltar do navegador) devolve ao gatilho da mesma linha.
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const previous = useRef(doc);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = doc;
+    const plan = detailFocusPlan(before, doc, before !== undefined && findTrigger(before) !== undefined);
+    if (plan.kind === "heading") detailHeading.current?.focus();
+    else if (plan.kind === "trigger") findTrigger(plan.id)?.focus();
+    else if (plan.kind === "results") document.getElementById(DOCS_HEADING)?.focus();
+  }, [doc]);
+  // A linha pode chegar depois do fechamento (lista ainda carregando): reforço quando a lista fica pronta.
+  const pendingTrigger = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const id = pendingTrigger.current;
+    if (!id || !lista.data) return;
+    pendingTrigger.current = undefined;
+    if (document.activeElement === document.body) findTrigger(id)?.focus();
+  }, [lista.data]);
+
+  // aria-pressed alterna: pressionar de novo o indicador, a situação ou o Detalhes desfaz a seleção (SPEC 05I, P2).
+  const selectIndicator = (id: string) => { go(toggleIndicatorState(state, id)); focusById(DOCS_HEADING); };
+  const showAll = () => { go({ ...state, indicador: undefined, pagina: 1, doc: undefined }); focusById(DOCS_HEADING); };
+  const applyFilters = (filters: RelFilters & { raiz: string; pa: string }) => go(applyFiltersState(state, filters));
+  const clearFilters = () => go(clearFiltersState(state));
+  const setSituacao = (situacao: string) => { go(toggleSituacaoState(state, situacao)); focusById(DOCS_HEADING); };
+  const changeVisao = (visao: Visao) => go(changeVisaoState(state, visao));
+  const closeDoc = () => {
+    const id = doc;
+    pendingTrigger.current = id;
+    go(closeDocState(state), true);
+    if (id) window.setTimeout(() => { if (document.activeElement === document.body) findTrigger(id)?.focus(); }, 0);
+  };
+  const openDoc = (id: string) => { if (id === doc) closeDoc(); else go(openDocState(state, id)); };
+  const changePage = (pagina: number) => { go(pageState(state, pagina)); focusById(DOCS_HEADING); };
+
+  const escopoVazio = resumo.error?.status === 404 && resumo.error.code === "RELATORIO_ESCOPO_SEM_DADOS";
+  const defaultScope = state.raiz !== DEFAULT_REL.raiz || state.pa !== DEFAULT_REL.pa;
 
   return <>
-    <PageHeader title="Relatórios" description="Cobertura real lida do banco e catálogo de relatórios com a dependência de cada um." />
+    <PageHeader title="Relatórios"
+      badges={<><DemoBadge label="Cenário sintético" /><Badge tone="neutral">Evidência de software, não aprovação fiscal</Badge></>}
+      description="Créditos, débitos, saldo e conciliação Receita × SAP por documento. Cada indicador abre a lista exata de documentos que compõem o valor. A Receita vem dos lotes da Receita Federal gravados no banco pela sincronização; o SAP, de um lote sintético." />
+    <nav aria-label="Visões" className="mb-4">
+      <ul className="m-0 flex list-none flex-wrap gap-1 rounded-pill border border-regua bg-folha p-1 sm:inline-flex">
+        {VISOES.map((visao) => <li key={visao}>
+          <a href={`${PATH}${buildRelSearch(changeVisaoState(state, visao))}`} aria-current={state.visao === visao ? "page" : undefined}
+            onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); changeVisao(visao); }}
+            className={cn("inline-flex min-h-9 items-center rounded-pill px-3.5 text-sm font-medium transition-colors pointer-coarse:min-h-11 motion-reduce:transition-none",
+              state.visao === visao ? "bg-primary text-primary-foreground forced-colors:border-[3px] forced-colors:border-solid" : "text-tinta-2 hover:bg-mesa")}>
+            {VISAO_LABEL[visao]}
+          </a>
+        </li>)}
+      </ul>
+    </nav>
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
-      <Panel title="Cobertura" headingId="cobertura-heading" bodyClassName="p-0"
-        description={<>Escopo da demonstração {scopeLabel ? <>· <span className="tabular">{scopeLabel}</span></> : null}. A situação vem de /api/v1/cobertura.</>}
-        actions={<>
-          <DemoBadge label="Escopo de demonstração" />
-          {query && <Button variant="outline" size="sm" onClick={coverage.retry} disabled={coverage.loading}>
-            <RefreshCw size={14} aria-hidden />Atualizar
-          </Button>}
-        </>}>
-        {body}
-      </Panel>
+      <ReportFilters key={filtersFormKey(state)} state={state} escopos={escopos.data} escoposFailed={Boolean(escopos.error)}
+        onApply={applyFilters} onClear={clearFilters} />
+      <ContextStrip state={state} contexto={resumo.data?.contexto} recorte={resumo.data?.recorte} />
+      {escopoVazio
+        ? <Panel title="Indicadores" headingId="indicadores-heading" bodyClassName="p-0">
+            <EmptyState embedded title="Sem dados da Receita Federal para esta matriz e PA"
+              action={defaultScope ? <Button variant="outline" size="sm" onClick={() => go({ ...DEFAULT_REL, visao: state.visao })}>
+                Ver matriz <span className="font-mono">{DEFAULT_REL.raiz}</span>, PA <span className="tabular">{formatPa(DEFAULT_REL.pa)}</span>
+              </Button> : undefined}>
+              Não há lote da Receita Federal no banco com documentos da matriz <span className="font-mono">{state.raiz}</span> no PA{" "}
+              <span className="tabular">{formatPa(state.pa)}</span>. Sincronize os feeds de débitos e créditos em{" "}
+              <a href="/sincronizacoes" className="text-brand underline underline-offset-2">Sincronizações</a>. Nenhum total é exibido.
+            </EmptyState>
+          </Panel>
+        : <>
+          <Panel title="Indicadores" headingId="indicadores-heading" bodyClassName="p-0"
+            description="Valores calculados pela aplicação somando os documentos do recorte. Selecione um indicador para ver a composição.">
+            {resumo.error ? <ErrorState embedded title="Não foi possível carregar os indicadores" error={resumo.error} onRetry={resumo.retry} />
+              : !resumo.data ? <LoadingState label="Carregando indicadores" lines={4} className="p-gutter" />
+              : <Indicators resumo={resumo.data} state={state} onSelect={selectIndicator} onSituacao={setSituacao} />}
+          </Panel>
+          {doc && <DocumentDetail state={state} detalhe={detalhe.data} error={detalhe.error} loading={detalhe.loading}
+            headingRef={detailHeading} headingId={DETAIL_HEADING} onClose={closeDoc} onRetry={detalhe.retry} />}
+          <DocumentsPanel state={state} resumo={resumo.data} lista={lista.data} error={lista.error} loading={lista.loading}
+            onRetry={lista.retry} onOpen={openDoc} onPage={changePage} onShowAll={showAll} onClear={clearFilters} />
+        </>}
+      <RealCoverage state={state} />
       <Panel title="Catálogo de relatórios" headingId="catalogo-heading" bodyClassName="p-0"
-        description="Só o que tem dado real é gerado. O restante aparece com a dependência que falta.">
+        description="Só o que tem dado é gerado. O restante aparece com a dependência que falta.">
         <ReportCatalog />
       </Panel>
     </div>

@@ -69,6 +69,9 @@ model SourceBatch {
   capturedAt     DateTime @default(now()) @db.Timestamptz(6)
   generatedAt    DateTime @db.Timestamptz(6)
   recordCount    Int
+  /// SPEC 05I (ADR 015): procedência gravada pelo servidor (nunca pelo cliente). CHECK: só RECEITA_FEDERAL e
+  /// origin RFB_*; outro valor exige migration.
+  procedencia    String   @default("RECEITA_FEDERAL") @db.VarChar(24)
   items          SourceBatchItem[]
   /// SPEC 02C (ADR 008): versões de fato e declaração de cobertura gravadas na mesma transação da promoção.
   facts          RfbFactVersion[]
