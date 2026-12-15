@@ -1,5 +1,6 @@
 """Regressões do inventário de fases e do índice docs/specs usado pelo preflight."""
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -78,7 +79,9 @@ class PhaseInventoryTests(unittest.TestCase):
     def test_repository_specs_cover_all_phases(self):
         phases = verify.verify_phases(verify.ROOT / "docs/specs")
         self.assertEqual(len(phases), 8)
-        self.assertEqual(sum(map(len, phases.values())), 29)
+        index = (verify.ROOT / "docs/specs/README.md").read_text(encoding="utf8")
+        linked = re.findall(r"\]\((SPEC-[^/)]+\.md)\)", index)
+        self.assertCountEqual(linked, [name for names in phases.values() for name in names])
         verify.verify_spec_index(verify.ROOT / "docs/specs")
 
 

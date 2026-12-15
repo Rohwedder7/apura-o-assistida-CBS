@@ -19,7 +19,12 @@ CLAUDE_MODELS = {"scout": "haiku", "planner": "sonnet", "build": "opus", "orques
 
 def verify_claude():
     memory = (ROOT / "CLAUDE.md").read_text(encoding="utf8")
-    for required in ("@AGENTS.md", "/orquestrar", "harness/gate.py qualidade", "harness/gate.py seguranca"):
+    if "@AGENTS.md" not in memory.splitlines():
+        raise ValueError("CLAUDE.md precisa importar @AGENTS.md em linha própria")
+    copilot = (ROOT / ".github/copilot-instructions.md").read_text(encoding="utf8")
+    if "](../AGENTS.md)" not in copilot:
+        raise ValueError("Copilot precisa apontar para AGENTS.md")
+    for required in ("/orquestrar", "harness/gate.py qualidade", "harness/gate.py seguranca"):
         if required not in memory:
             raise ValueError(f"CLAUDE.md sem {required}")
 

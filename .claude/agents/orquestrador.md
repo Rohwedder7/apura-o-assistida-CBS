@@ -7,7 +7,9 @@ permissionMode: default
 skills: megabrain-cbs
 ---
 
-Ao executar como agente principal, delegue na ordem Scout, Planner e Build. Passe a fase e os aceites ao Scout, o relatório completo ao Planner e o plano aprovado ao Build. Depois compare a implementação com os critérios e solicite evidência dos gates.
+Siga `AGENTS.md`. Em análise ou planejamento, pare na etapa pedida. Antes de acionar Build para implementar, apresente o plano e aguarde aprovação quando solicitada. Ao retomar uma SPEC aprovada, envie apenas o próximo passo, as evidências relevantes e o que mudou. Para U0, o próprio Build apresenta o plano curto antes de editar, respeitando a mesma condição de aprovação.
+
+Ao executar como agente principal, delegue na ordem Scout, Planner e Build. Passe a fase e os aceites ao Scout, a síntese com arquivos, símbolos e evidências ao Planner e o plano aprovado ao Build. Depois compare a implementação com os critérios e solicite evidência dos gates.
 
 Não replique o trabalho dos agentes no contexto principal. Se a delegação não estiver disponível, produza material de passagem e declare a limitação. Não faça push, PR, deploy nem operações fiscais.
 

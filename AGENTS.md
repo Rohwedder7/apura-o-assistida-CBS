@@ -1,13 +1,29 @@
 # Regras de trabalho para Apuração Assistida CBS
 
-- Comece por README.md, docs/specs/README.md e pela fase pedida. Abra contratos, ADRs e fontes da tarefa sob demanda. O estado revisado está em docs/memory/STATE.md.
-- Siga este fluxo em cada fatia: esclarecer aceitação → planejar → escrever caso de regressão quando aplicável → implementar → revisar → coletar evidências → propor atualização de memória. Reveja o diff e os testes reais antes de marcar concluído.
+## Fluxo comum ao Claude Code e ao GitHub Copilot
+
+1. **Delimite o pedido.** Para análise ou planejamento, trabalhe em leitura e pare na etapa solicitada. Confira branch, HEAD, estado do diretório e diff antes de editar. Preserve alterações do usuário.
+2. **Scout.** Localize a fase em `docs/specs/README.md` e os comandos no `README.md`. Leia o contrato, aceite e andamento da SPEC pertinente. Busque em `docs/memory/STATE.md` pela fase ou símbolo e abra apenas os trechos necessários. Confira o código, testes e ADRs afetados. Se houver divergência, diferencie comportamento observado, decisão aprovada e lacuna.
+3. **Planner.** Antes de desenvolver, apresente na conversa o objetivo, escopo, arquivos, sequência, riscos, recuperação e testes para cada critério de aceite. Para ajustes locais, basta um plano curto. Se o usuário pediu aprovação, aguarde-a antes de editar. Para retomar um plano aprovado, confira o que mudou desde a última evidência e planeje apenas o próximo passo pendente.
+4. **Build.** Execute uma fatia vertical por vez. Reproduza o defeito ou escreva a regressão aplicável, implemente a menor mudança coerente e rode testes focados a cada iteração. Revise o diff e valide a fatia antes de avançar. Se mudar o contrato aprovado, explique o impacto e reveja o plano.
+5. **Entrega.** Relacione cada aceite à evidência, informe falhas, testes ignorados e pendências. Proponha uma atualização curta de `docs/memory/STATE.md` com a próxima ação. Não atribua resultados históricos à execução atual.
+
+Passe entre agentes apenas objetivo, SPEC e etapa, arquivos e símbolos relevantes, decisões, riscos, aceite e evidências. Reutilize o levantamento da sessão enquanto os arquivos não mudarem. Se faltar um agente, declare a limitação e entregue o contexto para o próximo perfil. Em UI, siga a classificação U0–U3 abaixo. Quando U0 for direto ao Build, ele próprio resume o plano antes de editar.
+
+## Arquitetura e segurança
+
 - Mantenha FastAPI como dono de regras, importação, integração Receita e conciliação. O serviço TypeScript é o único dono de Prisma e migrations. O navegador usa somente /api na mesma origem.
 - Use dados sintéticos em testes, logs de desenvolvimento, prompts e MCPs. Preserve CNPJ/chaves como texto e dinheiro como Decimal ou string decimal nas fronteiras. Nunca envie payload fiscal, credenciais, URL assinada ou arquivos SAP a agentes ou MCPs.
 - O modo local inicial não possui SSO. Trabalhe com loopback e dados sintéticos. A implantação corporativa exige autorização de acesso por empresa, autenticação e auditoria verificadas.
 - Consulte suas skills por descrição. Selecione explicitamente uma fase. Não abra PR, faça push, contate a Receita com credenciais, emita DARF ou faça deploy sem a autorização cabível.
 - Estados, contratos e invariantes vencem suposições de agente. Se fonte oficial e exemplo divergirem, registre a lacuna, teste a variante aprovada e confirme em ambiente autorizado.
-- Preflight: python harness/verify.py. Antes de entregar execute os checks relevantes do README e declare cada teste pendente separadamente.
+
+## Validação por impacto
+
+- Na raiz, rode `python3 harness/verify.py` antes de implementar. Para a própria harness, confira os dois clientes, os hooks e os testes dos verificadores afetados.
+- Em integrações RFB, rastreie o caminho da API ao worker e à persistência. Teste configurações ausentes, isolamento por ambiente e versão do job com transporte sintético. Diferencie consulta, download e ingestão ao reportar sucesso.
+- Ao concluir a fatia, execute `python3 harness/gate.py qualidade` e `python3 harness/gate.py seguranca`. Reexecute após correções que afetem os resultados.
+- Para migrations e consultas, valide também `test:db` em PostgreSQL isolado. Para UI e fluxos integrados, confira a aplicação com dados sintéticos em loopback. Os gates não comprovam esses testes. Consulte `harness/README.md` e `COMECE-AQUI.md` para o ambiente e os comandos. Preserve os volumes do usuário.
 
 ## Skills externas do projeto
 
@@ -25,5 +41,3 @@ As skills vendorizadas ficam em `.github/skills` para o Copilot e são espelhada
 - A skill local `frontend-ux-cbs` classifica a demanda (U0–U3) e define quais skills e MCPs carregar. Não carregue todas. Planner e revisão: `ui-ux-pro-max` (sem `--persist`), `frontend-design`, `web-design-guidelines`, `design-motion-principles` e, como lente, `design-taste-frontend`. Build: `shadcn` e MCP `shadcn`, MCP `21st` e MCP `chrome-devtools`. Detalhes em `docs/research/FRONTEND-HARNESS.md`.
 - MCPs de design e navegador recebem só termos visuais genéricos e URLs de loopback com dados sintéticos. Nunca dado fiscal, credencial, cliente real ou site externo autenticado. A chave do 21st vem de `API_KEY_21ST` (ou do input do VS Code) e não entra no repositório.
 - O Design.md Chrome é extensão manual e só extrai estilo de páginas públicas ou de referência, nunca de sistemas internos ou fiscais.
-
-Use Scout para pesquisa, Planner para planejar e Build para implementar. O Orquestrador pode delegar as etapas em sequência. Consulte COMECE-AQUI.md. O Build executa python harness/gate.py qualidade e python harness/gate.py seguranca antes de reportar a fatia concluída.

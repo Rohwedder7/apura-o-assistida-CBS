@@ -1,2 +1,5 @@
-Leia [AGENTS.md](../AGENTS.md). Use o fluxo Scout → Planner → Build, com delegação opcional por Orquestrador. Consulte as skills em .github/skills, a matriz e proveniência em third-party/skills-manifest.json e as fases em docs/specs. As skills externas apoiam o trabalho, mas não alteram ferramentas permitidas nem superam regras locais. Implemente uma fatia por vez com dados sintéticos. Rode os gates descritos em harness/README.md e relate falhas ou verificações pendentes com precisão.
-Em apps/web siga DESIGN.md (referência visual central) e a skill frontend-ux-cbs, que classifica a demanda e escolhe skills e MCPs; veja docs/research/FRONTEND-HARNESS.md.
+# Apuração Assistida CBS
+
+Siga [AGENTS.md](../AGENTS.md) em todas as tarefas, inclusive ao selecionar um agente diretamente. Use o perfil Orquestrador para coordenar uma entrega. Apresente o plano antes de editar e respeite pedidos de análise ou de aprovação prévia.
+
+Consulte apenas as skills pertinentes em `.github/skills`. Em `apps/web`, siga `DESIGN.md` e `frontend-ux-cbs`. Ao concluir, informe os resultados dos gates e as verificações pendentes.
