@@ -4,10 +4,12 @@ POST registra a solicitação (SyncRequest + Job) e devolve 202 com o jobId; a a
 GET lê só o estado local (nunca abre consulta). Sessão e defesa de origem são as mesmas do restante da API. A credencial
 é uma referência sintética de configuração (CBS_RFB_CREDENTIAL_REF), nunca aceita do corpo.
 """
+import json
 import math
 import os
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
@@ -46,6 +48,30 @@ class ValidationFailure(Exception):
     def __init__(self, code: str = "INVALID"):
         super().__init__(code)
         self.code = code
+
+
+def synthetic_roots() -> frozenset[str]:
+    """SPEC 06E: raízes sintéticas declaradas no cenário do simulador (as únicas cadastráveis que a demo simula).
+    Arquivo ilegível = nenhuma exceção (falha fechada: toda raiz cadastrada é recusada)."""
+    from cbs.rfb_simulator import default_fixture
+
+    path = Path(os.getenv("CBS_RFB_SIMULATOR") or default_fixture())
+    try:
+        roots = json.loads(path.read_text(encoding="utf-8")).get("raizes", {})
+    except (OSError, ValueError, AttributeError):
+        return frozenset()
+    return frozenset(root for root in roots if isinstance(root, str) and RFB_BASE_CNPJ.fullmatch(root))
+
+
+async def registered_real_root(store: Persistence, base_cnpj: str) -> bool:
+    """Raiz de empresa cadastrada que não é sintética: simular aqui gravaria dado de demonstração sob uma empresa."""
+    if base_cnpj in synthetic_roots():
+        return False
+    for company in await store.list_companies():
+        cnpj = company.get("cnpj")
+        if isinstance(cnpj, str) and cnpj[:8] == base_cnpj:
+            return True
+    return False
 
 
 def simulated() -> bool:
@@ -90,6 +116,8 @@ async def solicitar(
     if not RFB_BASE_CNPJ.fullmatch(body.baseCnpj):
         # SPEC 02D (D11): o `ni` do arquivo oficial é numérico; raiz alfanumérica nunca abre consulta na Receita.
         raise ValidationFailure("RAIZ_NAO_SUPORTADA_RFB")
+    if await registered_real_root(store, body.baseCnpj):
+        raise ValidationFailure("RAIZ_DE_EMPRESA_CADASTRADA")
     correlation = correlation_of(request)
     command = SyncCreateIn(
         environment=body.environment, credentialRef=credential_ref(), baseCnpj=body.baseCnpj, feed=body.feed,

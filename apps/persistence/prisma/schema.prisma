@@ -40,6 +40,8 @@ model SyncRequest {
   remoteOpenedAt DateTime? @db.Timestamptz(6)
   /// Instante de conclusão conhecido pela API; base da janela local de 48 h para recuperar o objeto.
   concludedAt    DateTime? @db.Timestamptz(6)
+  /// SPEC 06D: só o hostname validado do link de download (nunca a URL assinada).
+  downloadHost   String?   @db.VarChar(253)
   batch          SourceBatch?
   /// Relação só do lado de Job (Job.syncRequestId).
   job            Job?
@@ -384,7 +386,7 @@ model ReconciliationFinding {
 /// migration 202612040003 (o Prisma não os representa no schema).
 model Job {
   id             String       @id @default(uuid()) @db.Uuid
-  /// SYNC_FEED | SAP_IMPORT | RECONCILIATION
+  /// SYNC_FEED | SAP_IMPORT | RECONCILIATION | RFB_TOKEN_TEST
   kind           String       @db.VarChar(32)
   environment    String       @db.VarChar(16)
   baseCnpj       String       @db.VarChar(8)
@@ -474,6 +476,7 @@ model User {
   createdAt    DateTime @default(now()) @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @db.Timestamptz(6)
   sessions     Session[]
+  rfbCredentials RfbCredential[]
 }
 
 model Session {
@@ -495,6 +498,7 @@ model Company {
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
   apiKeys   CompanyApiKey[]
+  rfbCredentials RfbCredential[]
 }
 
 model CompanyApiKey {
@@ -509,4 +513,25 @@ model CompanyApiKey {
   revokedAt        DateTime? @db.Timestamptz(6)
 
   @@index([companyId, revokedAt])
+}
+
+/// SPEC 06D (ADR 016): referência da credencial da Receita guardada no cofre. Nunca client_id completo, segredo ou
+/// token. Uma ATIVA por empresa e ambiente (índice único parcial na migration 202612110001).
+model RfbCredential {
+  id              String    @id @default(uuid()) @db.Uuid
+  companyId       String    @db.Uuid
+  company         Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  /// Somente producao (CHECK).
+  environment     String    @db.VarChar(16)
+  /// rfb- + 32 hex de sha256("producao|" + clientId).
+  credentialRef   String    @db.VarChar(64)
+  clientIdLast4   String    @db.VarChar(4)
+  /// GRAVANDO | ATIVA | REVOGADA
+  state           String    @default("GRAVANDO") @db.VarChar(16)
+  createdByUserId String    @db.Uuid
+  createdBy       User      @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(6)
+  revokedAt       DateTime? @db.Timestamptz(6)
+
+  @@index([credentialRef, state])
 }

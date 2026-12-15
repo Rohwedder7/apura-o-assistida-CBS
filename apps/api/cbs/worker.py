@@ -5,6 +5,12 @@ Uma execução (`run_once`) reclama no máximo um job SYNC_FEED e dá um passo d
 - SOLICITADA/COTA_ESGOTADA: obtém o token, registra a intenção (reserva o slot e grava ABRINDO) e só então faz o POST.
 - ABRINDO ao reclamar: a intenção existia e o desfecho é desconhecido → ABERTURA_INCERTA, sem POST.
 - PENDENTE/EM_PROCESSAMENTO: consulta a situação pelo tíquete gravado (uma vez) e reagenda com backoff limitado.
+- CONCLUIDA: pede o link uma vez; host fora de CBS_RFB_DOWNLOAD_HOSTS = só o hostname é gravado e nada é baixado
+  (SPEC 06D); liberado, baixa, guarda o bruto e promove.
+
+SPEC 06D (modo real, `rfb-worker`): também reclama RFB_TOKEN_TEST (um pedido de token, desfecho no `result`). A
+credencial vem do cofre pela `credentialRef` do job. Confirmação humana vence em 15 min pelo relógio do banco
+(createdAt × instante do claim): CONFIRMACAO_EXPIRADA sem nenhuma requisição.
 
 O FastAPI não acessa PostgreSQL: lease, relógio, cota e estados ficam no serviço TypeScript. Logs citam só ação,
 jobId e códigos; nunca raiz, tíquete, credencial ou corpo da Receita.
@@ -18,6 +24,7 @@ import re
 import signal
 import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 from cbs.batches import BatchItemIn, SourceBatchIn
 from cbs.coverage import ingestion_declaration
@@ -30,6 +37,7 @@ from cbs.rfb import (
     OpenRejected,
     RateLimited,
     RfbClient,
+    RfbComponents,
     RfbDownloadError,
     RfbStatusError,
     TokenError,
@@ -40,6 +48,7 @@ from cbs.rfb_download import DownloadFailure, ObjectDownloader
 from cbs.rfb_feeds import FeedCatalog, FeedError, build_feed_catalog
 from cbs.syncs import (
     DEADLINE_SECONDS,
+    DOWNLOAD_HOST,
     RFB_BASE_CNPJ,
     Jitter,
     SyncView,
@@ -52,6 +61,13 @@ logger = logging.getLogger("cbs.worker")
 
 LEASE_SECONDS = 60
 WORKER_KINDS = ["SYNC_FEED"]
+# SPEC 06D: o rfb-worker (modo real) também executa o teste de conexão.
+REAL_WORKER_KINDS = ["SYNC_FEED", "RFB_TOKEN_TEST"]
+CONFIRMATION_SECONDS = 15 * 60
+HOST_WAIT_SECONDS = 900
+HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO"
+# Recusas de token antes da abertura que não podem prender cota (viram LOCAL_REJECTED, sem HTTP de abertura).
+LOCAL_TOKEN_REJECTIONS = frozenset({"RFB_TOKEN_RECUSADO", "RFB_CREDENCIAL_INDISPONIVEL"})
 RECORD_ATTEMPTS = 3
 DOWNLOAD_WINDOW_SECONDS = 48 * 3600
 DOWNLOAD_RETRY_MIN = 60
@@ -69,6 +85,7 @@ class SyncWorker:
         self, store: Persistence, rfb: RfbClient, worker_id: str, lease_seconds: int = LEASE_SECONDS,
         jitter: Jitter = system_jitter, downloader: ObjectDownloader | None = None,
         catalog: FeedCatalog | None = None, raw_store: RawStore | None = None, environment: str | None = None,
+        kinds: list[str] | None = None,
     ):
         self.store = store
         self.rfb = rfb
@@ -80,6 +97,7 @@ class SyncWorker:
         self.raw_store = raw_store
         # SPEC 02D (D1): o worker só reclama jobs do seu ambiente; jobs demo nunca vão à Receita real.
         self.environment = environment
+        self.kinds = list(kinds or WORKER_KINDS)
 
     def _log(self, action: str, job_id: str, code: str = "-") -> str:
         logger.info("sync_worker action=%s job=%s code=%s", action, job_id, code)
@@ -87,12 +105,14 @@ class SyncWorker:
 
     async def run_once(self) -> str | None:
         """Um passo. None quando não há job elegível (nunca espera ativamente)."""
-        job = await self.store.claim_job(self.worker_id, WORKER_KINDS, self.lease_seconds,
+        job = await self.store.claim_job(self.worker_id, self.kinds, self.lease_seconds,
                                          environment=self.environment)
         if job is None:
             return None
         lease = job.lease()
         try:
+            if job.kind == "RFB_TOKEN_TEST":
+                return await self._token_test(job, lease)
             return await self._step(job, lease)
         except QuotaExhausted:
             return self._log("cota_esgotada", job.id)
@@ -100,6 +120,35 @@ class SyncWorker:
             if error.code == "LEASE_LOST":
                 return self._log("lease_perdido", job.id, error.code)
             return self._log("conflito", job.id, error.code)
+
+    def _confirmation_expired(self, job: ClaimedJob) -> bool:
+        """Modo real: confirmação humana vale 15 min. updatedAt do claim e createdAt vêm do relógio do banco."""
+        if job.environment == "demo":
+            return False
+        return (job.updatedAt - job.createdAt).total_seconds() > CONFIRMATION_SECONDS
+
+    @staticmethod
+    def _credential_ref(job: ClaimedJob) -> str:
+        value = job.payload.get("credentialRef")
+        return value if isinstance(value, str) else ""
+
+    async def _token_test(self, job: ClaimedJob, lease: JobLease) -> str:
+        """Um pedido de token (ou reuso do token vigente). Desfecho no result: código, status HTTP e `error` OAuth."""
+        if self._confirmation_expired(job):
+            await self.store.complete_job(lease, {"codigo": "CONFIRMACAO_EXPIRADA"})
+            return self._log("teste_expirado", job.id, "CONFIRMACAO_EXPIRADA")
+        try:
+            await self.rfb.token(self._credential_ref(job))
+        except TokenError as error:
+            result: dict[str, Any] = {"codigo": error.code}
+            if error.http_status is not None:
+                result["httpStatus"] = error.http_status
+            if error.oauth_error is not None:
+                result["erroOauth"] = error.oauth_error
+            await self.store.complete_job(lease, result)
+            return self._log("teste_falhou", job.id, error.code)
+        await self.store.complete_job(lease, {"codigo": "OK"})
+        return self._log("teste_ok", job.id, "OK")
 
     async def _step(self, job: ClaimedJob, lease: JobLease) -> str:
         view = await self.store.get_sync(job.id, job.environment, job.baseCnpj)
@@ -134,12 +183,16 @@ class SyncWorker:
         feed = job.payload.get("feed")
         return feed if isinstance(feed, str) and feed in FEED_PATHS else None
 
-    async def _token(self, job: ClaimedJob, lease: JobLease) -> str | None:
+    async def _token(self, job: ClaimedJob, lease: JobLease, opening: bool = False) -> str | None:
         try:
-            return await self.rfb.token()
+            return await self.rfb.token(self._credential_ref(job))
         except TokenError as error:
-            # Cota de token, renovação em voo ou endpoint indisponível: retentável; credencial recusada: terminal.
-            await self.store.fail_job(lease, error.code, error.retryable)
+            if opening and not error.retryable and error.code in LOCAL_TOKEN_REJECTIONS:
+                # SPEC 06D: antes só falhava o job e a solicitação ficava SOLICITADA ocupando a cota pendente.
+                await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode=error.code))
+            else:
+                # Cota de token, renovação em voo, cofre ou endpoint indisponível: retentável.
+                await self.store.fail_job(lease, error.code, error.retryable)
             self._log("sem_token", job.id, error.code)
             return None
 
@@ -152,8 +205,12 @@ class SyncWorker:
             # D11: job enfileirado antes da 02D com raiz alfanumérica: recusado sem HTTP e sem reservar cota.
             await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode="RAIZ_NAO_SUPORTADA_RFB"))
             return self._log("raiz_nao_suportada", job.id, "RAIZ_NAO_SUPORTADA_RFB")
+        if self._confirmation_expired(job):
+            # SPEC 06D: confirmação humana vencida (inclusive cota esgotada até o dia seguinte): zero requisição.
+            await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode="CONFIRMACAO_EXPIRADA"))
+            return self._log("confirmacao_expirada", job.id, "CONFIRMACAO_EXPIRADA")
         # Token antes da intenção: falha aqui nunca deixa a solicitação em ABRINDO.
-        token = await self._token(job, lease)
+        token = await self._token(job, lease, opening=True)
         if token is None:
             return "sem_token"
         await self.store.open_intent(lease)
@@ -242,6 +299,13 @@ class SyncWorker:
         await self._record(lease, TransitionIn(outcome="DOWNLOAD_EXPIRED", errorCode=code))
         return self._log("download_expirado", job_id, code)
 
+    async def _wait_host(self, job: ClaimedJob, lease: JobLease, host: str | None) -> str:
+        """SPEC 06D: host do armazenamento fora da lista. Só o hostname é gravado; a URL assinada é descartada."""
+        await self._record(lease, TransitionIn(
+            outcome="DOWNLOAD_RETRY", errorCode=HOST_NOT_CONFIRMED, delaySeconds=HOST_WAIT_SECONDS, downloadHost=host,
+        ))
+        return self._log("aguarda_host", job.id, HOST_NOT_CONFIRMED)
+
     async def _download(self, job: ClaimedJob, lease: JobLease, view: SyncView) -> str:
         ready = view.ticket is not None and self.downloader is not None
         ready = ready and self.catalog is not None and self.raw_store is not None
@@ -250,11 +314,14 @@ class SyncWorker:
                 outcome="DOWNLOAD_REJECTED", errorCode="RFB_SITUACAO_INCONSISTENTE",
             ))
             return self._log("download_inconsistente", job.id)
+        if view.downloadElapsedSeconds is not None and view.downloadElapsedSeconds >= DOWNLOAD_WINDOW_SECONDS:
+            return await self._expire_download(lease, "RFB_DOWNLOAD_PRAZO_EXCEDIDO", job.id)
+        if view.downloadHost is not None and view.downloadHost not in self.downloader.allowed_hosts:
+            # Host já conhecido e ainda não confirmado: nenhuma nova chamada à Receita até a configuração mudar.
+            return await self._wait_host(job, lease, None)
         token = await self._token(job, lease)
         if token is None:
             return "sem_token"
-        if view.downloadElapsedSeconds is not None and view.downloadElapsedSeconds >= DOWNLOAD_WINDOW_SECONDS:
-            return await self._expire_download(lease, "RFB_DOWNLOAD_PRAZO_EXCEDIDO", job.id)
         try:
             link = await self.rfb.download_link(view.ticket, token)
         except RfbDownloadError as error:
@@ -271,6 +338,13 @@ class SyncWorker:
                     ))
                     return self._log("download_inconsistente", job.id)
             return await self._download_retry(job, lease, error.code)
+        host = _link_host(link.url)
+        if host is None:
+            await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode="DESTINO_INVALIDO"))
+            return self._log("download_rejeitado", job.id, "DESTINO_INVALIDO")
+        if host not in self.downloader.allowed_hosts:
+            # Checagem antes de downloader.fetch: zero GET ao objeto fora da lista.
+            return await self._wait_host(job, lease, host)
         try:
             data = await self.downloader.fetch(link)
         except DownloadFailure as error:
@@ -344,6 +418,15 @@ class SyncWorker:
         raise AssertionError("inalcançável")  # pragma: no cover
 
 
+def _link_host(url: str) -> str | None:
+    """Hostname do link em minúsculas se casar com o padrão do CHECK; senão None (a URL nunca é gravada nem logada)."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return None
+    return host if DOWNLOAD_HOST.fullmatch(host) and len(host) <= 253 else None
+
+
 def _polls(checkpoint: dict[str, Any] | None) -> int:
     value = (checkpoint or {}).get("polls", 0)
     return value if type(value) is int and 0 <= value < 10_000 else 0
@@ -366,23 +449,29 @@ async def serve(worker: SyncWorker, idle_seconds: float, stop: asyncio.Event) ->
                 await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
 
 
+def build_worker(store: Persistence, components: RfbComponents, identity: str) -> SyncWorker:
+    kinds = WORKER_KINDS if components.environment == "demo" else REAL_WORKER_KINDS
+    return SyncWorker(
+        store, components.client, identity, downloader=components.downloader, catalog=build_feed_catalog(),
+        raw_store=build_raw_store(), environment=components.environment, kinds=kinds,
+    )
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     idle = float(os.getenv("CBS_WORKER_IDLE_SECONDS", "5"))
     store = Persistence()
     identity = worker_id()
     components = build_rfb(reservations=store, holder=identity)
-    worker = SyncWorker(
-        store, components.client, identity, downloader=components.downloader,
-        catalog=build_feed_catalog(), raw_store=build_raw_store(), environment=components.environment,
-    )
+    worker = build_worker(store, components, identity)
 
     async def run() -> None:
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signum, stop.set)
-        logger.info("sync_worker action=iniciado kinds=SYNC_FEED environment=%s", components.environment)
+        logger.info("sync_worker action=iniciado kinds=%s environment=%s", ",".join(worker.kinds),
+                    components.environment)
         await serve(worker, idle, stop)
 
     asyncio.run(run())

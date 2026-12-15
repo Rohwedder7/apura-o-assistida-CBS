@@ -12,7 +12,7 @@ export const CAPABILITY_LABEL: Record<Capability, string> = {
   "fiscal.view": "Consultar conciliações e relatórios",
   "companies.view": "Consultar empresas",
   "companies.create": "Cadastrar empresas",
-  "apiKeys.manage": "Criar e revogar chaves de API",
+  "apiKeys.manage": "Gerenciar credenciais da Receita e consultas no ambiente real",
   "users.manage": "Criar usuários",
   "system.view": "Consultar o estado do sistema",
 };

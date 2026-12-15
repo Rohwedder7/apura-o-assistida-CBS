@@ -169,8 +169,8 @@ class MissingLinkOnce(RfbClient):
         self.base = base
         self.not_found = 0
 
-    async def token(self):
-        return await self.base.token()
+    async def token(self, credential_ref):
+        return await self.base.token(credential_ref)
 
     async def status(self, ticket, token):
         return await self.base.status(ticket, token)
@@ -656,7 +656,7 @@ class FailingTokens:
     def __init__(self, error):
         self.error = error
 
-    async def token(self):
+    async def token(self, credential_ref=None):
         raise self.error
 
 

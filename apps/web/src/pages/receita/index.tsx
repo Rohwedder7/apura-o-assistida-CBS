@@ -1,0 +1,210 @@
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
+import { Check, CircleDot, CircleHelp, Clock, FlaskConical, ShieldAlert, X } from "lucide-react";
+import { z } from "zod";
+import { ConfirmRootDialog } from "@/components/confirm-root-dialog";
+import { PageHeader } from "@/components/page-header";
+import { EmptyState, ErrorState, LoadingState } from "@/components/states";
+import { Button } from "@/components/ui/button";
+import { Alert, Badge, type BadgeTone, Panel } from "@/components/ui/card";
+import { Field, Label, Select } from "@/components/ui/input";
+import { api, ApiError, type Company, companySchema } from "@/lib/api";
+import { formatCnpj } from "@/lib/format";
+import {
+  type AmbienteReal, ambienteReal, classifyQuery, cofreLabel, type Consulta, createQuery, feedLabel, fetchCredential, fetchStatus, isActive, isNumericRoot,
+  listQueries, newKey, situacaoLabel, type Phase, POLL_MS, REAL_FEED_LABEL, REAL_FEEDS, type RealFeed, refusal, type RfbStatus, rootOf,
+} from "@/lib/receita";
+import { Link } from "@/lib/router";
+import { type Resource, useResource } from "@/lib/use-resource";
+
+const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
+const PHASE_TONE: Record<Phase, BadgeTone> = { andamento: "info", sucesso: "success", falha: "danger", incerta: "warning", aguardando: "warning" };
+const PHASE_ICON = { andamento: CircleDot, sucesso: Check, falha: X, incerta: CircleHelp, aguardando: Clock } as const;
+const asApiError = (failure: unknown) => failure instanceof ApiError ? failure : new ApiError(0, "Falha inesperada. Tente novamente.");
+
+export default function ReceitaProducaoPage() {
+  const status = useResource((signal) => fetchStatus(signal), []);
+  const companies = useResource((signal) => api("GET", "/companies", z.array(companySchema), undefined, signal), []);
+  const [companyId, setCompanyId] = useState<string>();
+  const selectId = useId();
+  const company = companies.data?.find((item) => item.id === companyId) ?? companies.data?.[0];
+  // SPEC 06E: o selo e os textos vêm do ambiente informado pelo servidor; sem resposta, nada de "produção".
+  const ambiente = ambienteReal(status.data?.ambiente);
+  const AmbienteIcon = status.data?.ambiente === "producao" ? ShieldAlert : FlaskConical;
+
+  return <>
+    <PageHeader title="Receita Federal"
+      badges={status.data && <Badge tone={ambiente.tom}><AmbienteIcon size={12} aria-hidden />{ambiente.selo}</Badge>}
+      description={`Consultas à Receita Federal no ambiente ativo da instalação, sempre disparadas por você e confirmadas pela raiz do CNPJ. ${status.data ? ambiente.descricao : ""} O worker envia; esta tela só registra e acompanha.`} />
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
+      <ModeStatus resource={status} />
+      {companies.loading && !companies.data && <LoadingState label="Carregando empresas" />}
+      {companies.error && <ErrorState error={companies.error} onRetry={companies.retry} />}
+      {companies.data && companies.data.length === 0 && <EmptyState title="Nenhuma empresa cadastrada"
+        action={<Link to="/configuracoes/empresas" className="text-sm font-medium text-brand underline underline-offset-4">Cadastrar empresa</Link>}>
+        Cadastre a empresa e a credencial da Receita antes de consultar.
+      </EmptyState>}
+      {company && <div className="grid gap-1.5 sm:max-w-md">
+        <Label htmlFor={selectId}>Empresa</Label>
+        <Select id={selectId} value={company.id} onChange={(event) => setCompanyId(event.target.value)}>
+          {companies.data!.map((item) => <option key={item.id} value={item.id}>{item.legalName} · {formatCnpj(item.cnpj)}</option>)}
+        </Select>
+      </div>}
+      {company && status.data && <CompanyArea key={company.id} company={company} modoReal={status.data.modoReal} ambiente={status.data.ambiente}
+        aberturas={status.data.aberturasPorDia} hostConfigurado={status.data.downloadHostConfigurado} />}
+    </div>
+  </>;
+}
+
+function ModeStatus({ resource }: { resource: Resource<RfbStatus> }) {
+  if (resource.loading && !resource.data) return <LoadingState label="Consultando o modo real" lines={2} />;
+  if (resource.error) return <ErrorState title="Não foi possível consultar o modo real" error={resource.error} onRetry={resource.retry} />;
+  const data = resource.data;
+  if (!data) return null;
+  return <Panel title="Situação da instalação" headingId="situacao-heading">
+    <dl className="m-0 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-5">
+      <Item term="Modo real">{data.modoReal ? <Badge tone="info">Ligado</Badge> : <Badge tone="neutral">Desligado</Badge>}</Item>
+      <Item term="Ambiente da Receita">{ambienteReal(data.ambiente).nome}</Item>
+      <Item term="Cofre">{data.cofre === "OK" ? <Badge tone="success"><Check size={12} aria-hidden />{cofreLabel.OK}</Badge>
+        : <Badge tone="warning"><X size={12} aria-hidden />{cofreLabel[data.cofre]}</Badge>}</Item>
+      <Item term="Limites"><span className="tabular">{data.aberturasPorDia} aberturas por dia e fonte · {data.tokensPorHora} tokens por hora</span></Item>
+      <Item term="Host do arquivo">{data.downloadHostConfigurado ? "Confirmado na configuração" : "Não confirmado (nada é baixado)"}</Item>
+    </dl>
+    {!data.modoReal && <Alert tone="info" className="mt-4">Modo real desligado nesta instalação: nada pode ser enviado à Receita. O roteiro para ligar está em docs/CONEXAO-RFB.md.</Alert>}
+    {data.modoReal && data.cofre !== "OK" && <Alert tone="warning" className="mt-4">Cofre {cofreLabel[data.cofre].toLowerCase()}: o worker não consegue ler a credencial. As consultas ficam na fila até o cofre voltar.</Alert>}
+  </Panel>;
+}
+
+function CompanyArea({ company, modoReal, ambiente, aberturas, hostConfigurado }: {
+  company: Company; modoReal: boolean; ambiente: AmbienteReal | null; aberturas: number; hostConfigurado: boolean;
+}) {
+  const info = ambienteReal(ambiente);
+  const credential = useResource((signal) => fetchCredential(company.id, signal), [company.id]);
+  const queries = useResource((signal) => listQueries(company.id, signal), [company.id]);
+  const [feed, setFeed] = useState<RealFeed>("DEBITOS");
+  const [dialog, setDialog] = useState(false);
+  const [key, setKey] = useState(newKey);
+  const [busy, setBusy] = useState(false);
+  const [dialogError, setDialogError] = useState<ApiError>();
+  const [created, setCreated] = useState<string>();
+  const root = rootOf(company.cnpj);
+  const numeric = isNumericRoot(root);
+  const hasCredential = credential.data?.situacao === "ATIVA";
+  const items = queries.data?.itens ?? [];
+  const active = isActive(items);
+  const { retry } = queries;
+
+  // Polling local de 15 s só enquanto houver consulta em andamento e a página estiver aberta (reagenda a cada carga).
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(retry, POLL_MS);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, queries.data]);
+
+  function review(event: FormEvent) {
+    event.preventDefault();
+    setKey(newKey()); setDialogError(undefined); setCreated(undefined); setDialog(true);
+  }
+
+  async function confirm(typed: string) {
+    setBusy(true); setDialogError(undefined);
+    try {
+      const result = await createQuery(company.id, feed, typed, key);
+      setCreated(result.reused ? "Esta confirmação já tinha sido registrada; nada novo foi enviado." : `Consulta de ${REAL_FEED_LABEL[feed].toLowerCase()} registrada. O worker vai enviá-la à Receita.`);
+      setDialog(false);
+      retry();
+    } catch (failure) {
+      setDialogError(asApiError(failure));
+    } finally { setBusy(false); }
+  }
+
+  const blocked = !modoReal ? "O modo real está desligado." : !numeric ? "A Receita só aceita raiz numérica de 8 dígitos."
+    : credential.data && !hasCredential ? "Esta empresa não tem credencial ativa." : undefined;
+
+  return <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start">
+    <Panel title="Nova consulta" headingId="nova-consulta-heading" description={`${company.legalName} · raiz ${root}`}>
+      {credential.error && <ErrorState embedded className="-m-gutter mb-4" error={credential.error} onRetry={credential.retry} />}
+      <form noValidate onSubmit={review} className="grid gap-4">
+        <div className="grid gap-1.5">
+          <p className="m-0 text-sm font-medium">Ambiente</p>
+          <p className="m-0 text-sm text-muted-foreground">{info.nome} · definido na instalação</p>
+        </div>
+        <Field label="Fonte" hint={`Até ${aberturas} aberturas por dia para cada fonte desta credencial.`}>
+          {(props) => <Select {...props} value={feed} onChange={(event) => setFeed(event.target.value as RealFeed)}>
+            {REAL_FEEDS.map((item) => <option key={item} value={item}>{REAL_FEED_LABEL[item]}</option>)}
+          </Select>}
+        </Field>
+        <div className="grid gap-2">
+          <Button type="submit" disabled={Boolean(blocked) || credential.loading}>Revisar e confirmar</Button>
+          {blocked && <p className="m-0 text-[13px] text-muted-foreground">{blocked}{" "}
+            {credential.data && !hasCredential && <Link to={`/configuracoes/chaves?empresa=${company.id}`} className="font-medium text-brand underline underline-offset-4">Cadastrar credencial</Link>}</p>}
+        </div>
+      </form>
+      {created && <Alert tone="success" className="mt-4">{created}</Alert>}
+    </Panel>
+    <Panel title="Consultas desta empresa" headingId="consultas-heading"
+      description={active ? `Atualiza a cada ${POLL_MS / 1000} s enquanto houver consulta em andamento e esta página estiver aberta.` : "Sem consulta em andamento."}
+      actions={<Button variant="outline" size="sm" onClick={retry} disabled={queries.loading}>{queries.loading ? "Atualizando…" : "Atualizar"}</Button>}>
+      {queries.loading && !queries.data && <LoadingState label="Carregando consultas" />}
+      {queries.error && <ErrorState embedded className="-m-gutter" error={queries.error} onRetry={retry} />}
+      {queries.data && items.length === 0 && <EmptyState embedded className="-m-gutter" title={`Nenhuma consulta em ${info.nome} para esta empresa`}>
+        Escolha a fonte e selecione Revisar e confirmar.
+      </EmptyState>}
+      {items.length > 0 && <ul className="m-0 grid list-none gap-0 p-0">
+        {items.map((item, index) => <QueryItem key={item.jobId} item={item} ambiente={ambiente} root={root} hostConfigurado={hostConfigurado} first={index === 0} />)}
+      </ul>}
+    </Panel>
+    <ConfirmRootDialog open={dialog} title={`Abrir consulta na Receita · ${info.nome}`} root={root}
+      confirmLabel={`Abrir consulta de ${REAL_FEED_LABEL[feed].toLowerCase()}`} busy={busy}
+      onClose={() => setDialog(false)} onConfirm={(typed) => void confirm(typed)}
+      error={dialogError && <Failure error={dialogError} />}>
+      <dl className="m-0 grid gap-2 text-sm">
+        <Item term="Empresa">{company.legalName} · {formatCnpj(company.cnpj)}</Item>
+        <Item term="Ambiente">{info.nome}</Item>
+        <Item term="Fonte">{REAL_FEED_LABEL[feed]}</Item>
+        <Item term="Cota">Usa 1 das {aberturas} aberturas do dia desta fonte. Não é repetida automaticamente se o resultado for incerto.</Item>
+        <Item term="Prazo">A confirmação vale 15 minutos; se o worker não começar nesse prazo, nada é enviado.</Item>
+      </dl>
+    </ConfirmRootDialog>
+  </div>;
+}
+
+function QueryItem({ item, ambiente, root, hostConfigurado, first }: {
+  item: Consulta; ambiente: AmbienteReal | null; root: string; hostConfigurado: boolean; first: boolean;
+}) {
+  const state = classifyQuery(item, ambiente);
+  const Icon = PHASE_ICON[state.phase];
+  return <li className={first ? "grid gap-2 pb-4" : "grid gap-2 border-t border-regua py-4"}>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="font-semibold">{feedLabel(item.feed)}</span>
+      <Badge tone={PHASE_TONE[state.phase]}><Icon size={12} aria-hidden />{state.label}</Badge>
+      {item.solicitadaEm && <span className="text-[13px] text-muted-foreground tabular">solicitada {dateTime.format(new Date(item.solicitadaEm))}</span>}
+    </div>
+    <p className="m-0 text-sm text-muted-foreground">{state.description}{" "}
+      {item.ingestao.estado === "PROMOVIDA" && ambiente && <Link to={`/relatorios?raiz=${root}&ambiente=${ambiente}`}
+        className="font-medium text-brand underline underline-offset-4">Abrir em Relatórios</Link>}</p>
+    <dl className="m-0 grid gap-x-6 gap-y-1 text-[13px] sm:grid-cols-3">
+      <Item term="Situação na Receita">{situacaoLabel(item.situacao)}</Item>
+      <Item term="Tentativas do worker"><span className="tabular">{item.tentativas ?? "—"}</span></Item>
+      <Item term="Atualizada"><span className="tabular">{dateTime.format(new Date(item.atualizadaEm))}</span></Item>
+    </dl>
+    {item.aguardandoHost && <Alert tone="warning" bodyClassName="grid gap-1">
+      <span>Host do arquivo informado pela Receita: <code className="font-mono" translate="no">{item.downloadHost ?? "não informado"}</code></span>
+      {item.prazoDownloadAte && <span>Prazo para baixar: até <span className="tabular">{dateTime.format(new Date(item.prazoDownloadAte))}</span> (48 h após a conclusão).</span>}
+      <span className="font-normal">Para liberar, inclua este host em CBS_RFB_DOWNLOAD_HOSTS e reinicie o rfb-worker (docs/CONEXAO-RFB.md). {hostConfigurado ? "Há host confirmado, mas não este." : ""}</span>
+    </Alert>}
+    {item.erro && <p className="m-0 text-[13px] text-destructive">Código <code className="font-mono" translate="no">{item.erro.code}</code></p>}
+  </li>;
+}
+
+function Failure({ error }: { error: ApiError }) {
+  const known = refusal(error);
+  return <span className="grid gap-1">
+    <span>{known ? `${known.title}. ${known.text}` : error.message}</span>
+    {error.correlationId && <span className="text-[13px] font-normal">Protocolo para suporte: <code className="font-mono">{error.correlationId}</code></span>}
+  </span>;
+}
+
+function Item({ term, children }: { term: string; children: ReactNode }) {
+  return <div className="grid gap-0.5"><dt className="text-[13px] text-muted-foreground">{term}</dt><dd className="m-0">{children}</dd></div>;
+}

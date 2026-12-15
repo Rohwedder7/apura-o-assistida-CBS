@@ -23,6 +23,8 @@ const DOWNLOAD_RETRY_MIN = 60;
 const DOWNLOAD_RETRY_MAX = 900;
 const BUCKET_GRACE_SECONDS = 60;
 const TZ_SHAPE = /^[A-Za-z0-9_+/-]{1,64}$/;
+/** Mesmo padrão do CHECK de "SyncRequest"."downloadHost" (migration 202612110001). */
+export const DOWNLOAD_HOST = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$";
 
 /** Valida o fuso (IANA, conhecido pelo runtime) e o limite diário (1..4, teto do CHECK). Lança no boot. */
 export function validateQuota(options: QuotaOptions): QuotaOptions {
@@ -74,7 +76,7 @@ const OUTCOMES = [
 type Outcome = typeof OUTCOMES[number];
 const OPTIONAL_FIELDS = [
   "ticket", "etaSeconds", "delaySeconds", "retryAfterSeconds", "situacao", "errorCode", "remoteErrorCode",
-  "rejectionPath", "rejectedSha256",
+  "rejectionPath", "rejectedSha256", "downloadHost",
 ] as const;
 type OptionalField = typeof OPTIONAL_FIELDS[number];
 
@@ -94,6 +96,8 @@ const transitionBody = {
     // SPEC 02D: caminho JSON seguro do erro e hash do bruto recusado (só DOWNLOAD_REJECTED).
     rejectionPath: { type: "string", maxLength: 256, pattern: "^(/[A-Za-z0-9_-]{1,64}){1,16}$" },
     rejectedSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+    // SPEC 06D: só o hostname validado do link (minúsculo, sem porta); a URL assinada nunca chega aqui.
+    downloadHost: { type: "string", maxLength: 253, pattern: DOWNLOAD_HOST },
   },
 } as const;
 
@@ -108,13 +112,17 @@ const OUTCOME_FIELDS: Record<Outcome, { required: OptionalField[]; optional?: Op
   SITUACAO_ERRO: { required: ["errorCode"], optional: ["remoteErrorCode"] },
   SITUACAO_EXPIRADA: { required: [] },
   DEADLINE_EXCEEDED: { required: [] },
-  DOWNLOAD_RETRY: { required: ["errorCode", "delaySeconds"] },
+  DOWNLOAD_RETRY: { required: ["errorCode", "delaySeconds"], optional: ["downloadHost"] },
   DOWNLOAD_REJECTED: { required: ["errorCode"], optional: ["rejectionPath", "rejectedSha256"] },
   DOWNLOAD_EXPIRED: { required: ["errorCode"] },
   LOCAL_REJECTED: { required: ["errorCode"] },
 };
 
 const OPENING = ["ABRINDO"];
+/** SPEC 06D: recusas locais terminais antes de qualquer HTTP de abertura (não reservam nem prendem cota). */
+const LOCAL_REJECTIONS: ReadonlySet<string> = new Set([
+  "RAIZ_NAO_SUPORTADA_RFB", "RFB_TOKEN_RECUSADO", "RFB_CREDENCIAL_INDISPONIVEL", "CONFIRMACAO_EXPIRADA",
+]);
 const POLLING = ["PENDENTE", "EM_PROCESSAMENTO"];
 
 const idParams = { type: "object", required: ["jobId"], properties: { jobId: uuid } } as const;
@@ -133,7 +141,7 @@ interface LeaseIn { leaseOwner: string; version: number }
 interface TransitionIn extends LeaseIn {
   outcome: Outcome; ticket?: string; etaSeconds?: number; delaySeconds?: number; retryAfterSeconds?: number;
   situacao?: "PENDENTE" | "EM_PROCESSAMENTO"; errorCode?: string; remoteErrorCode?: string;
-  rejectionPath?: string; rejectedSha256?: string;
+  rejectionPath?: string; rejectedSha256?: string; downloadHost?: string;
 }
 interface Bucket { environment: string; credentialRef: string; feed: string }
 interface BucketStats {
@@ -143,7 +151,7 @@ interface BucketStats {
 interface ViewRow {
   requestId: string; jobId: string; environment: string; baseCnpj: string; feed: string; state: string;
   ticket: string | null; etaSeconds: number | null; errorCode: string | null; remoteErrorCode: string | null;
-  rejectionPath: string | null; rejectedSha256: string | null;
+  rejectionPath: string | null; rejectedSha256: string | null; downloadHost: string | null;
   remoteOpenedAt: Date | null;
   concludedAt: Date | null; elapsedSeconds: number | null; downloadElapsedSeconds: number | null;
   nextAttemptAt: Date | null; updatedAt: Date; jobState: string; attempts: number;
@@ -214,7 +222,7 @@ function nextEligible(stats: BucketStats, used: number, limit: number): Date | n
 const VIEW = Prisma.sql`
   SELECT s."id"::text AS "requestId", j."id"::text AS "jobId", s."environment", s."baseCnpj", s."feed"::text AS "feed",
     s."state", s."ticket", s."etaSeconds", s."errorCode", s."remoteErrorCode", s."rejectionPath",
-    s."rejectedSha256", s."remoteOpenedAt", s."concludedAt",
+    s."rejectedSha256", s."downloadHost", s."remoteOpenedAt", s."concludedAt",
     CASE WHEN s."remoteOpenedAt" IS NULL THEN NULL
       ELSE floor(extract(epoch from (now() - s."remoteOpenedAt")))::int END AS "elapsedSeconds",
     CASE WHEN s."concludedAt" IS NULL THEN NULL
@@ -410,6 +418,7 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
             "remoteErrorCode" = COALESCE(${body.remoteErrorCode ?? null}::text, "remoteErrorCode"),
             "rejectionPath" = COALESCE(${body.rejectionPath ?? null}::text, "rejectionPath"),
             "rejectedSha256" = COALESCE(${body.rejectedSha256 ?? null}::text, "rejectedSha256"),
+            "downloadHost" = COALESCE(${body.downloadHost ?? null}::text, "downloadHost"),
             "nextAttemptAt" = CASE WHEN ${plan.nextSeconds}::int IS NULL THEN NULL
               ELSE now() + make_interval(secs => ${plan.nextSeconds}::int) END,
             "updatedAt" = now()
@@ -550,11 +559,12 @@ function planTransition(body: TransitionIn): Plan {
         job: fail(body.errorCode!),
       };
     case "LOCAL_REJECTED":
-      // SPEC 02D (D11): recusa local antes de qualquer HTTP (raiz não numérica). Sem reserva de cota envolvida.
-      if (body.errorCode !== "RAIZ_NAO_SUPORTADA_RFB") throw new JobRejection(400, "INVALID");
+      // SPEC 02D (D11) e 06D: recusa local antes de qualquer HTTP de abertura (raiz não numérica, credencial recusada
+      // ou indisponível, confirmação vencida). Sem reserva de cota envolvida; tira a solicitação de SOLICITADA.
+      if (!LOCAL_REJECTIONS.has(body.errorCode!)) throw new JobRejection(400, "INVALID");
       return {
-        ...none, from: ["SOLICITADA", "COTA_ESGOTADA"], state: "ERRO", errorCode: body.errorCode,
-        job: fail(body.errorCode),
+        ...none, from: ["SOLICITADA", "COTA_ESGOTADA"], state: "ERRO", errorCode: body.errorCode!,
+        job: fail(body.errorCode!),
       };
     case "DOWNLOAD_EXPIRED": {
       const localExpiry = body.errorCode === "RFB_DOWNLOAD_PRAZO_EXCEDIDO";

@@ -60,6 +60,9 @@ from cbs.syncs import (
     TransitionIn,
 )
 
+# SPEC 06E (ADR 017): escopo fixo da credencial da Receita no banco e no cofre (não é o ambiente da consulta).
+CREDENTIAL_SCOPE = "producao"
+
 
 class PersistenceError(Exception):
     """Persistência indisponível ou resposta inesperada."""
@@ -198,9 +201,6 @@ class Persistence:
 
     async def list_api_keys(self, company_id: str) -> list[dict[str, Any]]:
         return (await self._call("GET", f"/companies/{company_id}/api-keys"))["keys"]
-
-    async def create_api_key(self, company_id: str, data: dict[str, Any]) -> dict[str, Any]:
-        return await self._call("POST", f"/companies/{company_id}/api-keys", data)
 
     async def revoke_api_key(self, company_id: str, key_id: str) -> None:
         await self._call("DELETE", f"/companies/{company_id}/api-keys/{key_id}")
@@ -577,6 +577,36 @@ class Persistence:
         await self._job_call("rfb_token_outcome", None, "POST",
                              f"/rfb-token/reservations/{UUID(reservation_id)}/outcome",
                              {"outcome": outcome, "holder": holder})
+
+    # ---- SPEC 06D · referência da credencial da Receita (o segredo fica no cofre e nunca passa por aqui). ----
+    # SPEC 06E (ADR 017): `environment` aqui é o ESCOPO da credencial, sempre `producao` (uma credencial serve à
+    # Produção Restrita e à Produção); o ambiente das consultas vai nos jobs e solicitações.
+
+    async def reserve_rfb_credential(
+        self, company_id: str, credential_ref: str, client_id_last4: str, user_id: str,
+    ) -> dict[str, Any]:
+        body = {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE, "credentialRef": credential_ref,
+                "clientIdLast4": client_id_last4, "createdByUserId": str(UUID(user_id))}
+        return await self._call("POST", "/rfb-credentials/reservations", body)
+
+    async def activate_rfb_credential(self, credential_id: str) -> dict[str, Any]:
+        """{credential, orphanRefs}: a ATIVA anterior foi revogada na mesma transação."""
+        return await self._call("POST", f"/rfb-credentials/{UUID(credential_id)}/activate")
+
+    async def discard_rfb_credential(self, credential_id: str) -> dict[str, Any]:
+        return await self._call("POST", f"/rfb-credentials/{UUID(credential_id)}/discard")
+
+    async def active_rfb_credential(self, company_id: str) -> dict[str, Any] | None:
+        """NotFound se a empresa não existe; None se não há credencial ATIVA."""
+        params = {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE}
+        body = await self._call("GET", "/rfb-credentials/active", params=params)
+        credential = body.get("credential") if isinstance(body, dict) else None
+        return credential if isinstance(credential, dict) else None
+
+    async def revoke_rfb_credential(self, company_id: str) -> dict[str, Any]:
+        """NotFound se não há ATIVA."""
+        return await self._call("POST", "/rfb-credentials/revoke",
+                                {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE})
 
 
 def get_persistence() -> Persistence:

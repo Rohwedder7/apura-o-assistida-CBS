@@ -1,6 +1,10 @@
 """Rotas públicas de relatórios (SPEC 05H/05I, ADR 014/015): GET /api/v1/relatorios/{escopos,resumo,documentos[/{docId}]}.
 
-Somente leitura, sessão obrigatória, só o ambiente `demo`, envelope v1. A Receita vem do BANCO, gravada pelo fluxo real
+Somente leitura, sessão obrigatória, envelope v1. Ambientes: `demo` (simulador + SAP sintético) e, SPEC 06E, os
+ambientes reais (`homologacao` = Produção Restrita/QAS, `producao`) só para ADMIN, com a Receita do banco e o lado SAP
+"não disponível" (sem SAP sintético, sem misturar com a demonstração). É leitura do que já foi gravado: não depende do
+modo real nem do ambiente ativo e nunca chama a Receita. `GET /ambientes` é o seletor: demonstração sempre e cada
+ambiente real que já tem lotes (só para ADMIN). A Receita vem do BANCO, gravada pelo fluxo real
 de sincronização (simulador ou Receita -> worker -> /source-batches) e lida pela persistência, com a procedência
 "Receita Federal" persistida; nunca de arquivo. O SAP segue do cenário sintético `fixtures/relatorios` (`sap-rel-1`),
 que também declara o corte do lado SAP. Nenhuma escrita e nenhuma chamada à Receita. Toda resposta traz
@@ -19,11 +23,20 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 
-from cbs.auth import CurrentUser
+from cbs.auth import CurrentUser, UserOut
 from cbs.batches import Environment
 from cbs.envelope import correlation_of, error_response
 from cbs.persistence import Persistence, get_persistence
-from cbs.relatorios import FiltroInvalido, Filtros, Relatorio, contexto, detalhe, documentos, resumo
+from cbs.relatorios import (
+    AMBIENTE_DEMO,
+    FiltroInvalido,
+    Filtros,
+    Relatorio,
+    contexto,
+    detalhe,
+    documentos,
+    resumo,
+)
 from cbs.relatorios_fontes import (
     CacheReceita,
     CenarioSintetico,
@@ -49,8 +62,8 @@ class FontesRelatorio:
         self._receita = FonteReceitaBanco(store, cache=cache)
         self._sap = FonteSapSintetica(directory)
 
-    async def escopos(self) -> dict[str, list[str]]:
-        return await self._receita.escopos()
+    async def escopos(self, ambiente: str = AMBIENTE_DEMO) -> dict[str, list[str]]:
+        return await self._receita.escopos(ambiente)
 
     def _corte_sap(self, base_cnpj: str, pa: str):
         if not ((self.directory or fixtures_relatorios_dir()) / "cenario.json").exists():
@@ -61,10 +74,13 @@ class FontesRelatorio:
     def _lado_sap(self, base_cnpj: str, pa: str):
         return self._corte_sap(base_cnpj, pa), self._sap.carregar(base_cnpj, pa)
 
-    async def relatorio(self, base_cnpj: str, pa: str) -> Relatorio | None:
-        receita = await self._receita.carregar(base_cnpj, pa)
+    async def relatorio(self, base_cnpj: str, pa: str, ambiente: str = AMBIENTE_DEMO) -> Relatorio | None:
+        receita = await self._receita.carregar(base_cnpj, pa, ambiente)
         if receita is None:
             return None
+        if ambiente != AMBIENTE_DEMO:
+            # Ambiente real: nunca o SAP nem o corte do cenário sintético.
+            return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente)
         corte, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
         return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte)
 
@@ -89,9 +105,21 @@ SituacaoQuery = Annotated[Literal[
 IndicadorQuery = Annotated[str | None, Query(pattern=r"^[a-z_]{1,40}$")]
 
 
-def _demo_only(environment: str) -> None:
-    if environment != SUPPORTED_ENVIRONMENT:
+ROTULO_AMBIENTE = {"demo": "Demonstração", "homologacao": "Produção Restrita (QAS)", "producao": "Produção"}
+FONTE_AMBIENTE = {"demo": "Simulador", "homologacao": "Receita Federal", "producao": "Receita Federal"}
+
+
+AMBIENTES_REAIS = ("homologacao", "producao")
+
+
+def _ambiente(environment: str, user: UserOut) -> None:
+    """`demo` para todos; ambientes reais só para ADMIN (risco aceito da 06D até a 06A)."""
+    if environment == SUPPORTED_ENVIRONMENT:
+        return
+    if environment not in AMBIENTES_REAIS:
         raise ValidationFailure("AMBIENTE_NAO_SUPORTADO")
+    if user.role != "ADMIN":
+        raise PermissionError
 
 
 def _log(resultado: str, inicio: float, documentos_: int = 0) -> None:
@@ -99,11 +127,16 @@ def _log(resultado: str, inicio: float, documentos_: int = 0) -> None:
                 int((time.monotonic() - inicio) * 1000))
 
 
-async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str) -> Relatorio | Any:
+async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
+                    user: UserOut) -> Relatorio | Any:
+    try:
+        _ambiente(ambiente, user)
+    except PermissionError:
+        return error_response(request, 403, "FORBIDDEN")
     correlation_of(request)
     inicio = time.monotonic()
     try:
-        relatorio = await fontes.relatorio(base_cnpj, pa)
+        relatorio = await fontes.relatorio(base_cnpj, pa, ambiente)
     except FonteIndisponivel:
         _log("FONTE_INDISPONIVEL", inicio)
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
@@ -114,12 +147,29 @@ async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, p
     return relatorio
 
 
+@router.get("/ambientes")
+async def ambientes(request: Request, user: CurrentUser, fontes: Fontes):
+    """Seletor: demonstração sempre; cada ambiente real só para ADMIN e só quando já tem lotes gravados."""
+    correlation_of(request)
+    lista = [AMBIENTE_DEMO]
+    if user.role == "ADMIN":
+        try:
+            lista.extend([real for real in AMBIENTES_REAIS if await fontes.escopos(real)])
+        except FonteIndisponivel:
+            return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    return {"ambientes": [{"environment": item, "rotulo": ROTULO_AMBIENTE[item], "fonte": FONTE_AMBIENTE[item]}
+                          for item in lista]}
+
+
 @router.get("/escopos")
-async def escopos(request: Request, _user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery):
-    _demo_only(environment)
+async def escopos(request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery):
+    try:
+        _ambiente(environment, user)
+    except PermissionError:
+        return error_response(request, 403, "FORBIDDEN")
     correlation_of(request)
     try:
-        mapa = await fontes.escopos()
+        mapa = await fontes.escopos(environment)
     except FonteIndisponivel:
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
     return {"matrizes": [{"baseCnpj": base, "pas": pas} for base, pas in sorted(mapa.items())]}
@@ -127,13 +177,12 @@ async def escopos(request: Request, _user: CurrentUser, fontes: Fontes, environm
 
 @router.get("/resumo")
 async def resumo_rota(
-    request: Request, _user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
     pa: PaQuery, visao: VisaoQuery, operacao: OperacaoQuery = None, parceiro: ParceiroQuery = None,
     chave: ChaveQuery = None, nota: NotaQuery = None, situacao: SituacaoQuery = None,
 ):
-    _demo_only(environment)
     filtros = Filtros(operacao=operacao, parceiro=parceiro, chave=chave, nota=nota, situacao=situacao)
-    relatorio = await _carregar(request, fontes, base_cnpj, pa)
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         return relatorio
     try:
@@ -144,15 +193,14 @@ async def resumo_rota(
 
 @router.get("/documentos")
 async def documentos_rota(
-    request: Request, _user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
     pa: PaQuery, visao: VisaoQuery, operacao: OperacaoQuery = None, parceiro: ParceiroQuery = None,
     chave: ChaveQuery = None, nota: NotaQuery = None, situacao: SituacaoQuery = None,
     indicador: IndicadorQuery = None, pagina: Annotated[int, Query(ge=1, le=100_000)] = 1,
     tamanho: Annotated[int, Query(ge=1, le=100)] = 10,
 ):
-    _demo_only(environment)
     filtros = Filtros(operacao=operacao, parceiro=parceiro, chave=chave, nota=nota, situacao=situacao)
-    relatorio = await _carregar(request, fontes, base_cnpj, pa)
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         return relatorio
     try:
@@ -164,11 +212,10 @@ async def documentos_rota(
 
 @router.get("/documentos/{doc_id}")
 async def detalhe_rota(
-    request: Request, _user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
     pa: PaQuery, doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")],
 ):
-    _demo_only(environment)
-    relatorio = await _carregar(request, fontes, base_cnpj, pa)
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         return relatorio
     data = detalhe(relatorio, doc_id)

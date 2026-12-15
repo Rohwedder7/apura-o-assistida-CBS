@@ -1,35 +1,58 @@
-# Teste de conexão com a Receita (opt-in). Não altera o worker, que continua simulado e sem saída.
-# CBS_RFB_CRED_DIR é uma pasta FORA do repositório com os arquivos client_id e client_secret.
-# Uso: docs/CONEXAO-RFB.md
+# SPEC 06D/06E (ADR 016/017) · modo real, disparado só pelo usuário na tela. Ambiente padrão: Produção Restrita
+# (homologacao, /prr-apuracao-cbs/v2). Produção só com CBS_RFB_AMBIENTE=producao explícito (scripts/cbs-real.sh). Use junto com compose.cofre.yaml, de
+# preferência por scripts/cbs-real.sh up|down|status. Rodar `docker compose up` só com o compose.yaml recria a API sem
+# cofre e sem modo real (volta à demonstração).
+# Host do arquivo: CBS_RFB_DOWNLOAD_HOSTS fica em download-nao-homologado.invalid até o usuário confirmar o host real
+# (o worker só registra o hostname do link e não baixa nada enquanto ele estiver fora da lista).
 services:
-  rfb-check:
-    profiles: ["rfb-real"]
+  persistence:
+    environment:
+      # Cota oficial: 4 aberturas por dia por credencial e recurso (api-rfb).
+      CBS_QUOTA_DAILY_LIMIT: "4"
+
+  api:
+    environment:
+      CBS_RFB_REAL_UI: "true"
+      CBS_RFB_AMBIENTE: ${CBS_RFB_AMBIENTE:-homologacao}
+      CBS_QUOTA_DAILY_LIMIT: "4"
+      CBS_RFB_DOWNLOAD_HOSTS: ${CBS_RFB_DOWNLOAD_HOSTS:-download-nao-homologado.invalid}
+
+  # Único serviço que lê o cofre e fala com a Receita. Só reclama jobs do ambiente ativo (CBS_RFB_AMBIENTE).
+  rfb-worker:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    entrypoint: ["/app/.venv/bin/python", "-m", "cbs.rfb_check"]
+    command: ["/app/.venv/bin/python", "-m", "cbs.worker"]
+    restart: unless-stopped
     environment:
       CBS_PERSISTENCE_URL: http://persistence:3001
       CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
       CBS_RFB_MODE: real
       CBS_RFB_REAL_ENABLED: "true"
-      # A documentação publicada só descreve o servidor de produção.
-      CBS_RFB_ENVIRONMENT: producao
-      CBS_RFB_BASE_URL: https://api.receitafederal.gov.br/apuracao-cbs/v2
-      CBS_RFB_TOKEN_URL: https://api.receitafederal.gov.br/token
-      CBS_RFB_API_HOSTS: api.receitafederal.gov.br
-      # Host do armazenamento ainda desconhecido: valor que nunca resolve. Este teste não baixa arquivo.
-      CBS_RFB_DOWNLOAD_HOSTS: download-nao-homologado.invalid
+      # SPEC 06E: homologacao (Produção Restrita, padrão) ou producao (escolha explícita). URLs fixas no código.
+      CBS_RFB_AMBIENTE: ${CBS_RFB_AMBIENTE:-homologacao}
+      CBS_RFB_DOWNLOAD_HOSTS: ${CBS_RFB_DOWNLOAD_HOSTS:-download-nao-homologado.invalid}
+      CBS_RFB_DOWNLOAD_MAX_BYTES: "20971520"
       CBS_RFB_TOKEN_AUTH: basic
-      CBS_RFB_CREDENTIAL_REF: ${CBS_RFB_CREDENTIAL_REF:-cred-sintetica-01}
-      CBS_RFB_CLIENT_ID_FILE: /run/rfb/client_id
-      CBS_RFB_CLIENT_SECRET_FILE: /run/rfb/client_secret
+      CBS_RFB_SCHEMA_DIR: /app/contracts/schemas/rfb/oficial
+      CBS_RAW_DIR: /var/lib/cbs/raw
+      CBS_COFRE_ADDR: https://openbao:8200
+      CBS_COFRE_CA_FILE: /run/cbs-cofre/ca/ca.crt
+      CBS_COFRE_APPROLE_DIR: /run/cbs-cofre/approle
+      CBS_WORKER_IDLE_SECONDS: ${CBS_WORKER_IDLE_SECONDS:-5}
     volumes:
-      - ${CBS_RFB_CRED_DIR:?defina a pasta com client_id e client_secret}:/run/rfb:ro
+      - rfb_raw_data:/var/lib/cbs/raw
+      - cofre_worker:/run/cbs-cofre/approle:ro
+      - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/tls/ca.crt:/run/cbs-cofre/ca/ca.crt:ro
     depends_on:
       persistence:
         condition: service_started
-    networks: [interno, egress]
+      cofre-init:
+        condition: service_completed_successfully
+    networks: [interno, cofre, egress]
 
 networks:
   egress: {}
+
+volumes:
+  rfb_raw_data:

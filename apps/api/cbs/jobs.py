@@ -34,7 +34,7 @@ MAX_JSON_BYTES = 64 * 1024
 CORRELATION = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 CODE = re.compile(r"^[A-Z0-9_]{1,64}$")
 
-JobKind = Literal["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION"]
+JobKind = Literal["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST"]
 JobState = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 WorkerId = Annotated[StrictStr, Field(pattern=CORRELATION.pattern)]
 CorrelationId = Annotated[StrictStr, Field(pattern=CORRELATION.pattern)]
@@ -148,7 +148,7 @@ class JobLease(_Strict):
 
 class JobClaimIn(_Strict):
     workerId: WorkerId
-    kinds: list[JobKind] = Field(min_length=1, max_length=3)
+    kinds: list[JobKind] = Field(min_length=1, max_length=4)
     leaseSeconds: LeaseSeconds = 60
     environment: Environment | None = None
     baseCnpj: BaseCnpj | None = None
@@ -245,7 +245,7 @@ ERROR_MESSAGES: dict[str, str] = {
         "Não foi possível confirmar se a Receita aceitou a consulta. Ela não será repetida automaticamente; "
         "verifique com o suporte antes de solicitar de novo."
     ),
-    "AMBIENTE_NAO_SUPORTADO": "Somente o ambiente de demonstração está disponível nesta versão.",
+    "AMBIENTE_NAO_SUPORTADO": "Este ambiente não está disponível nesta implantação.",
     "RFB_REQUISICAO_INVALIDA": "A Receita recusou a solicitação como inválida.",
     "RFB_NAO_AUTORIZADO": "A Receita recusou a credencial ou o acesso a este recurso.",
     # SPEC 02D · erros HTTP publicados e token real (ADR 013).
@@ -257,6 +257,11 @@ ERROR_MESSAGES: dict[str, str] = {
     "RFB_TOKEN_RECUSADO": "A Receita recusou a credencial configurada. Verifique a credencial com o suporte.",
     "RFB_CREDENCIAL_INDISPONIVEL": "A credencial da Receita não está disponível no servidor.",
     "RAIZ_NAO_SUPORTADA_RFB": "A Receita só aceita raiz de CNPJ com 8 dígitos numéricos.",
+    # SPEC 06E · o simulador nunca gera dados para a raiz de uma empresa cadastrada.
+    "RAIZ_DE_EMPRESA_CADASTRADA": (
+        "A demonstração não simula a raiz de uma empresa cadastrada. Use a tela da Receita para consultar o "
+        "ambiente real ou uma raiz sintética da demonstração."
+    ),
     "ARQUIVO_SCHEMA_INCOMPATIVEL": "O arquivo da Receita não segue o schema oficial e ficou em quarentena.",
     "RFB_SITUACAO_ERRO": "A Receita informou erro no processamento da consulta.",
     "RFB_SITUACAO_EXPIRADA": "A consulta expirou na Receita antes da conclusão.",
@@ -313,6 +318,22 @@ ERROR_MESSAGES: dict[str, str] = {
     "RELATORIO_ESCOPO_SEM_DADOS": (
         "Não há dados da Receita Federal para esta matriz e período. Sincronize os feeds de débitos e créditos."),
     "RELATORIO_DOCUMENTO_NAO_ENCONTRADO": "Documento não encontrado neste relatório e escopo.",
+    # SPEC 06D · cofre de credenciais e consulta real em produção.
+    "COFRE_INDISPONIVEL": "O cofre de credenciais está indisponível ou selado. Nada foi gravado; tente novamente.",
+    "COFRE_NAO_CONFIGURADO": "O cofre de credenciais não está configurado nesta instalação.",
+    "MODO_REAL_DESLIGADO": "A consulta real à Receita está desligada nesta instalação.",
+    "SEM_CREDENCIAL": "Cadastre a credencial da Receita desta empresa antes de testar ou consultar.",
+    "CONFIRMACAO_DIVERGENTE": "A raiz digitada não confere com a raiz da empresa selecionada.",
+    "CONFIRMACAO_EXPIRADA": (
+        "A confirmação venceu antes de o worker começar (mais de 15 minutos). Nada foi enviado à Receita; "
+        "confirme de novo."),
+    "EMPRESA_NAO_ENCONTRADA": "Empresa não encontrada.",
+    "TESTE_NAO_ENCONTRADO": "Teste de conexão não encontrado para esta empresa.",
+    "CONSULTA_NAO_ENCONTRADA": "Consulta não encontrada para esta empresa.",
+    "RFB_COFRE_INDISPONIVEL": "O cofre de credenciais não respondeu. A consulta será retomada.",
+    "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO": (
+        "A Receita concluiu a consulta, mas o host do arquivo ainda não foi confirmado na configuração. Nada foi "
+        "baixado."),
 }
 RETRYABLE_CODES = frozenset({"INTERNAL", "QUOTA_EXHAUSTED", "SERVICE_UNAVAILABLE"})
 

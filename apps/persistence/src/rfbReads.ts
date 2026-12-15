@@ -20,6 +20,7 @@ interface SyncRow {
   jobId: string; feed: string; state: string; openedAt: Date; updatedAt: Date; concludedAt: Date | null;
   errorCode: string | null; remoteErrorCode: string | null; rejectionPath: string | null; rejectedSha256: string | null;
   jobState: string; jobErrorCode: string | null; nextAttemptAt: Date | null; resultBatchId: string | null;
+  downloadHost: string | null; attempts: number;
 }
 
 interface FactRow {
@@ -72,7 +73,8 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
     }
     const rows = await prisma.$queryRaw<SyncRow[]>`
       SELECT j."id"::text AS "jobId", s."feed"::text AS "feed", s."state", s."openedAt", s."updatedAt", s."concludedAt",
-        s."errorCode", s."remoteErrorCode", s."rejectionPath", s."rejectedSha256", j."state" AS "jobState",
+        s."errorCode", s."remoteErrorCode", s."rejectionPath", s."rejectedSha256", s."downloadHost", j."attempts",
+        j."state" AS "jobState",
         j."errorCode" AS "jobErrorCode", CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt" END AS "nextAttemptAt",
         CASE WHEN j."state" = 'SUCCEEDED' AND jsonb_typeof(j."result" -> 'batchId') = 'string'
           THEN j."result" ->> 'batchId' END AS "resultBatchId"

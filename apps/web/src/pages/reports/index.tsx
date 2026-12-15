@@ -2,13 +2,14 @@ import { useEffect, useRef } from "react";
 import { DemoBadge } from "@/components/demo-mark";
 import { PageHeader } from "@/components/page-header";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
+import { FlaskConical, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge, Panel } from "@/components/ui/card";
 import { detailFocusPlan } from "@/lib/conciliacoes";
 import { formatPa } from "@/lib/demo";
 import {
-  applyFiltersState, buildRelSearch, changeVisaoState, clearFiltersState, closeDocState, DEFAULT_REL, fetchDetalhe,
-  fetchDocumentos, fetchEscopos, fetchResumo, filtersFormKey, listKey, openDocState, pageState, parseRelSearch, type RelFilters,
+  AMBIENTE_REL_LABEL, applyFiltersState, buildRelSearch, changeAmbienteState, changeVisaoState, clearFiltersState, closeDocState, DEFAULT_REL, fetchDetalhe,
+  fetchAmbientes, fetchDocumentos, fetchEscopos, fetchResumo, filtersFormKey, listKey, openDocState, pageState, parseRelSearch, type RelFilters,
   type RelState, summaryKey, toggleIndicatorState, toggleSituacaoState, VISAO_LABEL, VISOES, type Visao,
 } from "@/lib/relatorios";
 import { navigate, useSearch } from "@/lib/router";
@@ -44,11 +45,23 @@ export default function ReportsPage() {
   // URL fora do formato: normaliza sem nova entrada de histórico.
   useEffect(() => { if (canonical !== search) navigate(`${PATH}${canonical}`, true); }, [canonical, search]);
 
-  const escopos = useResource((signal) => fetchEscopos(signal), []);
-  const resumo = useKeyed(summaryKey(state), (signal) => fetchResumo(state, signal));
-  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal));
+  const demo = state.ambiente === "demo";
+  const ambientes = useResource((signal) => fetchAmbientes(signal), []);
+  const escopos = useResource((signal) => fetchEscopos(state.ambiente, signal), [state.ambiente]);
+  // Ambiente real: a matriz e o PA padrão da demonstração não existem lá; abre no primeiro escopo com lote.
+  const inicial = !demo && escopos.data && !escopos.data.matrizes.some((m) => m.baseCnpj === state.raiz && m.pas.includes(state.pa))
+    ? escopos.data.matrizes.find((m) => m.baseCnpj === state.raiz && m.pas.length) ?? escopos.data.matrizes.find((m) => m.pas.length)
+    : undefined;
+  useEffect(() => {
+    if (inicial) navigate(`${PATH}${buildRelSearch({ ...state, raiz: inicial.baseCnpj, pa: inicial.pas[inicial.pas.length - 1], pagina: 1, doc: undefined })}`, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inicial?.baseCnpj, inicial?.pas.join(",")]);
+  // Achado do navegador (06E): sem esperar o escopo, o ambiente real pedia a matriz padrão da demo (404) antes de redirecionar.
+  const pronto = demo || Boolean(escopos.error) || (escopos.data !== undefined && !inicial);
+  const resumo = useKeyed(summaryKey(state), (signal) => fetchResumo(state, signal), pronto);
+  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal), pronto);
   const doc = state.doc;
-  const detalhe = useKeyed(`${state.raiz}|${state.pa}|${doc ?? ""}`, (signal) => fetchDetalhe(state, doc!, signal), Boolean(doc));
+  const detalhe = useKeyed(`${state.ambiente}|${state.raiz}|${state.pa}|${doc ?? ""}`, (signal) => fetchDetalhe(state, doc!, signal), Boolean(doc));
 
   // Foco: abrir leva ao título do detalhe; fechar (botão ou Voltar do navegador) devolve ao gatilho da mesma linha.
   const detailHeading = useRef<HTMLHeadingElement>(null);
@@ -77,6 +90,9 @@ export default function ReportsPage() {
   const clearFilters = () => go(clearFiltersState(state));
   const setSituacao = (situacao: string) => { go(toggleSituacaoState(state, situacao)); focusById(DOCS_HEADING); };
   const changeVisao = (visao: Visao) => go(changeVisaoState(state, visao));
+  // Seletor de ambiente (SPEC 06E): só aparece com mais de uma opção; um ambiente real só é listado com lotes gravados.
+  const opcoes = ambientes.data?.ambientes ?? [];
+  const mostrarSeletor = opcoes.length > 1 || (opcoes.length === 1 && opcoes[0].environment !== state.ambiente);
   const closeDoc = () => {
     const id = doc;
     pendingTrigger.current = id;
@@ -91,8 +107,27 @@ export default function ReportsPage() {
 
   return <>
     <PageHeader title="Relatórios"
-      badges={<><DemoBadge label="Cenário sintético" /><Badge tone="neutral">Evidência de software, não aprovação fiscal</Badge></>}
-      description="Créditos, débitos, saldo e conciliação Receita × SAP por documento. Cada indicador abre a lista exata de documentos que compõem o valor. A Receita vem dos lotes da Receita Federal gravados no banco pela sincronização; o SAP, de um lote sintético." />
+      badges={<>{demo ? <DemoBadge label="Cenário sintético" />
+        : <Badge tone={state.ambiente === "producao" ? "warning" : "info"}>{state.ambiente === "producao" ? <ShieldAlert size={12} aria-hidden /> : <FlaskConical size={12} aria-hidden />}Receita Federal · {AMBIENTE_REL_LABEL[state.ambiente]}</Badge>}
+        <Badge tone="neutral">Evidência de software, não aprovação fiscal</Badge></>}
+      description={demo
+        ? "Créditos, débitos, saldo e conciliação Receita × SAP por documento. Cada indicador abre a lista exata de documentos que compõem o valor. Na demonstração, o lado Receita vem do simulador (lotes gravados no banco pela sincronização simulada) e o SAP, de um lote sintético."
+        : `Créditos, débitos e saldo por documento com os lotes da Receita Federal (${AMBIENTE_REL_LABEL[state.ambiente]}) gravados no banco. O SAP não está disponível neste ambiente: a conciliação fica pendente e nenhum dado de demonstração é misturado.`} />
+    {mostrarSeletor && <nav aria-label="Ambiente" className="mb-3">
+      <ul className="m-0 flex list-none flex-wrap gap-1 rounded-pill border border-regua bg-folha p-1 sm:inline-flex">
+        {opcoes.map((opcao) => {
+          const next = changeAmbienteState(state, opcao.environment);
+          return <li key={opcao.environment}>
+            <a href={`${PATH}${buildRelSearch(next)}`} aria-current={state.ambiente === opcao.environment ? "page" : undefined}
+              onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); go(next); }}
+              className={cn("inline-flex min-h-9 items-center gap-1.5 rounded-pill px-3.5 text-sm font-medium transition-colors pointer-coarse:min-h-11 motion-reduce:transition-none",
+                state.ambiente === opcao.environment ? "bg-primary text-primary-foreground forced-colors:border-[3px] forced-colors:border-solid" : "text-tinta-2 hover:bg-mesa")}>
+              {opcao.rotulo}<span className="text-xs font-normal">· {opcao.fonte}</span>
+            </a>
+          </li>;
+        })}
+      </ul>
+    </nav>}
     <nav aria-label="Visões" className="mb-4">
       <ul className="m-0 flex list-none flex-wrap gap-1 rounded-pill border border-regua bg-folha p-1 sm:inline-flex">
         {VISOES.map((visao) => <li key={visao}>
@@ -111,13 +146,16 @@ export default function ReportsPage() {
       <ContextStrip state={state} contexto={resumo.data?.contexto} recorte={resumo.data?.recorte} />
       {escopoVazio
         ? <Panel title="Indicadores" headingId="indicadores-heading" bodyClassName="p-0">
-            <EmptyState embedded title="Sem dados da Receita Federal para esta matriz e PA"
-              action={defaultScope ? <Button variant="outline" size="sm" onClick={() => go({ ...DEFAULT_REL, visao: state.visao })}>
+            <EmptyState embedded title={demo ? "Sem dados do simulador para esta matriz e PA" : `Sem dados da Receita Federal (${AMBIENTE_REL_LABEL[state.ambiente]}) para esta matriz e PA`}
+              action={demo && defaultScope ? <Button variant="outline" size="sm" onClick={() => go({ ...DEFAULT_REL, visao: state.visao })}>
                 Ver matriz <span className="font-mono">{DEFAULT_REL.raiz}</span>, PA <span className="tabular">{formatPa(DEFAULT_REL.pa)}</span>
               </Button> : undefined}>
-              Não há lote da Receita Federal no banco com documentos da matriz <span className="font-mono">{state.raiz}</span> no PA{" "}
-              <span className="tabular">{formatPa(state.pa)}</span>. Sincronize os feeds de débitos e créditos em{" "}
-              <a href="/sincronizacoes" className="text-brand underline underline-offset-2">Sincronizações</a>. Nenhum total é exibido.
+              Não há lote no banco com documentos da matriz <span className="font-mono">{state.raiz}</span> no PA{" "}
+              <span className="tabular">{formatPa(state.pa)}</span>{demo ? " neste ambiente de demonstração" : ` em ${AMBIENTE_REL_LABEL[state.ambiente]}`}.{" "}
+              {demo ? <>Sincronize os feeds de débitos e créditos em{" "}
+                <a href="/sincronizacoes" className="text-brand underline underline-offset-2">Sincronizações</a> (simulador).</>
+                : <>Escolha outra matriz ou PA nos filtros, ou consulte a Receita em{" "}
+                <a href="/receita" className="text-brand underline underline-offset-2">Receita Federal</a>.</>} Nenhum total é exibido.
             </EmptyState>
           </Panel>
         : <>
@@ -132,7 +170,7 @@ export default function ReportsPage() {
           <DocumentsPanel state={state} resumo={resumo.data} lista={lista.data} error={lista.error} loading={lista.loading}
             onRetry={lista.retry} onOpen={openDoc} onPage={changePage} onShowAll={showAll} onClear={clearFilters} />
         </>}
-      <RealCoverage state={state} />
+      {demo && <RealCoverage state={state} />}
       <Panel title="Catálogo de relatórios" headingId="catalogo-heading" bodyClassName="p-0"
         description="Só o que tem dado é gerado. O restante aparece com a dependência que falta.">
         <ReportCatalog />

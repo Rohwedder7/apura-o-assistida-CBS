@@ -95,7 +95,7 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
       <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium text-brand">Evidência de origem</summary>
       <dl className="m-0 mt-2 grid gap-x-6 gap-y-2 text-[13px] sm:grid-cols-[11rem_minmax(0,1fr)]">
         <dt className="text-muted-foreground">Procedência</dt>
-        <dd className="m-0">{data.evidencia.receita ? <>{data.evidencia.receita.procedencia.rotulo} · lote <code className="font-mono" title={data.evidencia.receita.loteId}>{data.evidencia.receita.loteId.slice(0, 8)}</code> versão <span className="tabular">{data.evidencia.receita.versao}</span> · gravado no banco em <span className="tabular">{formatInstant(data.evidencia.receita.capturadoEm)}</span></> : "Sem lote da Receita Federal para esta natureza"}</dd>
+        <dd className="m-0">{data.evidencia.receita ? <>{data.evidencia.receita.procedencia.rotulo} · lote <code className="font-mono" title={data.evidencia.receita.loteId}>{data.evidencia.receita.loteId.slice(0, 8)}</code> versão <span className="tabular">{data.evidencia.receita.versao}</span> · gravado no banco em <span className="tabular">{formatInstant(data.evidencia.receita.capturadoEm)}</span></> : `Sem lote para esta natureza (${data.contexto.procedencia.receita.rotulo})`}</dd>
         <dt className="text-muted-foreground">Arquivo do lote</dt>
         <dd className="m-0">{data.evidencia.receita ? <>Formato oficial · esquema <code className="font-mono">{data.evidencia.receita.versaoEsquema}</code> · gerado em <span className="tabular">{formatInstant(data.evidencia.receita.geradoEm)}</span>
           <code className="mt-0.5 block font-mono break-all">{data.evidencia.receita.sha256}</code></> : "Nenhum"}</dd>
@@ -108,7 +108,7 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
           <li key={ponteiro}><code className="font-mono break-all">{ponteiro}</code></li>)}</ul> : "Nenhum"}</dd>
         <dt className="text-muted-foreground">Lote SAP</dt>
         <dd className="m-0">{data.evidencia.sap ? <>Layout <code className="font-mono">{data.evidencia.sap.layout}</code> · corte <span className="tabular">{formatInstant(data.evidencia.sap.corte)}</span> · coluna de apropriação {data.evidencia.sap.homologacaoApropriacao === "SINTETICA" ? "sintética, não homologada" : "não declarada"}
-          <code className="mt-0.5 block font-mono break-all">{data.evidencia.sap.sha256}</code></> : "SAP não importado para este escopo"}</dd>
+          <code className="mt-0.5 block font-mono break-all">{data.evidencia.sap.sha256}</code></> : data.contexto.environment === "demo" ? "SAP não importado para este escopo" : "SAP não disponível neste ambiente"}</dd>
         <dt className="text-muted-foreground">Linhas no lote</dt>
         <dd className="m-0">{data.linhasSap.length ? data.linhasSap.map((linha) => linha.referencia).join(", ") : "Nenhuma"}</dd>
         <dt className="text-muted-foreground">Aprovação fiscal</dt><dd className="m-0">Não aprovada</dd>

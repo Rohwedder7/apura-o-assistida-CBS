@@ -1,0 +1,70 @@
+# SPEC 06D (ADR 016) · cofre OpenBao para a credencial da Receita. Sobreposição opcional: o compose padrão não sobe nada
+# disto. Prepare a pasta antes com scripts/preparar_cofre.sh. Uso normal: scripts/cbs-real.sh (fixa os três arquivos).
+# CBS_COFRE_DIR fica FORA do repositório; unseal.bin e a chave TLS do servidor só são montados no openbao.
+services:
+  openbao:
+    image: quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    user: "100:1000"
+    entrypoint: ["bao", "server", "-config=/openbao/config/cbs.hcl"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    volumes:
+      - openbao_data:/openbao/file
+      - ./infra/openbao/cbs.hcl:/openbao/config/cbs.hcl:ro
+      - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR (pasta fora do repositório; ver scripts/preparar_cofre.sh)}/tls:/openbao/tls:ro
+      - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/unseal.bin:/openbao/unseal/unseal.bin:ro
+    healthcheck:
+      # Saudável = desbloqueado (bao status sai 0); valida a CA local e o nome do certificado.
+      test: ["CMD", "bao", "status", "-address=https://127.0.0.1:8200", "-ca-cert=/openbao/tls/ca.crt",
+             "-tls-server-name=openbao"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks: [cofre]
+
+  # Uma execução: init com recovery key, KV cbs-kv, políticas, AppRoles e revogação do root. Idempotente.
+  cofre-init:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "cbs.cofre_init"]
+    environment:
+      CBS_COFRE_ADDR: https://openbao:8200
+      CBS_COFRE_CA_FILE: /run/cbs-cofre/ca/ca.crt
+      CBS_COFRE_RECOVERY_DIR: /run/cbs-cofre/recuperacao
+      CBS_COFRE_API_DIR: /run/cbs-cofre/api
+      CBS_COFRE_WORKER_DIR: /run/cbs-cofre/worker
+    volumes:
+      - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/tls/ca.crt:/run/cbs-cofre/ca/ca.crt:ro
+      - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/recuperacao:/run/cbs-cofre/recuperacao
+      - cofre_api:/run/cbs-cofre/api
+      - cofre_worker:/run/cbs-cofre/worker
+    depends_on:
+      openbao:
+        condition: service_started
+    networks: [cofre]
+
+  # A API grava e destrói no cofre (política sem leitura). Mesma imagem; só ganha a rede e a AppRole própria.
+  api:
+    environment:
+      CBS_COFRE_ADDR: https://openbao:8200
+      CBS_COFRE_CA_FILE: /run/cbs-cofre/ca/ca.crt
+      CBS_COFRE_APPROLE_DIR: /run/cbs-cofre/approle
+    volumes:
+      - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/tls/ca.crt:/run/cbs-cofre/ca/ca.crt:ro
+      - cofre_api:/run/cbs-cofre/approle:ro
+    depends_on:
+      cofre-init:
+        condition: service_completed_successfully
+    networks: [web, interno, cofre]
+
+networks:
+  cofre:
+    internal: true
+
+volumes:
+  openbao_data:
+  cofre_api:
+  cofre_worker:

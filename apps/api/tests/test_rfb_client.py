@@ -45,7 +45,7 @@ def open_with(handler, feed: str = "DEBITOS"):
     client = client_with(handler)
 
     async def go():
-        return await client.open(feed, BASE, await client.token())
+        return await client.open(feed, BASE, await client.token("cred-sintetica-01"))
 
     return run(go())
 
@@ -177,7 +177,7 @@ def test_status_reads_situacao_and_unknown_eta():
     client = client_with(handler)
 
     async def go():
-        return await client.status("tq-sintetico-1", await client.token())
+        return await client.status("tq-sintetico-1", await client.token("cred-sintetica-01"))
 
     assert run(go()) == Status(situacao="EM_PROCESSAMENTO", eta_seconds=None)
     [request] = seen
@@ -329,7 +329,7 @@ def test_default_mode_is_simulated_and_never_touches_network(no_network):
     assert client.base_url == SIMULATED_BASE_URL
 
     async def go():
-        return await client.open("DEBITOS", BASE, await client.token())
+        return await client.open("DEBITOS", BASE, await client.token("cred-sintetica-01"))
 
     assert isinstance(run(go()), Opened)
     assert no_network == []

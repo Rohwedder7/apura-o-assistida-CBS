@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  applyFiltersState, buildRelSearch, changeVisaoState, classificacaoOficial, closeDocState, compositionCloses,
+  AMBIENTE_REL_LABEL, ambientesSchema, applyFiltersState, buildRelSearch, changeAmbienteState, escoposPath, changeVisaoState, classificacaoOficial, closeDocState, compositionCloses,
   coverageMetric, DEFAULT_REL, describeRelFilters, detalhePath, documentosPath, documentosSchema, isIndicatorOf,
   listKey, openDocState, parseRelSearch, resumoPath, resumoSchema, selectIndicatorState, situacaoLabel, valueText,
   coberturaReceitaAviso, detalheSchema, filtersFormKey, firstInvalidField, parceiroOrigemTexto, parceiroMotivoLabel,
@@ -119,7 +119,7 @@ const contexto = {
     origem: "POR_FONTE",
   },
   procedencia: {
-    receita: { rotulo: "Receita Federal", codigo: "RECEITA_FEDERAL", feeds: { DEBITOS: null, CREDITOS: loteFeed } },
+    receita: { rotulo: "Simulador (demonstração)", codigo: "SIMULADOR", ambiente: "demo", feeds: { DEBITOS: null, CREDITOS: loteFeed } },
     sap: { rotulo: "SAP (cenário sintético)", codigo: "SINTETICA_SOFTWARE" },
   },
 };
@@ -141,11 +141,11 @@ test("schema exige aprovação fiscal não aprovada e dinheiro decimal", () => {
 
 // ---- SPEC 05I · E9: procedência, parceiro e correções P2 ----
 
-test("procedência Receita Federal com lote por feed e sha curto", () => {
+test("procedência do simulador na demonstração, com lote por feed e sha curto", () => {
   const parsed = resumoSchema.parse({ contexto, visao: "creditos", recorte: "PERIODO_COMPLETO", indicadores: [],
     contagens: { apuracao: {}, apropriacao: {} }, semAtributo: { parceiro: 0, nota: 0 } });
   const proc = procedenciaReceita(parsed.contexto);
-  assert.equal(proc.rotulo, "Receita Federal");
+  assert.equal(proc.rotulo, "Simulador (demonstração)");
   assert.deepEqual(proc.feeds.map((f) => [f.feed, f.lote?.loteId ?? null]), [["DEBITOS", null], ["CREDITOS", LOTE]]);
   assert.equal(shortSha(SHA), SHA.slice(0, 12));
   const semRotulo = structuredClone(contexto);
@@ -182,7 +182,7 @@ test("detalhe aceita lote por registro e evidência persistida", () => {
       lote: { loteId: LOTE, sha256: SHA, capturedAt: "2026-10-06T08:00:00Z" } }],
     linhasSap: [], somaLinhasSap: null,
     evidencia: { receita: { tipo: "LOTE_PERSISTIDO_NO_BANCO", sha256: SHA, versaoEsquema: "of1.0.0.abc", geradoEm: "2026-09-05T11:00:00Z",
-      loteId: LOTE, versao: 1, capturadoEm: "2026-10-06T08:00:00Z", procedencia: { rotulo: "Receita Federal", codigo: "RECEITA_FEDERAL" } }, sap: null },
+      loteId: LOTE, versao: 1, capturadoEm: "2026-10-06T08:00:00Z", procedencia: { rotulo: "Simulador (demonstração)", codigo: "SIMULADOR", ambiente: "demo" } }, sap: null },
   };
   assert.ok(detalheSchema.safeParse(detalhe).success, JSON.stringify(detalheSchema.safeParse(detalhe).error?.issues));
   const comAttributes = { ...detalhe, attributes: {} };
@@ -212,4 +212,51 @@ test("P2: foco no primeiro campo inválido e chave do formulário só com escopo
   assert.equal(filtersFormKey({ ...base, doc: DOC, pagina: 4, indicador: "credito_apurado" }), key);
   assert.notEqual(filtersFormKey({ ...base, nota: "101" }), key);
   assert.notEqual(filtersFormKey({ ...base, visao: "debitos" }), key);
+});
+
+
+// ---- SPEC 06E · ambiente real ativo e rótulo do simulador ----
+
+const contextoQas = {
+  ...structuredClone(contexto), environment: "homologacao", evidencia: "RECEITA_SEM_SAP",
+  cobertura: { ...structuredClone(contexto.cobertura), sap: {
+    entrada: { situacao: "NAO_IMPORTADA", motivos: ["SAP_NAO_DISPONIVEL"], origem: "SEM_FONTE_SAP" },
+    saida: { situacao: "NAO_IMPORTADA", motivos: ["SAP_NAO_DISPONIVEL"], origem: "SEM_FONTE_SAP" } } },
+  procedencia: {
+    receita: { rotulo: "Receita Federal · Produção Restrita (QAS)", codigo: "RECEITA_FEDERAL", ambiente: "homologacao",
+      feeds: { DEBITOS: null, CREDITOS: loteFeed } },
+    sap: { rotulo: "SAP não disponível", codigo: "NAO_DISPONIVEL" },
+  },
+};
+const resumoCom = (ctx: unknown) => ({ contexto: ctx, visao: "creditos", recorte: "PERIODO_COMPLETO", indicadores: [],
+  contagens: { apuracao: {}, apropriacao: {} }, semAtributo: { parceiro: 0, nota: 0 } });
+
+test("06E: contexto de QAS é aceito com procedência do ambiente e SAP não disponível", () => {
+  const parsed = resumoSchema.parse(resumoCom(contextoQas));
+  assert.equal(procedenciaReceita(parsed.contexto).rotulo, "Receita Federal · Produção Restrita (QAS)");
+});
+
+test("06E: dado de demonstração nunca é aceito com rótulo da Receita Federal", () => {
+  const disfarcado = structuredClone(contexto);
+  disfarcado.procedencia.receita = { ...disfarcado.procedencia.receita, rotulo: "Receita Federal", codigo: "RECEITA_FEDERAL" } as never;
+  assert.equal(resumoSchema.safeParse(resumoCom(disfarcado)).success, false);
+  const cruzado = structuredClone(contextoQas);
+  cruzado.environment = "demo";
+  assert.equal(resumoSchema.safeParse(resumoCom(cruzado)).success, false, "ambiente do contexto e da procedência divergem");
+  const qasComoProducao = structuredClone(contextoQas);
+  qasComoProducao.procedencia.receita.rotulo = "Receita Federal · Produção";
+  assert.equal(resumoSchema.safeParse(resumoCom(qasComoProducao)).success, false);
+});
+
+test("06E: ambiente na URL, nos caminhos e na troca (filtros e detalhe zerados)", () => {
+  const { state, canonical } = parseRelSearch("?ambiente=homologacao&visao=debitos&raiz=12345678");
+  assert.equal(state.ambiente, "homologacao");
+  assert.equal(canonical, "?visao=debitos&raiz=12345678&ambiente=homologacao");
+  assert.equal(parseRelSearch("?ambiente=qualquer").state.ambiente, "demo");
+  assert.match(resumoPath(state), /environment=homologacao/);
+  assert.equal(escoposPath("homologacao"), "/v1/relatorios/escopos?environment=homologacao");
+  const trocado = changeAmbienteState({ ...state, parceiro: "123", doc: DOC, pagina: 3 }, "demo");
+  assert.deepEqual(trocado, { visao: "debitos", raiz: "12345678", pa: DEFAULT_REL.pa, pagina: 1, ambiente: "demo" });
+  assert.equal(AMBIENTE_REL_LABEL.homologacao, "Produção Restrita (QAS)");
+  assert.ok(ambientesSchema.safeParse({ ambientes: [{ environment: "demo", rotulo: "Demonstração", fonte: "Simulador" }] }).success);
 });

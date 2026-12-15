@@ -4,7 +4,7 @@ import { useStickyHeight } from "@/components/shell/context-bar";
 import { Badge, type BadgeTone } from "@/components/ui/card";
 import { formatInstant } from "@/lib/coverage";
 import { formatPa } from "@/lib/demo";
-import { COBERTURA_LABEL, coberturaReceitaAviso, type Contexto, procedenciaReceita, type RelState, shortSha } from "@/lib/relatorios";
+import { AMBIENTE_REL_LABEL, COBERTURA_LABEL, coberturaReceitaAviso, type Contexto, procedenciaReceita, type RelState, shortSha } from "@/lib/relatorios";
 
 const COB: Record<string, { tone: BadgeTone; icon: LucideIcon }> = {
   COMPLETA: { tone: "success", icon: CircleCheck }, INCOMPLETA: { tone: "warning", icon: Clock }, NAO_IMPORTADA: { tone: "neutral", icon: ShieldQuestion },
@@ -50,7 +50,7 @@ export function ContextStrip({ state, contexto, recorte }: { state: RelState; co
   return <section ref={ref} aria-label="Contexto do relatório"
     className="z-10 rounded-surface border border-regua bg-folha px-gutter py-2.5 lg:sticky lg:top-14">
     <dl className="m-0 flex flex-wrap items-center gap-x-5 gap-y-2">
-      <Cell term="Ambiente">Demonstração</Cell>
+      <Cell term="Ambiente">{AMBIENTE_REL_LABEL[state.ambiente]}</Cell>
       <Cell term="Matriz"><span className="font-mono">{state.raiz}</span></Cell>
       <Cell term="PA"><span className="tabular">{formatPa(state.pa)}</span></Cell>
       <Cell term="Corte">{contexto ? <span className="tabular">{formatInstant(contexto.corte)}</span> : "—"}</Cell>
@@ -60,7 +60,9 @@ export function ContextStrip({ state, contexto, recorte }: { state: RelState; co
     {cob && <dl className="m-0 mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-regua pt-2">
       <Cell term="Cobertura Receita"><span className="flex flex-wrap gap-1"><Cob label="Entradas" situacao={cob.receita.entrada.situacao} /><Cob label="Saídas" situacao={cob.receita.saida.situacao} /></span></Cell>
       <Cell term="Cobertura SAP"><span className="flex flex-wrap gap-1"><Cob label="Entradas" situacao={cob.sap.entrada.situacao} /><Cob label="Saídas" situacao={cob.sap.saida.situacao} /></span></Cell>
-      <Cell term="Origem da cobertura">Receita persistida no banco · SAP declarado pelo cenário sintético</Cell>
+      <Cell term="Origem da cobertura">{state.ambiente === "demo"
+        ? "Receita persistida no banco (simulador) · SAP declarado pelo cenário sintético"
+        : "Receita persistida no banco · SAP não disponível neste ambiente"}</Cell>
     </dl>}
     {contexto && <Procedencia contexto={contexto} />}
   </section>;

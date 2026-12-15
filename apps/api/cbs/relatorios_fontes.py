@@ -1,6 +1,6 @@
 """Fontes dos relatórios (SPEC 05H/05I, ADR 014/015).
 
-- Receita: `FonteReceitaBanco` lê do banco, pela persistência (`/internal/v1/rfb-snapshot*`), os fatos gravados pelo
+- Receita: `FonteReceitaBanco` lê do banco (SPEC 06E: do ambiente pedido, demo ou o real ativo), pela persistência (`/internal/v1/rfb-snapshot*`), os fatos gravados pelo
   fluxo real de sincronização (simulador ou Receita -> worker -> `/source-batches`), com a procedência persistida
   ("Receita Federal") e o lote de cada fato. A cobertura vem da declaração persistida vigente: COMPLETA continua
   COMPLETA; qualquer outro estado vira INCOMPLETA com os motivos gravados; sem declaração = INCOMPLETA
@@ -230,20 +230,20 @@ class FonteReceitaBanco:
         self._max_paginas = max_paginas
         self._limite = limite
 
-    async def escopos(self) -> dict[str, list[str]]:
+    async def escopos(self, ambiente: str = AMBIENTE) -> dict[str, list[str]]:
         try:
-            resposta = await self._store.rfb_scopes(AMBIENTE)
+            resposta = await self._store.rfb_scopes(ambiente)
         except Exception as error:
             raise FonteIndisponivel() from error
         if resposta.truncated:
             raise FonteIndisponivel()
         return {escopo.baseCnpj: list(escopo.pas) for escopo in resposta.scopes}
 
-    async def _fatos(self, base_cnpj: str, pa: str, feed: str, corte: datetime) -> list[Any]:
+    async def _fatos(self, ambiente: str, base_cnpj: str, pa: str, feed: str, corte: datetime) -> list[Any]:
         linhas: list[Any] = []
         depois: str | None = None
         for _ in range(self._max_paginas):
-            pagina = await self._store.rfb_snapshot(AMBIENTE, base_cnpj, pa, feed, after=depois, limit=self._limite,
+            pagina = await self._store.rfb_snapshot(ambiente, base_cnpj, pa, feed, after=depois, limit=self._limite,
                                                     cutoff=corte)
             linhas.extend(pagina.facts)
             depois = pagina.nextAfter
@@ -251,14 +251,15 @@ class FonteReceitaBanco:
                 return linhas
         raise FonteIndisponivel()  # acima do teto: nunca um total parcial
 
-    async def carregar(self, base_cnpj: str, pa: str) -> ReceitaCarregada | None:
+    async def carregar(self, base_cnpj: str, pa: str, ambiente: str = AMBIENTE) -> ReceitaCarregada | None:
+        """SPEC 06E: `ambiente` = demo ou o ambiente real ativo; os lotes de um ambiente nunca aparecem em outro."""
         try:
-            cabeca = await self._store.rfb_snapshot_head(AMBIENTE, base_cnpj, pa)
+            cabeca = await self._store.rfb_snapshot_head(ambiente, base_cnpj, pa)
         except Exception as error:
             raise FonteIndisponivel() from error
         if not cabeca.feeds or not any(feed.temFatosNoPa for feed in cabeca.feeds.values()):
             return None
-        chave = (base_cnpj, pa, tuple(sorted(
+        chave = (ambiente, base_cnpj, pa, tuple(sorted(
             (feed, item.loteId, None if item.cobertura is None else item.cobertura.seq)
             for feed, item in cabeca.feeds.items())))
         guardada = self._cache.obter(chave)
@@ -271,7 +272,7 @@ class FonteReceitaBanco:
                 if head is None:
                     feeds[feed] = None
                     continue
-                linhas = await self._fatos(base_cnpj, pa, feed, cabeca.corteConhecimento) if head.temFatosNoPa else []
+                linhas = await self._fatos(ambiente, base_cnpj, pa, feed, cabeca.corteConhecimento) if head.temFatosNoPa else []
                 if any(linha.feed != feed or linha.pa != pa for linha in linhas):
                     raise FonteIndisponivel()
                 feeds[feed] = FeedReceita(
@@ -298,11 +299,12 @@ class FonteReceitaBanco:
 
 
 def montar_relatorio(base_cnpj: str, pa: str, receita: ReceitaCarregada, lote: LoteSapCarregado | None,
-                     corte: datetime | None = None, cobertura: dict[str, Cobertura] | None = None) -> Relatorio:
+                     corte: datetime | None = None, cobertura: dict[str, Cobertura] | None = None,
+                     ambiente: str = AMBIENTE) -> Relatorio:
     """Relatório do escopo. Corte: o do cenário SAP quando declarado; senão o instante conhecido da Receita."""
     cobertura_receita = cobertura or receita.cobertura
     corte_final = corte or receita.conhecido_em
     if cobertura_receita is None or set(cobertura_receita) != {"ENTRADA", "SAIDA"} or corte_final is None:
         raise FonteIndisponivel()
     return construir(base_cnpj=base_cnpj, pa=pa, corte=corte_final, receita=receita.feeds,
-                     cobertura_receita=cobertura_receita, lote=lote)
+                     cobertura_receita=cobertura_receita, lote=lote, ambiente=ambiente)

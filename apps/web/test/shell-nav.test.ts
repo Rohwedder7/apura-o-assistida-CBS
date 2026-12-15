@@ -57,13 +57,14 @@ test("05G sidebar: retrátil por hover/foco, sem botão, sem preferência salva 
   assert.deepEqual(users, []);
 });
 
-test("S1/05G elevação: shadow-elev só na topbar, no drawer e na navegação expandida", () => {
+test("S1/05G elevação: shadow-elev só na topbar, no drawer, na navegação expandida e em <dialog>", () => {
   const users = walk(new URL(SRC).pathname)
     .filter((file) => !file.endsWith("index.css"))
     .filter((file) => code(readFileSync(file, "utf8")).includes("shadow-elev"))
     .map((file) => file.slice(file.indexOf("/src/") + 5))
     .sort();
-  assert.deepEqual(users, ["components/shell/mobile-drawer.tsx", "components/shell/sidebar.tsx", "components/shell/topbar.tsx"]);
+  // DESIGN.md §4: elevação também em <dialog> (06D: confirmação de ação real na Receita).
+  assert.deepEqual(users, ["components/confirm-root-dialog.tsx", "components/shell/mobile-drawer.tsx", "components/shell/sidebar.tsx", "components/shell/topbar.tsx"]);
 });
 
 test("S1 shell: sem hex literal em components/shell/*", () => {

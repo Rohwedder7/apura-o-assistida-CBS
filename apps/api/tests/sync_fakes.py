@@ -123,7 +123,7 @@ class FakeSyncStore(Persistence):
             "requestId": request["id"], "jobId": job_id, "environment": request["environment"],
             "baseCnpj": request["baseCnpj"], "feed": request["feed"], "state": request["state"],
             "ticket": request["ticket"], "etaSeconds": request["etaSeconds"], "errorCode": request["errorCode"],
-            "remoteOpenedAt": opened,
+            "downloadHost": request.get("downloadHost"), "remoteOpenedAt": opened,
             "concludedAt": request["concludedAt"],
             "elapsedSeconds": None if opened is None else int((self.now - opened).total_seconds()),
             "downloadElapsedSeconds": None if request["concludedAt"] is None
@@ -200,6 +200,25 @@ class FakeSyncStore(Persistence):
         else:
             job.update(state="FAILED", finishedAt=self.now, version=job["version"] + 1, leaseOwner=None,
                        leaseUntil=None, errorCode=error_code, retryable=retryable, updatedAt=self.now)
+
+    async def complete_job(self, lease: JobLease, result: dict[str, Any] | None = None):
+        job = self._holding(lease)
+        job.update(state="SUCCEEDED", result=result, version=job["version"] + 1, finishedAt=self.now, leaseOwner=None,
+                   leaseUntil=None, errorCode=None, retryable=None, updatedAt=self.now)
+
+    def add_token_test(self, credential_ref: str, base_cnpj: str = "99900001", environment: str = "producao") -> str:
+        """SPEC 06D: job RFB_TOKEN_TEST (uma tentativa) criado no relógio do fake (06E: ambiente real informado)."""
+        job_id = str(uuid.uuid4())
+        self.jobs[job_id] = {
+            "id": job_id, "kind": "RFB_TOKEN_TEST", "environment": environment, "baseCnpj": base_cnpj,
+            "idempotencyKey": f"teste-{job_id}", "payloadHash": hashlib.sha256(job_id.encode()).hexdigest(),
+            "payload": {"credentialRef": credential_ref}, "state": "QUEUED", "version": 0, "attempts": 0,
+            "maxAttempts": 1, "nextAttemptAt": self.now, "leaseOwner": None, "leaseUntil": None, "step": None,
+            "checkpoint": None, "stagingSha256": None, "result": None, "errorCode": None, "retryable": None,
+            "finishedAt": None, "correlationId": None, "syncRequestId": None, "createdAt": self.now,
+            "updatedAt": self.now,
+        }
+        return job_id
 
     async def heartbeat_job(self, lease: JobLease, lease_seconds: int = 60):
         job = self._holding(lease)
@@ -337,6 +356,8 @@ class FakeSyncStore(Persistence):
             delay = min(max(transition.delaySeconds, 60), 900)
             request.update(state="CONCLUIDA", errorCode=transition.errorCode,
                            nextAttemptAt=self.now + timedelta(seconds=delay))
+            if transition.downloadHost is not None:
+                request["downloadHost"] = transition.downloadHost
             checkpoint = job["checkpoint"] or {}
             self._requeue(job, delay, "AGUARDA_DOWNLOAD")
             job["checkpoint"] = {**checkpoint, "downloadTries": checkpoint.get("downloadTries", 0) + 1}

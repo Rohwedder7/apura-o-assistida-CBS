@@ -244,3 +244,24 @@ def test_legacy_routes_keep_detail_format(client, anonymous):
                         headers={"Origin": "http://evil.example"})
     assert cross.status_code == 403 and set(cross.json()) == {"detail"}
     assert client.call("GET", "/api/nao-existe").json() == {"detail": "Not Found"}
+
+
+# ---- SPEC 06E · defeito: o simulador gravava dados para a raiz de uma empresa cadastrada ----
+
+def test_demo_refuses_root_of_registered_company(client, store):
+    """Raiz de empresa cadastrada (fora das raízes sintéticas do simulador) nunca é simulada: o resultado seria
+    gravado e exibido como se viesse da Receita. Nenhuma solicitação é criada."""
+    created = client.call("POST", "/api/companies", json={"cnpj": "11222333000181", "legalName": "Empresa Sintética"})
+    assert created.status_code == 201, created.text
+    assert_envelope(post(client, body(baseCnpj="11222333")), 422, "RAIZ_DE_EMPRESA_CADASTRADA")
+    assert store.requests == {}
+
+
+def test_demo_keeps_working_for_synthetic_roots_even_if_registered(client, store):
+    created = client.call("POST", "/api/companies", json={"cnpj": "99900001000150", "legalName": "Sintética demo"})
+    assert created.status_code == 201, created.text
+    assert post(client, body(baseCnpj="99900001")).status_code == 202
+
+
+def test_demo_unregistered_root_still_simulates(client, store):
+    assert post(client, body(baseCnpj="11222333")).status_code == 202

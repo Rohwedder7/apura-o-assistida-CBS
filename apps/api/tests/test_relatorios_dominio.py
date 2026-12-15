@@ -493,8 +493,16 @@ def test_parceiro_motivo_e_procedencia_saem_no_contrato_sem_ni_consumidor():
                                    "CREDITOS": creditos},
                           cobertura_receita=persistida, lote=None)
     ctx = resumo(relatorio, "conciliacao", Filtros())["contexto"]
-    assert ctx["procedencia"]["receita"]["rotulo"] == "Receita Federal"
-    assert ctx["procedencia"]["receita"]["codigo"] == "RECEITA_FEDERAL"
+    # SPEC 06E: a procedência exibida é a do ambiente; demo nunca diz "Receita Federal", QAS mostra o ambiente.
+    assert ctx["procedencia"]["receita"]["rotulo"] == "Simulador (demonstração)"
+    assert ctx["procedencia"]["receita"]["codigo"] == "SIMULADOR"
+    qas = construir(base_cnpj="00123456", pa="2026-08", corte=CORTE, receita={"DEBITOS": None, "CREDITOS": creditos},
+                    cobertura_receita=persistida, lote=None, ambiente="homologacao")
+    qas_ctx = resumo(qas, "conciliacao", Filtros())["contexto"]
+    assert qas_ctx["procedencia"]["receita"] | {"feeds": None} == {
+        "rotulo": "Receita Federal · Produção Restrita (QAS)", "codigo": "RECEITA_FEDERAL", "ambiente": "homologacao",
+        "feeds": None}
+    assert qas_ctx["procedencia"]["sap"]["codigo"] == "NAO_DISPONIVEL"
     assert ctx["procedencia"]["receita"]["feeds"]["CREDITOS"] == {
         "loteId": evidencia.lote_id, "sha256": "d" * 64, "versao": 3, "schemaVersion": "of1.0.0.abc",
         "capturedAt": "2026-09-05T12:00:00Z", "generatedAt": "2026-09-05T12:00:00Z"}
@@ -513,7 +521,8 @@ def test_parceiro_motivo_e_procedencia_saem_no_contrato_sem_ni_consumidor():
                                                    "capturedAt": "2026-09-05T12:00:00Z"}
     assert dado["registrosReceita"][0]["emissao"] == "2026-08-10T09:00:00Z"
     assert dado["evidencia"]["receita"]["tipo"] == "LOTE_PERSISTIDO_NO_BANCO"
-    assert dado["evidencia"]["receita"]["procedencia"] == {"rotulo": "Receita Federal", "codigo": "RECEITA_FEDERAL"}
+    assert dado["evidencia"]["receita"]["procedencia"] == {"rotulo": "Simulador (demonstração)", "codigo": "SIMULADOR",
+                                                           "ambiente": "demo"}
     assert dado["evidencia"]["receita"]["loteId"] == evidencia.lote_id
     import json as _json
     texto = _json.dumps([ctx, lista, dado], default=str)

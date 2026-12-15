@@ -24,6 +24,7 @@ from cbs import (
     lotes_rfb,
     lotes_sap,
     relatorios_api,
+    rfb_credenciais,
     sincronizacoes,
 )
 from cbs.envelope import assign_correlation, error_response, is_v1, status_code_error
@@ -50,6 +51,7 @@ app.include_router(lotes_rfb.facts_router)
 app.include_router(conciliacao.router)
 app.include_router(conciliacao.resultados_router)
 app.include_router(relatorios_api.router)
+app.include_router(rfb_credenciais.router)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MESSAGES = {

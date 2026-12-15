@@ -15,7 +15,9 @@ const TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 const CORRELATION = /^[A-Za-z0-9._:-]{1,64}$/;
 const CAUSE = /^[A-Z0-9_]{1,32}$/;
 
-const KINDS = ["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION"] as const;
+// SPEC 06D/06E: RFB_TOKEN_TEST é o teste de conexão (um pedido de token), só em ambiente real e com uma única tentativa.
+const KINDS = ["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST"] as const;
+const SINGLE_ATTEMPT_KINDS: ReadonlySet<string> = new Set(["RFB_TOKEN_TEST"]);
 const environment = { type: "string", enum: ["demo", "homologacao", "producao"] } as const;
 const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
 const uuid = { type: "string", format: "uuid" } as const;
@@ -192,6 +194,9 @@ export function registerJobRoutes(server: FastifyInstance, prisma: PrismaClient)
     const payloadText = canonicalOrReject(body.payload);
     const payloadHash = jobPayloadHash(body.payload, body.syncRequestId);
     if (body.syncRequestId !== undefined && body.kind !== "SYNC_FEED") throw new JobRejection(409, "SCOPE_MISMATCH");
+    // SPEC 06E: teste de conexão só em ambiente real (Produção Restrita ou Produção), nunca demo.
+    if (body.kind === "RFB_TOKEN_TEST" && body.environment === "demo") throw new JobRejection(409, "SCOPE_MISMATCH");
+    const maxAttempts = SINGLE_ATTEMPT_KINDS.has(body.kind) ? 1 : 5;
     const correlation = correlationOf(request);
 
     const outcome = await prisma.$transaction(async (tx) => {
@@ -207,9 +212,10 @@ export function registerJobRoutes(server: FastifyInstance, prisma: PrismaClient)
       // ON CONFLICT DO NOTHING espera a transação concorrente; a releitura seguinte (novo snapshot) enxerga o vencedor.
       const inserted = await tx.$queryRaw<JobRow[]>`
         INSERT INTO "Job" AS j ("id", "kind", "environment", "baseCnpj", "idempotencyKey", "payloadHash", "payload",
-          "correlationId", "syncRequestId", "nextAttemptAt", "createdAt", "updatedAt")
+          "maxAttempts", "correlationId", "syncRequestId", "nextAttemptAt", "createdAt", "updatedAt")
         VALUES (gen_random_uuid(), ${body.kind}, ${body.environment}, ${body.baseCnpj}, ${body.idempotencyKey},
-          ${payloadHash}, ${payloadText}::jsonb, ${correlation}, ${body.syncRequestId ?? null}::uuid, now(), now(), now())
+          ${payloadHash}, ${payloadText}::jsonb, ${maxAttempts}::int, ${correlation}, ${body.syncRequestId ?? null}::uuid,
+          now(), now(), now())
         ON CONFLICT DO NOTHING
         RETURNING ${COLUMNS}`;
       if (inserted.length === 1) return { job: inserted[0], created: true };

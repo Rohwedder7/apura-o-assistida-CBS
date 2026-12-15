@@ -40,12 +40,19 @@ export function isIndicatorOf(visao: Visao, id: string): boolean {
 
 // ---- estado na URL ----
 
+/** SPEC 06E: demo (simulador) ou ambiente real com lotes gravados (escolhido no seletor, sempre lido do banco). */
+export const AMBIENTES_REL = ["demo", "homologacao", "producao"] as const;
+export type AmbienteRel = (typeof AMBIENTES_REL)[number];
+export const AMBIENTE_REL_LABEL: Record<AmbienteRel, string> = {
+  demo: "Demonstração", homologacao: "Produção Restrita (QAS)", producao: "Produção",
+};
+
 export type RelState = {
-  visao: Visao; raiz: string; pa: string; operacao?: Operacao; parceiro?: string; chave?: string; nota?: string;
+  ambiente: AmbienteRel; visao: Visao; raiz: string; pa: string; operacao?: Operacao; parceiro?: string; chave?: string; nota?: string;
   situacao?: string; indicador?: string; pagina: number; doc?: string;
 };
 export type RelFilters = Pick<RelState, "operacao" | "parceiro" | "chave" | "nota" | "situacao">;
-export const DEFAULT_REL: RelState = { visao: "creditos", raiz: "00123456", pa: "2026-08", pagina: 1 };
+export const DEFAULT_REL: RelState = { ambiente: "demo", visao: "creditos", raiz: "00123456", pa: "2026-08", pagina: 1 };
 
 const RAIZ = /^[0-9A-Z]{8}$/;
 const PA = /^20[2-9]\d-(0[1-9]|1[0-2])$/;
@@ -75,7 +82,9 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
   const visao = params.get("visao");
   const operacao = params.get("operacao");
   const pagina = params.get("pagina");
+  const ambiente = params.get("ambiente");
   const state = normalize({
+    ambiente: (AMBIENTES_REL as readonly string[]).includes(ambiente ?? "") ? (ambiente as AmbienteRel) : DEFAULT_REL.ambiente,
     visao: (VISOES as readonly string[]).includes(visao ?? "") ? (visao as Visao) : DEFAULT_REL.visao,
     raiz: ok(params.get("raiz"), RAIZ) ?? DEFAULT_REL.raiz,
     pa: ok(params.get("pa"), PA) ?? DEFAULT_REL.pa,
@@ -102,6 +111,7 @@ export function buildRelSearch(state: RelState): string {
   }
   if (state.pagina > 1) params.set("pagina", String(state.pagina));
   if (state.doc) params.set("doc", state.doc);
+  if (state.ambiente !== DEFAULT_REL.ambiente) params.set("ambiente", state.ambiente);
   const text = params.toString();
   return text ? `?${text}` : "";
 }
@@ -114,7 +124,10 @@ export const applyFiltersState = (state: RelState, filters: RelFilters & { raiz?
 export const changeVisaoState = (state: RelState, visao: Visao): RelState =>
   normalize({ ...state, visao, indicador: undefined, pagina: 1, doc: undefined });
 export const clearFiltersState = (state: RelState): RelState =>
-  ({ visao: state.visao, raiz: state.raiz, pa: state.pa, indicador: state.indicador, pagina: 1 });
+  ({ ambiente: state.ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, indicador: state.indicador, pagina: 1 });
+/** Trocar de ambiente zera filtros, indicador, página e detalhe (os documentos de um ambiente não existem no outro). */
+export const changeAmbienteState = (state: RelState, ambiente: AmbienteRel): RelState =>
+  ({ ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, pagina: 1 });
 export const openDocState = (state: RelState, doc: string): RelState => ({ ...state, doc });
 export const closeDocState = (state: RelState): RelState => ({ ...state, doc: undefined });
 
@@ -138,7 +151,7 @@ export const hasFilters = (state: RelState) => Boolean(state.operacao || state.p
 // ---- consultas ----
 
 function scopeParams(state: RelState): URLSearchParams {
-  return new URLSearchParams({ environment: "demo", baseCnpj: state.raiz, pa: state.pa });
+  return new URLSearchParams({ environment: state.ambiente, baseCnpj: state.raiz, pa: state.pa });
 }
 
 function filterParams(state: RelState): URLSearchParams {
@@ -160,7 +173,8 @@ export function documentosPath(state: RelState, tamanho: number): string {
   return `/v1/relatorios/documentos?${params}`;
 }
 export const detalhePath = (state: RelState, doc: string) => `/v1/relatorios/documentos/${encodeURIComponent(doc)}?${scopeParams(state)}`;
-export const escoposPath = () => "/v1/relatorios/escopos?environment=demo";
+export const escoposPath = (ambiente: AmbienteRel) => `/v1/relatorios/escopos?environment=${ambiente}`;
+export const ambientesPath = () => "/v1/relatorios/ambientes";
 /** Identidade da lista: tudo menos o detalhe aberto (abrir/fechar o detalhe não recarrega a lista). */
 export const listKey = (state: RelState) => documentosPath({ ...state, doc: undefined }, 0);
 export const summaryKey = (state: RelState) => resumoPath(state);
@@ -171,26 +185,43 @@ const money = z.string().refine(isDecimal, "decimal");
 const code = z.string().regex(/^[A-Z0-9_]{1,64}$/);
 const lado = z.strictObject({
   situacao: z.enum(["COMPLETA", "INCOMPLETA", "NAO_IMPORTADA"]), motivos: z.array(code),
-  origem: z.enum(["PERSISTIDA_NO_BANCO", "DECLARADA_PELO_CENARIO_SINTETICO"]),
+  origem: z.enum(["PERSISTIDA_NO_BANCO", "DECLARADA_PELO_CENARIO_SINTETICO", "SEM_FONTE_SAP"]),
 });
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const loteId = z.string().regex(/^[0-9a-f-]{36}$/);
 const loteFeedSchema = z.strictObject({
   loteId, sha256, versao: z.number().int().positive(), schemaVersion: z.string(), capturedAt: z.string(), generatedAt: z.string(),
 });
+/**
+ * SPEC 06E: rótulo, código e ambiente da procedência andam juntos; demonstração é sempre "Simulador" (nunca "Receita
+ * Federal") e o ambiente da procedência tem de ser o do contexto. Qualquer outra combinação é recusada pela tela.
+ */
+const procedenciaReceitaSchema = z.union([
+  z.strictObject({ rotulo: z.literal("Simulador (demonstração)"), codigo: z.literal("SIMULADOR"), ambiente: z.literal("demo") }),
+  z.strictObject({ rotulo: z.literal("Receita Federal · Produção Restrita (QAS)"), codigo: z.literal("RECEITA_FEDERAL"),
+    ambiente: z.literal("homologacao") }),
+  z.strictObject({ rotulo: z.literal("Receita Federal · Produção"), codigo: z.literal("RECEITA_FEDERAL"), ambiente: z.literal("producao") }),
+]);
+const feedsSchema = z.strictObject({ DEBITOS: loteFeedSchema.nullable(), CREDITOS: loteFeedSchema.nullable() });
 const procedenciaSchema = z.strictObject({
-  receita: z.strictObject({ rotulo: z.literal("Receita Federal"), codigo: z.literal("RECEITA_FEDERAL"),
-    feeds: z.strictObject({ DEBITOS: loteFeedSchema.nullable(), CREDITOS: loteFeedSchema.nullable() }) }),
-  sap: z.strictObject({ rotulo: z.literal("SAP (cenário sintético)"), codigo: z.literal("SINTETICA_SOFTWARE") }),
+  receita: z.strictObject({
+    rotulo: z.string(), codigo: z.enum(["SIMULADOR", "RECEITA_FEDERAL"]), ambiente: z.enum(AMBIENTES_REL), feeds: feedsSchema,
+  }).refine(({ feeds: _feeds, ...rest }) => procedenciaReceitaSchema.safeParse(rest).success, "procedência incoerente"),
+  sap: z.union([
+    z.strictObject({ rotulo: z.literal("SAP (cenário sintético)"), codigo: z.literal("SINTETICA_SOFTWARE") }),
+    z.strictObject({ rotulo: z.literal("SAP não disponível"), codigo: z.literal("NAO_DISPONIVEL") }),
+  ]),
 });
 const ladoPorOperacao = z.strictObject({ entrada: lado, saida: lado });
 export const contextoSchema = z.strictObject({
-  environment: z.literal("demo"), baseCnpj: z.string().regex(RAIZ), pa: z.string().regex(PA), corte: z.string(),
-  evidencia: z.literal("SINTETICA_SOFTWARE"), aprovacaoFiscal: z.literal("NAO_APROVADA"),
+  environment: z.enum(AMBIENTES_REL), baseCnpj: z.string().regex(RAIZ), pa: z.string().regex(PA), corte: z.string(),
+  evidencia: z.enum(["SINTETICA_SOFTWARE", "RECEITA_SEM_SAP"]), aprovacaoFiscal: z.literal("NAO_APROVADA"),
   regras: z.strictObject({ agregacao: z.string(), aprovacaoAgregacao: z.literal("NAO_APROVADA"), tolerancia: money }),
   cobertura: z.strictObject({ receita: ladoPorOperacao, sap: ladoPorOperacao, origem: z.literal("POR_FONTE") }),
   procedencia: procedenciaSchema,
-});
+}).refine((ctx) => ctx.procedencia.receita.ambiente === ctx.environment
+  && (ctx.environment === "demo") === (ctx.evidencia === "SINTETICA_SOFTWARE")
+  && (ctx.environment === "demo") === (ctx.procedencia.sap.codigo === "SINTETICA_SOFTWARE"), "ambiente incoerente");
 export type Contexto = z.infer<typeof contextoSchema>;
 
 const indicadorSchema = z.strictObject({
@@ -254,7 +285,7 @@ export const detalheSchema = z.strictObject({
     receita: z.strictObject({
       tipo: z.literal("LOTE_PERSISTIDO_NO_BANCO"), sha256, versaoEsquema: z.string(), geradoEm: z.string(), loteId,
       versao: z.number().int().positive(), capturadoEm: z.string(),
-      procedencia: z.strictObject({ rotulo: z.literal("Receita Federal"), codigo: z.literal("RECEITA_FEDERAL") }),
+      procedencia: procedenciaReceitaSchema,
     }).nullable(),
     sap: z.strictObject({ layout: z.literal("sap-rel-1"), sha256: z.string().regex(/^[0-9a-f]{64}$/), corte: z.string(), homologacaoApropriacao: z.string().nullable() }).nullable(),
   }),
@@ -266,7 +297,13 @@ export const escoposSchema = z.strictObject({
 });
 export type Escopos = z.infer<typeof escoposSchema>;
 
-export const fetchEscopos = (signal?: AbortSignal) => api("GET", escoposPath(), escoposSchema, undefined, signal);
+export const ambientesSchema = z.strictObject({
+  ambientes: z.array(z.strictObject({ environment: z.enum(AMBIENTES_REL), rotulo: z.string(), fonte: z.string() })),
+});
+export type Ambientes = z.infer<typeof ambientesSchema>;
+export const fetchAmbientes = (signal?: AbortSignal) => api("GET", ambientesPath(), ambientesSchema, undefined, signal);
+export const fetchEscopos = (ambiente: AmbienteRel, signal?: AbortSignal) =>
+  api("GET", escoposPath(ambiente), escoposSchema, undefined, signal);
 export const fetchResumo = (state: RelState, signal?: AbortSignal) => api("GET", resumoPath(state), resumoSchema, undefined, signal);
 export const PAGE_SIZE = 10;
 export const fetchDocumentos = (state: RelState, signal?: AbortSignal) =>

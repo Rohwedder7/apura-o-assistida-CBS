@@ -4,12 +4,12 @@ import { registerBatchRoutes } from "./batches.js";
 import { registerCoverageRoutes } from "./coverage.js";
 import { registerJobRoutes } from "./jobs.js";
 import { registerReconciliationRoutes } from "./reconciliation.js";
+import { registerRfbCredentialRoutes } from "./rfbCredentials.js";
 import { registerRfbReadRoutes } from "./rfbReads.js";
 import { registerRfbSnapshotRoutes } from "./rfbSnapshot.js";
 import { registerRfbTokenRoutes } from "./rfbToken.js";
 import { registerSapDraftRoutes } from "./sapDrafts.js";
 import { registerSapLotRoutes } from "./sapLots.js";
-import { encryptSecret } from "./secret.js";
 import { DEFAULT_QUOTA, type QuotaOptions, registerSyncRoutes } from "./syncs.js";
 
 const uuid = { type: "string", format: "uuid" } as const;
@@ -172,33 +172,7 @@ export function registerRoutes(
     },
   );
 
-  server.post<{ Params: { companyId: string }; Body: { label: string; environment: string; secret: string } }>(
-    `${base}/companies/:companyId/api-keys`,
-    {
-      schema: {
-        params: companyParams,
-        body: {
-          type: "object", additionalProperties: false, required: ["label", "environment", "secret"],
-          properties: {
-            label: { type: "string", minLength: 1, maxLength: 80 },
-            environment: { enum: ["homologacao", "producao"] },
-            secret: { type: "string", minLength: 8, maxLength: 512 },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      const { companyId } = request.params;
-      const { secret, ...rest } = request.body;
-      const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true } });
-      if (!company) return reply.code(404).send({ code: "NOT_FOUND" });
-      const key = await prisma.companyApiKey.create({
-        data: { ...rest, companyId, lastFour: secret.slice(-4), secretCiphertext: encryptSecret(secretKey, secret, companyId) },
-        select: { ...publicKey, revokedAt: true },
-      });
-      return reply.code(201).send(key);
-    },
-  );
+  // SPEC 06D: cadastro de chave nova saiu (a credencial da Receita vai para o cofre); listar e revogar continuam.
 
   server.delete<{ Params: { companyId: string; keyId: string } }>(
     `${base}/companies/:companyId/api-keys/:keyId`,
@@ -219,6 +193,7 @@ export function registerRoutes(
   registerRfbReadRoutes(server, prisma);
   registerRfbSnapshotRoutes(server, prisma);
   registerRfbTokenRoutes(server, prisma);
+  registerRfbCredentialRoutes(server, prisma);
   registerSapDraftRoutes(server, prisma);
   registerSapLotRoutes(server, prisma);
   registerReconciliationRoutes(server, prisma);

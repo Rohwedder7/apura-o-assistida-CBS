@@ -168,10 +168,10 @@ def test_sem_sessao_401(client):
     envelope(get(client, "/resumo", visao="creditos"), 401, "UNAUTHENTICATED")
 
 
-def test_ambiente_nao_suportado(client):
-    envelope(get(client, "/resumo", visao="creditos", environment="producao"), 422, "AMBIENTE_NAO_SUPORTADO")
-    envelope(client.call("GET", f"{BASE}/escopos", params={"environment": "homologacao"}), 422,
-             "AMBIENTE_NAO_SUPORTADO")
+def test_ambiente_real_sem_lotes_nao_mistura_com_demo(client):
+    """SPEC 06E: os lotes do cenário estão em demo; os ambientes reais não os enxergam."""
+    envelope(get(client, "/resumo", visao="creditos", environment="producao"), 404, "RELATORIO_ESCOPO_SEM_DADOS")
+    assert ok(client.call("GET", f"{BASE}/escopos", params={"environment": "homologacao"})) == {"matrizes": []}
 
 
 @pytest.mark.parametrize("params", [
@@ -268,11 +268,14 @@ def test_diretorio_de_fixtures_inexistente_nao_impede_a_receita_do_banco(client,
     assert data["contexto"]["corte"] == "2026-10-06T08:00:00Z", "sem cenário SAP, o corte é o conhecido da Receita"
 
 
-def test_procedencia_receita_federal_no_contexto_e_na_evidencia(client):
+def test_procedencia_demo_e_simulador_no_contexto_e_na_evidencia(client):
+    """SPEC 06E (defeito): dado do ambiente demo vem do simulador e nunca é rotulado como Receita Federal, mesmo com
+    a procedência RECEITA_FEDERAL gravada no lote (o registro existente não é alterado)."""
     data = ok(get(client, "/documentos", visao="conciliacao", nota="101"))
     procedencia = data["contexto"]["procedencia"]
-    assert procedencia["receita"]["rotulo"] == "Receita Federal"
-    assert procedencia["receita"]["codigo"] == "RECEITA_FEDERAL"
+    assert procedencia["receita"]["rotulo"] == "Simulador (demonstração)"
+    assert procedencia["receita"]["codigo"] == "SIMULADOR" and procedencia["receita"]["ambiente"] == "demo"
+    assert "Receita Federal" not in str(data["contexto"])
     assert set(procedencia["receita"]["feeds"]) == {"DEBITOS", "CREDITOS"}
     assert procedencia["receita"]["feeds"]["CREDITOS"]["loteId"].endswith("000000000002")
     assert procedencia["sap"] == {"rotulo": "SAP (cenário sintético)", "codigo": "SINTETICA_SOFTWARE"}
@@ -280,7 +283,8 @@ def test_procedencia_receita_federal_no_contexto_e_na_evidencia(client):
     assert item["parceiro"]["origem"] == "SAP" and item["parceiroMotivo"] is None
     detalhe = ok(get(client, f"/documentos/{item['docId']}"))
     assert detalhe["evidencia"]["receita"]["tipo"] == "LOTE_PERSISTIDO_NO_BANCO"
-    assert detalhe["evidencia"]["receita"]["procedencia"]["rotulo"] == "Receita Federal"
+    assert detalhe["evidencia"]["receita"]["procedencia"] == {"rotulo": "Simulador (demonstração)", "codigo": "SIMULADOR",
+                                                              "ambiente": "demo"}
     assert detalhe["registrosReceita"][0]["lote"]["loteId"] == procedencia["receita"]["feeds"]["CREDITOS"]["loteId"]
     assert detalhe["registrosReceita"][0]["emissao"].startswith("2026-08")
 
@@ -331,3 +335,98 @@ def test_logs_sem_cnpj_chave_ou_valor(client, caplog):
         if item["parceiro"]:
             assert item["parceiro"]["cnpj"] not in texto
     assert "00123456" not in texto and "505.00" not in texto
+
+
+# ---- SPEC 06E · dados do ambiente real ativo (Produção Restrita), só o lado Receita ----
+
+@pytest.fixture
+def real(monkeypatch):
+    async def no_network(*_args, **_kwargs):
+        raise AssertionError("transporte de rede chamado em relatório local")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_network)
+    monkeypatch.setenv("CBS_RFB_REAL_UI", "true")
+    monkeypatch.delenv("CBS_RFB_AMBIENTE", raising=False)
+    store = ReadOnlyStore(BancoFake(ambiente="homologacao"))
+    app.dependency_overrides[get_persistence] = lambda: store
+    app.dependency_overrides[get_fontes] = lambda: FontesRelatorio(store, FIXTURES, cache=CacheReceita())
+    auth.limiter.failures.clear()
+    http = Client()
+    assert register(http).status_code == 201
+    http.store = store
+    yield http
+    app.dependency_overrides.clear()
+
+
+QAS_ROTULO = "Receita Federal · Produção Restrita (QAS)"
+
+
+def test_qas_le_lotes_do_banco_sem_sap_e_com_ambiente_visivel(real):
+    escopos = ok(real.call("GET", f"{BASE}/escopos", params={"environment": "homologacao"}))
+    assert {m["baseCnpj"] for m in escopos["matrizes"]} == {"00123456", "00999999"}
+    data = ok(get(real, "/resumo", visao="conciliacao", environment="homologacao"))
+    contexto = data["contexto"]
+    assert contexto["environment"] == "homologacao" and contexto["evidencia"] == "RECEITA_SEM_SAP"
+    assert contexto["procedencia"]["receita"]["rotulo"] == QAS_ROTULO
+    assert contexto["procedencia"]["receita"]["codigo"] == "RECEITA_FEDERAL"
+    assert contexto["procedencia"]["receita"]["ambiente"] == "homologacao"
+    assert contexto["procedencia"]["sap"] == {"rotulo": "SAP não disponível", "codigo": "NAO_DISPONIVEL"}
+    assert contexto["cobertura"]["sap"]["entrada"] == {"situacao": "NAO_IMPORTADA", "motivos": ["SAP_NAO_DISPONIVEL"],
+                                                       "origem": "SEM_FONTE_SAP"}
+    assert contexto["corte"] == "2026-10-06T08:00:00Z", "sem SAP sintético: o corte é o conhecido da Receita"
+    valores = {item["id"]: item["valor"] for item in data["indicadores"]}
+    assert valores["credito_apurado"] is not None and valores["entrada_sap_cbs"] is None
+    lista = ok(get(real, "/documentos", visao="conciliacao", environment="homologacao", tamanho=100))
+    assert lista["itens"] and all(item["quantidadeLinhasSap"] == 0 for item in lista["itens"])
+    assert {item["apuracao"]["status"] for item in lista["itens"]} <= {"cobertura_pendente", "nao_comparavel"}
+    detalhe = ok(get(real, f"/documentos/{lista['itens'][0]['docId']}", environment="homologacao"))
+    assert detalhe["linhasSap"] == [] and detalhe["evidencia"]["sap"] is None
+    assert detalhe["evidencia"]["receita"]["procedencia"] == {"rotulo": QAS_ROTULO, "codigo": "RECEITA_FEDERAL",
+                                                              "ambiente": "homologacao"}
+    assert set(real.store.banco.ambientes_lidos) == {"homologacao"}, "QAS nunca mistura com demo"
+
+
+def test_qas_nao_mistura_com_demo(real):
+    """Os lotes estão só em homologacao: a demonstração não os enxerga."""
+    assert ok(real.call("GET", f"{BASE}/escopos", params={"environment": "demo"})) == {"matrizes": []}
+    envelope(get(real, "/resumo", visao="creditos"), 404, "RELATORIO_ESCOPO_SEM_DADOS")
+
+
+def test_ambiente_real_sem_lotes_e_404_e_desconhecido_e_422(real, monkeypatch):
+    """Seletor por lotes: qualquer ambiente real é legível por ADMIN (leitura do banco, sem chamar a Receita); sem
+    lote = 404 sem dados; fora do catálogo = 422. Independe do modo real e do ambiente ativo."""
+    envelope(get(real, "/resumo", visao="creditos", environment="producao"), 404, "RELATORIO_ESCOPO_SEM_DADOS")
+    monkeypatch.setenv("CBS_RFB_REAL_UI", "false")
+    assert ok(get(real, "/resumo", visao="creditos", environment="homologacao"))["contexto"]["environment"] == "homologacao"
+    envelope(get(real, "/resumo", visao="creditos", environment="qas"), 422, "INVALID")
+
+
+def test_ambiente_real_exige_admin(real):
+    created = real.call("POST", "/api/users", json={"name": "Operadora Sintética", "email": "op@exemplo.test",
+                                                     "password": "senha-sintetica-123", "role": "OPERADOR"})
+    assert created.status_code == 201, created.text
+    operator = Client()
+    login = operator.call("POST", "/api/auth/login", json={"email": "op@exemplo.test",
+                                                           "password": "senha-sintetica-123"})
+    assert login.status_code == 200, login.text
+    envelope(get(operator, "/resumo", visao="creditos", environment="homologacao"), 403, "FORBIDDEN")
+    ambientes = ok(operator.call("GET", f"{BASE}/ambientes"))
+    assert [a["environment"] for a in ambientes["ambientes"]] == ["demo"]
+
+
+def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
+    data = ok(real.call("GET", f"{BASE}/ambientes"))
+    assert data == {"ambientes": [
+        {"environment": "demo", "rotulo": "Demonstração", "fonte": "Simulador"},
+        {"environment": "homologacao", "rotulo": "Produção Restrita (QAS)", "fonte": "Receita Federal"},
+    ]}
+    monkeypatch.setenv("CBS_RFB_AMBIENTE", "producao")
+    monkeypatch.setenv("CBS_RFB_REAL_UI", "false")
+    data = ok(real.call("GET", f"{BASE}/ambientes"))
+    assert [a["environment"] for a in data["ambientes"]] == ["demo", "homologacao"], \
+        "o seletor segue os lotes gravados (produção sem lotes não aparece), não o ambiente ativo"
+
+
+def test_ambientes_sem_modo_real_so_demo(client):
+    data = ok(client.call("GET", f"{BASE}/ambientes"))
+    assert [a["environment"] for a in data["ambientes"]] == ["demo"]

@@ -42,7 +42,7 @@ export default function UsersPage() {
   }
 
   return <SettingsLayout title="Usuários"
-    description="Acessos da equipe. Administradores gerenciam empresas, chaves e usuários; operadores consultam.">
+    description="Acessos da equipe. Administradores gerenciam empresas, credenciais e usuários; operadores consultam.">
     <Panel title="Registrar usuário" headingId="registrar-usuario-heading">
       <form onSubmit={submit} noValidate autoComplete="off" className="grid gap-4 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_11rem_auto] xl:items-start">
         <Field label="Nome" error={errors.name}>{(props) =>

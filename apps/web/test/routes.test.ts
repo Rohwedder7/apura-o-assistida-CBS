@@ -38,7 +38,7 @@ test("rota desconhecida é não encontrada (N9)", () => {
 
 test("navegação esconde o que o perfil não usa (P1, P2)", () => {
   const labels = (role: "ADMIN" | "OPERADOR") => navItems(role).flatMap((item) => [item.label, ...(item.children ?? []).map((child) => child.label)]);
-  assert.deepEqual(labels("ADMIN"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Configurações", "Empresas", "Chaves de API", "Usuários", "Sistema"]);
+  assert.deepEqual(labels("ADMIN"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Receita Federal", "Configurações", "Empresas", "Credenciais da Receita", "Usuários", "Sistema"]);
   assert.deepEqual(labels("OPERADOR"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Configurações", "Empresas", "Sistema"]);
 });
 
@@ -64,4 +64,13 @@ test("relatórios (05H) têm faixa de contexto própria, sem a barra da demonstr
     assert.equal(route.kind, "page");
     if (route.kind === "page") { assert.equal(route.id, "relatorios"); assert.equal(route.fiscal, false); }
   }
+});
+
+test("SPEC 06D/06E: /receita só para ADMIN, sem a barra da demonstração; o endereço antigo redireciona", () => {
+  const admin = resolveRoute("/receita", "ADMIN");
+  assert.equal(admin.kind, "page");
+  if (admin.kind === "page") { assert.equal(admin.id, "receita"); assert.equal(admin.fiscal, false); }
+  assert.equal(resolveRoute("/receita", "OPERADOR").kind, "restricted");
+  assert.deepEqual(resolveRoute("/receita-producao", "ADMIN"), { kind: "redirect", to: "/receita" });
+  assert.equal(resolveRoute("/configuracoes/chaves", "OPERADOR").kind, "restricted");
 });

@@ -1,0 +1,283 @@
+"""SPEC 06F (ADR 018) · ambiente e endereços da Receita configurados no banco. Somente dados sintéticos.
+
+O banco guarda só CAMINHOS; a origem `https://api.receitafederal.gov.br` é constante no código. Toda configuração
+aceita resolve token e API para esse host; qualquer tentativa de trocar host, porta, usuário, consulta, fragmento ou
+de escapar do caminho é recusada na validação (API), na leitura do snapshot (worker) e na montagem da URL, sem nenhuma
+requisição. Persistência e Receita são falsas em memória (stub sintético).
+"""
+import asyncio
+import importlib.util
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from sync_fakes import FakeSyncStore
+
+from cbs import rfb_config
+from cbs.persistence import PersistenceError
+from cbs.rawstore import RawStore
+from cbs.rfb import RealRfb, RfbConfigError, build_rfb
+from cbs.rfb_feeds import FeedCatalog, default_schema_dir
+from cbs.syncs import SyncCreateIn
+from cbs.worker import REAL_WORKER_KINDS, SyncWorker
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("rfb_stub_worker", ROOT / "harness" / "rfb_stub_worker.py")
+stub_module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stub_module)
+ReceitaStub, OBJECT_HOST = stub_module.ReceitaStub, stub_module.OBJECT_HOST
+
+HOST = "api.receitafederal.gov.br"
+CLIENT_ID = "cliente-sintetico-06f"
+REF = stub_module.credential_ref(CLIENT_ID)
+ENV = {"CBS_RFB_MODE": "real", "CBS_RFB_REAL_ENABLED": "true", "CBS_RFB_TOKEN_AUTH": "basic"}
+
+MALICIOUS = [
+    "//evil.example/token", "/token@evil.example", "@evil.example/token", "https://evil.example/token",
+    "https://api.receitafederal.gov.br/token", "/a/../token", "/../token", "/x%2ftoken", "/x%2Ftoken", "\\token",
+    "/x\\token", "/token\r\nHost: evil", "/token\n", "/token?x=1", "/token#x", "/Token", " /token", "/token ",
+    "/a/b/c/d/token", "", "token", "/", "/:443/token", "/x:y/token", "/%74oken", "/ｔoken",
+]
+MALICIOUS_API = [
+    "//evil.example/prr-apuracao-cbs/v2", "/prr-apuracao-cbs/v2@evil.example", "https://evil.example/apuracao-cbs/v2",
+    "/prr-apuracao-cbs/v2/../x", "/prr-apuracao-cbs/v2%2f", "/prr-apuracao-cbs/v2\\", "/prr-apuracao-cbs/v2\r\n",
+    "/prr-apuracao-cbs/v2?x", "/prr-apuracao-cbs/v2#x", "/prr-apuracao-cbs/v0", "/prr-apuracao-cbs/v100",
+    "/prr-apuracao-cbs/v2/", "/apuracao-cbs/v2", "/prr-apuracao-cbs/v2\n", "/prr-apuracao-cbs/v٢",
+]
+
+
+def test_accepted_paths_always_resolve_to_the_receita_host():
+    for environment, api in (("homologacao", "/prr-apuracao-cbs/v2"), ("homologacao", "/prr-apuracao-cbs/v31"),
+                             ("producao", "/apuracao-cbs/v2"), ("producao", "/apuracao-cbs/v9")):
+        url = rfb_config.api_base_url(environment, api)
+        parts = urlsplit(url)
+        assert (parts.scheme, parts.hostname, parts.port, parts.path) == ("https", HOST, None, api)
+    for token in ("/token", "/oauth2/token", "/a-b/c1/d2/token"):
+        parts = urlsplit(rfb_config.token_url(token))
+        assert (parts.scheme, parts.netloc, parts.path, parts.query, parts.fragment) == ("https", HOST, token, "", "")
+
+
+@pytest.mark.parametrize("value", MALICIOUS)
+def test_malicious_token_path_is_refused(value):
+    assert not rfb_config.valid_token_path(value)
+    with pytest.raises(rfb_config.ConfigInvalida):
+        rfb_config.token_url(value)
+
+
+@pytest.mark.parametrize("value", MALICIOUS_API)
+def test_malicious_api_path_is_refused(value):
+    assert not rfb_config.valid_api_path("homologacao", value)
+    with pytest.raises(rfb_config.ConfigInvalida):
+        rfb_config.api_base_url("homologacao", value)
+
+
+def test_api_paths_are_paired_with_the_environment():
+    assert rfb_config.valid_api_path("homologacao", "/prr-apuracao-cbs/v2")
+    assert not rfb_config.valid_api_path("producao", "/prr-apuracao-cbs/v2"), "prr- nunca em produção"
+    assert not rfb_config.valid_api_path("homologacao", "/apuracao-cbs/v2"), "produção nunca em QAS"
+    assert not rfb_config.valid_api_path("demo", "/apuracao-cbs/v2")
+
+
+@pytest.mark.parametrize("host", [
+    "objetos.receita.example", "a.b.c", "storage-1.exemplo.com.br",
+])
+def test_valid_download_hosts(host):
+    assert rfb_config.valid_download_host(host)
+
+
+@pytest.mark.parametrize("host", [
+    "*.exemplo.com", "exemplo", "10.0.0.1", "[::1]", "host.exemplo.com:443", "HOST.exemplo.com", "x.invalid",
+    "x.local", "x.internal", "x.localhost", "localhost", "a..b", "-a.b", "a.b-", "user@a.b", "a.b/", "a.b\n", "",
+    "a" * 250 + ".com", "objetos.simulado.invalid", "8.8.8.8",
+])
+def test_invalid_download_hosts(host):
+    assert not rfb_config.valid_download_host(host)
+
+
+def snapshot(**overrides):
+    data = {
+        "version": 1, "activeEnvironment": "homologacao",
+        "homologacaoApiPath": "/prr-apuracao-cbs/v2", "homologacaoTokenPath": "/token",
+        "producaoApiPath": "/apuracao-cbs/v2", "producaoTokenPath": "/token",
+        "homologacaoDownloadHosts": [], "producaoDownloadHosts": [], "change": "SEED", "actorUserId": None,
+        "subjectEnvironment": None, "subjectHost": None, "createdAt": "2026-12-15T12:00:00Z",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_parse_snapshot_and_defaults():
+    config = rfb_config.parse_config(snapshot())
+    assert config.version == 1 and config.active_environment == "homologacao"
+    assert config.ambientes["producao"].api_path == "/apuracao-cbs/v2"
+    assert config.ambientes["homologacao"].download_hosts == frozenset()
+    assert rfb_config.DEFAULT_PATHS == {
+        "homologacao": ("/prr-apuracao-cbs/v2", "/token"), "producao": ("/apuracao-cbs/v2", "/token")}
+
+
+@pytest.mark.parametrize("field, value", [
+    ("homologacaoTokenPath", "//evil.example/token"), ("producaoTokenPath", "https://evil.example/token"),
+    ("homologacaoApiPath", "/apuracao-cbs/v2"), ("producaoApiPath", "/prr-apuracao-cbs/v2"),
+    ("producaoApiPath", "/apuracao-cbs/v2/../../x"), ("activeEnvironment", "demo"), ("version", 0),
+    ("version", "1"), ("version", True), ("homologacaoDownloadHosts", ["10.0.0.1"]),
+    ("producaoDownloadHosts", ["x.invalid"]), ("producaoDownloadHosts", "a.b"),
+    ("homologacaoDownloadHosts", ["a.b", "a.b"]), ("change", "QUALQUER"),
+])
+def test_tampered_snapshot_is_refused(field, value):
+    with pytest.raises(rfb_config.ConfigInvalida):
+        rfb_config.parse_config(snapshot(**{field: value}))
+
+
+def test_snapshot_with_extra_url_field_is_refused():
+    with pytest.raises(rfb_config.ConfigInvalida):
+        rfb_config.parse_config(snapshot(tokenUrl="https://evil.example/token"))
+
+
+# ---- Worker: configuração lida do banco a cada passo ----
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+class Vault:
+    async def ler(self, ref):
+        return CLIENT_ID, "segredo-sintetico-06f"
+
+
+class Reservations:
+    def __init__(self):
+        self.count = 0
+
+    async def reserve_rfb_token(self, environment, credential_ref, holder):
+        self.count += 1
+        return f"00000000-0000-4000-8000-{self.count:012d}"
+
+    async def resolve_rfb_token(self, reservation_id, outcome, holder):
+        return None
+
+
+def make_worker(store, stub, tmp_path):
+    components = build_rfb(ENV, reservations=Reservations(), holder="rfb-1", credentials=Vault().ler,
+                           transport=stub.api_transport(), object_transport=stub.object_transport(),
+                           resolver=stub.resolve, config_source=store)
+    assert isinstance(components.real, RealRfb)
+    return SyncWorker(store, components.client, "rfb-1", jitter=lambda: 0.0, downloader=components.downloader,
+                      catalog=FeedCatalog.load(default_schema_dir()), raw_store=RawStore(tmp_path),
+                      environment=components.environment, kinds=REAL_WORKER_KINDS, real=components.real)
+
+
+def create(store, environment="homologacao", key="chave-06f", version=None, root="99900001"):
+    return run(store.create_sync(SyncCreateIn(environment=environment, credentialRef=REF, baseCnpj=root,
+                                              feed="DEBITOS", idempotencyKey=key, configVersion=version)))
+
+
+@pytest.mark.parametrize("field, value", [
+    ("homologacaoTokenPath", "//evil.example/token"), ("homologacaoApiPath", "https://evil.example/x"),
+    ("homologacaoApiPath", "/prr-apuracao-cbs/v2/../../evil"), ("activeEnvironment", "demo"),
+])
+def test_tampered_row_in_the_database_makes_zero_requests(tmp_path, field, value):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    store.config_versions[0][field] = value
+    reg = create(store)
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "config_indisponivel"
+    job = store.jobs[reg.jobId]
+    assert job["errorCode"] == "RFB_CONFIG_INDISPONIVEL" and job["state"] == "QUEUED" and job["retryable"] is True
+    assert stub.token_posts == stub.open_posts == 0 and stub.prefixes == []
+
+
+def test_persistence_config_down_makes_zero_requests(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    reg = create(store)
+    store.config_down = True
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "config_indisponivel"
+    assert store.jobs[reg.jobId]["errorCode"] == "RFB_CONFIG_INDISPONIVEL"
+    assert stub.token_posts == stub.open_posts == 0
+
+
+def test_pending_production_job_uses_production_path_while_qas_is_active(tmp_path):
+    """Com QAS ativo, um job `producao` pendente usa /apuracao-cbs/v2 e grava `producao`."""
+    store, stub = FakeSyncStore(), ReceitaStub()
+    assert store.config_versions[-1]["activeEnvironment"] == "homologacao"
+    store.add_config(activeEnvironment="producao", change="AMBIENTE")
+    prod = create(store, environment="producao", key="prod-1", version=2)
+    store.add_config(activeEnvironment="homologacao", change="AMBIENTE")
+    worker = make_worker(store, stub, tmp_path)
+    assert run(worker.run_once()) == "aberta"
+    assert stub.prefixes == ["producao"]
+    assert store.requests[prod.requestId]["environment"] == "producao"
+
+
+def test_switch_creates_version_and_next_query_uses_it_without_restart(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    create(store, key="qas-1", version=1)
+    assert run(worker.run_once()) == "aberta"
+    store.add_config(activeEnvironment="producao", change="AMBIENTE")
+    create(store, environment="producao", key="prod-1", version=2, root="99900002")
+    assert run(worker.run_once()) == "aberta"
+    assert stub.prefixes == ["prr", "producao"], "mesmo processo, sem reiniciar"
+
+
+def test_new_api_version_applies_only_to_new_jobs(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    old = create(store, key="v2", version=1)
+    store.add_config(homologacaoApiPath="/prr-apuracao-cbs/v3", change="ENDERECOS", subjectEnvironment="homologacao")
+    new = create(store, key="v3", version=2, root="99900002")
+    assert run(worker.run_once()) == "aberta"
+    assert run(worker.run_once()) == "aberta"
+    assert stub.paths[:2] == ["/prr-apuracao-cbs/v2/debitos/99900001", "/prr-apuracao-cbs/v3/debitos/99900002"]
+    assert store.requests[old.requestId]["state"] == store.requests[new.requestId]["state"] == "PENDENTE"
+
+
+def test_token_cache_is_per_environment_token_path_and_reference(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    create(store, key="a", version=1)
+    store.add_config(homologacaoTokenPath="/oauth2/token", change="ENDERECOS", subjectEnvironment="homologacao")
+    create(store, key="b", version=2, root="99900002")
+    run(worker.run_once())
+    run(worker.run_once())
+    assert stub.token_paths == ["/token", "/oauth2/token"]
+
+
+def test_host_list_is_always_the_current_one(tmp_path):
+    """O host autorizado depois que o job nasceu vale para ele: a lista de hosts é sempre a vigente."""
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    reg = create(store, version=1)
+    assert run(worker.run_once()) == "aberta"
+    store.advance(30)
+    assert run(worker.run_once()) == "consultada"
+    store.advance(60)
+    assert run(worker.run_once()) == "concluida"
+    assert run(worker.run_once()) == "aguarda_host"
+    assert stub.object_gets == 0
+    store.add_config(homologacaoDownloadHosts=[OBJECT_HOST], change="HOST_AUTORIZADO",
+                     subjectEnvironment="homologacao", subjectHost=OBJECT_HOST)
+    store.jobs[reg.jobId]["nextAttemptAt"] = store.now  # a persistência acorda o job na mesma transação
+    assert run(worker.run_once()) == "baixada"
+    [batch] = store.batches.values()
+    assert batch.environment == "homologacao"
+
+
+def test_worker_claims_both_real_environments_never_demo(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    run(store.create_sync(SyncCreateIn(environment="demo", credentialRef=REF, baseCnpj="99900003", feed="DEBITOS",
+                                       idempotencyKey="demo-1")))
+    assert run(worker.run_once()) is None
+    assert {claim[1] for claim in store.claim_environments} == {"homologacao", "producao"}
+
+
+@pytest.mark.parametrize("variable", ["CBS_RFB_AMBIENTE", "CBS_RFB_DOWNLOAD_HOSTS"])
+def test_deployment_variables_that_moved_to_the_database_fail_at_startup(variable):
+    with pytest.raises(RfbConfigError) as raised:
+        build_rfb({**ENV, variable: "homologacao"}, reservations=Reservations(), holder="rfb-1",
+                  credentials=Vault().ler, config_source=FakeSyncStore())
+    assert variable in str(raised.value)
+
+
+def test_persistence_error_class_is_reused():
+    assert issubclass(rfb_config.ConfigInvalida, ValueError)
+    assert PersistenceError is not None

@@ -18,6 +18,7 @@ const PAGES: Record<PageId, ComponentType> = {
   sincronizacoes: lazy(() => import("@/pages/sync")),
   execucoes: lazy(() => import("@/pages/runs")),
   relatorios: lazy(() => import("@/pages/reports")),
+  receita: lazy(() => import("@/pages/receita")),
   empresas: lazy(() => import("@/pages/settings/companies")),
   chaves: lazy(() => import("@/pages/settings/api-keys")),
   usuarios: lazy(() => import("@/pages/settings/users")),

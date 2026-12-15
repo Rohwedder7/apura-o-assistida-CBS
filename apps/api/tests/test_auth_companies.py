@@ -78,15 +78,6 @@ class FakeStore(Persistence):
             raise NotFound()
         return [k for k in self.keys.values() if k["companyId"] == company_id]
 
-    async def create_api_key(self, company_id, data):
-        if company_id not in self.companies:
-            raise NotFound()
-        key = {"id": str(uuid.uuid4()), "companyId": company_id, "label": data["label"], "environment": data["environment"],
-               "lastFour": data["secret"][-4:], "createdAt": datetime.now(UTC).isoformat(), "revokedAt": None}
-        self.keys[key["id"]] = key
-        self.secrets[key["id"]] = data["secret"]
-        return {k: v for k, v in key.items() if k != "companyId"}
-
     async def revoke_api_key(self, company_id, key_id):
         key = self.keys.get(key_id)
         if not key or key["companyId"] != company_id or key["revokedAt"]:
@@ -210,32 +201,25 @@ def test_company_cnpj_is_normalized_text_and_unique(client):
     assert invalid.status_code == 422 and "CNPJ inválido" in invalid.json()["detail"]
 
 
-def test_api_key_secret_is_never_returned(client, store):
+def test_legacy_api_keys_are_listed_and_revoked_but_no_longer_created(client, store):
+    """SPEC 06D: cadastro de chave nova saiu (a credencial da Receita vai ao cofre); as antigas seguem visíveis e
+    revogáveis, sem segredo na resposta."""
     register(client)
     company = client.call("POST", "/api/companies", json={"cnpj": CNPJ, "legalName": "Empresa"}).json()
     secret = "chave-sintetica-ABCD1234"
+    key_id = str(uuid.uuid4())
+    store.keys[key_id] = {"id": key_id, "companyId": company["id"], "label": "Integra", "environment": "homologacao",
+                          "lastFour": secret[-4:], "createdAt": datetime.now(UTC).isoformat(), "revokedAt": None}
     created = client.call("POST", f"/api/companies/{company['id']}/api-keys",
                           json={"label": "Integra", "environment": "homologacao", "secret": secret})
-    assert created.status_code == 201
+    assert created.status_code == 405
     listing = client.call("GET", f"/api/companies/{company['id']}/api-keys")
-    for body in (created.text, listing.text):
-        assert secret not in body and "secret" not in body.lower().replace("secretciphertext", "")
-    assert created.json()["lastFour"] == "1234"
+    assert secret not in listing.text and listing.json()[0]["lastFour"] == "1234"
     assert client.call("GET", "/api/companies").json()[0]["activeKeys"] == 1
-    revoke = client.call("DELETE", f"/api/companies/{company['id']}/api-keys/{created.json()['id']}")
-    assert revoke.status_code == 204
-    assert client.call("DELETE", f"/api/companies/{company['id']}/api-keys/{created.json()['id']}").status_code == 404
+    assert client.call("DELETE", f"/api/companies/{company['id']}/api-keys/{key_id}").status_code == 204
+    assert client.call("DELETE", f"/api/companies/{company['id']}/api-keys/{key_id}").status_code == 404
     assert client.call("GET", "/api/companies").json()[0]["activeKeys"] == 0
 
-
-def test_api_key_rejects_bad_environment_and_unknown_company(client):
-    register(client)
-    body = {"label": "K", "environment": "dev", "secret": "chave-sintetica-1"}
-    company = client.call("POST", "/api/companies", json={"cnpj": CNPJ, "legalName": "Empresa"}).json()
-    assert client.call("POST", f"/api/companies/{company['id']}/api-keys", json=body).status_code == 422
-    body["environment"] = "producao"
-    assert client.call("POST", f"/api/companies/{uuid.uuid4()}/api-keys", json=body).status_code == 404
-    assert client.call("POST", "/api/companies/nao-e-uuid/api-keys", json=body).status_code == 422
 
 
 def test_cross_origin_writes_are_rejected(client):

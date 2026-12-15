@@ -4,7 +4,7 @@ import { Brand } from "@/components/brand";
 const highlights = [
   ["Valores exatos", "Débitos e créditos em decimal, sem arredondar."],
   ["Cobertura explícita", "Ausência só é divergência quando a janela está completa."],
-  ["Acesso por perfil", "Administradores gerenciam empresas, chaves e usuários; operadores consultam."],
+  ["Acesso por perfil", "Administradores gerenciam empresas, credenciais e usuários; operadores consultam."],
 ] as const;
 
 export function AuthLayout({ title, description, children }: { title: string; description: string; children: ReactNode }) {

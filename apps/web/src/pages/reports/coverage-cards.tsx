@@ -32,7 +32,7 @@ export function CoverageCards({ data }: { data: Coverage }) {
   const ev = rfb.evidencia;
   return <div className="grid gap-0">
     <div className="grid divide-y divide-regua border-b border-regua md:grid-cols-3 md:divide-x md:divide-y-0">
-      <Side title="Receita Federal" situacao={rfb.situacao} motivos={rfb.motivos}>
+      <Side title={data.escopo.environment === "demo" ? "Receita (simulador)" : "Receita Federal"} situacao={rfb.situacao} motivos={rfb.motivos}>
         <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-[13px]">
           <dt className="text-muted-foreground">Lotes</dt><dd className="m-0 text-right tabular">{rfb.abrangencia.lotes}</dd>
           <dt className="text-muted-foreground">Fatos visíveis</dt><dd className="m-0 text-right tabular">{rfb.abrangencia.fatosVisiveis}</dd>

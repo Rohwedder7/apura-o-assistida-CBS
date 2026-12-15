@@ -31,7 +31,7 @@ class BancoFake:
     arquivo oficial do cenário passa pelo parser e vira um lote RECEITA_FEDERAL com declaração INDETERMINADA
     SEM_BASELINE. O par sem arquivo (00999999 x CREDITOS) recebe o lote vazio que o simulador serve."""
 
-    def __init__(self, directory=None, vazio: bool = False):
+    def __init__(self, directory=None, vazio: bool = False, ambiente: str = "demo"):
         import hashlib
         import json
         from datetime import UTC, datetime
@@ -44,6 +44,8 @@ class BancoFake:
         self.lotes: dict[tuple[str, str], dict] = {}
         self.fatos: dict[tuple[str, str], list[dict]] = {}
         self.chamadas: list[str] = []
+        self.ambiente = ambiente  # SPEC 06E: os lotes só existem neste ambiente
+        self.ambientes_lidos: list[str] = []
         self.falha: Exception | None = None
         if vazio:
             return
@@ -86,8 +88,10 @@ class BancoFake:
     async def rfb_snapshot_head(self, environment, base_cnpj, pa, cutoff=None):
         self.chamadas.append("head")
         self._falhar()
-        assert environment == "demo"
+        self.ambientes_lidos.append(environment)
         feeds = {}
+        if environment != self.ambiente:
+            return self._cabeca.model_validate({"corteConhecimento": self.corte, "feeds": feeds})
         for (base, feed), lote in self.lotes.items():
             if base == base_cnpj:
                 feeds[feed] = {**lote, "temFatosNoPa": any(f["pa"] == pa for f in self.fatos[(base, feed)])}
@@ -96,7 +100,7 @@ class BancoFake:
     async def rfb_snapshot(self, environment, base_cnpj, pa, feed, after=None, limit=1000, cutoff=None):
         self.chamadas.append("snapshot")
         self._falhar()
-        assert cutoff == self.corte
+        assert cutoff == self.corte and environment == self.ambiente
         linhas = [f for f in self.fatos.get((base_cnpj, feed), []) if f["pa"] == pa]
         inicio = 0 if after is None else next(i for i, f in enumerate(linhas) if f["id"] == after) + 1
         pagina = linhas[inicio:inicio + limit]
@@ -106,6 +110,9 @@ class BancoFake:
     async def rfb_scopes(self, environment):
         self.chamadas.append("scopes")
         self._falhar()
+        self.ambientes_lidos.append(environment)
+        if environment != self.ambiente:
+            return self._escopos.model_validate({"scopes": [], "truncated": False})
         pares = sorted({(base, f["pa"]) for (base, _feed), fatos in self.fatos.items() for f in fatos})
         escopos: dict[str, list[str]] = {}
         for base, pa in pares:

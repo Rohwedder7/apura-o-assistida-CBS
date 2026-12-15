@@ -32,6 +32,8 @@ Leia a coluna **Depende de** antes de iniciar. Todas as dependências listadas s
 | [05G · Painel de análise de conciliações e menu retrátil](SPEC-05G-painel-analise-conciliacoes.md) | 05C, 05D | Layout do template na análise e navegação lateral por hover. |
 | [06A · Segregar matrizes, perfis e credenciais](SPEC-06A-acessos.md) | 05B | Controle corporativo de identidade, autorização de objetos e operações administrativas. |
 | [06C · Refletir perfis e permissões na interface](SPEC-06C-perfis-na-interface.md) | 05E, 06A | Navegação, ações e rotas diretas coerentes com o perfil, sem substituir o servidor. |
+| [06D · Cofre de credenciais e primeira consulta real](SPEC-06D-cofre-e-consulta-real.md) | 02D, 05E | Credencial no cofre e consulta em produção disparada pelo usuário; risco aceito antes da 06A/06B. |
+| [06E · Produção Restrita (QAS) e visualização dos dados](SPEC-06E-producao-restrita.md) | 06D, 05I | Ambiente da Receita na implantação (QAS padrão), dados QAS em /relatorios e simulador fora das empresas cadastradas. |
 | [06B · Homologar, restaurar e liberar a operação](SPEC-06B-homologacao.md) | 06A | Decisão de liberação fiscal e técnica documentada para o escopo efetivamente testado. |
 | [07 · Avaliar emissão futura de DARF](SPEC-07-darf-opcional.md) | 06B | Decisão separada sobre geração de guias RAD/PCONT. |
 

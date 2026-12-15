@@ -2,7 +2,10 @@
 
 Um único caminho de código: o RfbClient recebe um httpx.AsyncBaseTransport. O padrão é o transporte simulado
 (host rfb.simulado.invalid). O modo real (SPEC 02D, ADR 013) exige CBS_RFB_REAL_ENABLED=true e a configuração completa
-de D3; sem ela falha na partida citando só o nome da variável. O corpo da Receita nunca é devolvido, gravado ou logado:
+de D3; sem ela falha na partida citando só o nome da variável. SPEC 06D (ADR 016): a credencial vem do cofre (OpenBao),
+lida por `credentialRef` do job. SPEC 06F (ADR 018): ambiente e CAMINHOS vêm do banco (RfbConfigVersion), lidos a cada
+passo; a origem https://api.receitafederal.gov.br é constante e a URL montada é revalidada antes do uso; o cache de
+token é por (ambiente, caminho do token, referência). Os transportes são injetáveis só por código (stub de teste). O corpo da Receita nunca é devolvido, gravado ou logado:
 só códigos estáveis saem daqui, mais o `codigoErro` remoto quando casa com o padrão de D6 (mensagemErro é descartada).
 
 Nomes de campo assumidos (PENDENTE de confirmação no manual vigente): tiqueteSolicitacao, tEASegundos, situacao.
@@ -13,19 +16,21 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 
+from cbs import rfb_config
+from cbs.rfb_config import AMBIENTES, ConfigInvalida, RfbConfig, api_base_url, parse_config, token_url
 from cbs.rfb_download import (
     SIMULATED_OBJECT_HOST,
     DownloadLink,
     ObjectDownloader,
+    Resolver,
     RfbDownloadError,
     parse_hosts,
     parse_max_bytes,
@@ -123,7 +128,13 @@ class TokenError(Exception):
 
 
 class TokenProvider(Protocol):
-    async def token(self) -> str: ...
+    """Fonte de token por credencial lógica (o simulado ignora a referência)."""
+
+    async def token(self, credential_ref: str) -> str: ...
+
+
+# Lê (client_id, client_secret) da referência. Só o rfb-worker tem leitura no cofre.
+CredentialReader = Callable[[str], Awaitable[tuple[str, str]]]
 
 
 class TokenReservations(Protocol):
@@ -137,7 +148,7 @@ class TokenReservations(Protocol):
 class SimulatedTokenProvider:
     BEARER = "token-sintetico-simulado"
 
-    async def token(self) -> str:
+    async def token(self, credential_ref: str | None = None) -> str:
         return self.BEARER
 
 
@@ -157,20 +168,20 @@ def _oauth_error(body: object) -> str | None:
 
 
 class RealTokenProvider:
-    """OAuth2 client credentials (D4/D5). Token só em memória; cache por ambiente e credencial deste processo.
+    """OAuth2 client credentials (D4/D5) de UMA credencial. Token só em memória; cache deste processo.
 
     Formato da requisição (Basic com client_id:client_secret codificados, form grant_type=client_credentials, sem
     scope) é PENDENTE de homologação (SPEC 06B). 401/403 da API não renovam antes do vencimento: não há invalidação.
+    SPEC 06D: a credencial é lida (do cofre) ANTES de reservar o orçamento: cofre indisponível não gasta token.
     """
 
     def __init__(
-        self, *, token_url: str, client_id_file: str | Path, client_secret_file: str | Path, credential_ref: str,
+        self, *, token_url: str, credentials: Callable[[], Awaitable[tuple[str, str]]], credential_ref: str,
         environment: str, holder: str, transport: httpx.AsyncBaseTransport, reservations: TokenReservations,
         clock: Callable[[], float] = time.monotonic, timeout: httpx.Timeout = REQUEST_TIMEOUT,
     ):
         self._token_url = token_url
-        self._client_id_file = Path(client_id_file)
-        self._client_secret_file = Path(client_secret_file)
+        self._credentials_source = credentials
         self.credential_ref = credential_ref
         self.environment = environment
         self._holder = holder
@@ -185,13 +196,18 @@ class RealTokenProvider:
     def __repr__(self) -> str:
         return f"RealTokenProvider(environment={self.environment!r}, credential_ref={self.credential_ref!r})"
 
-    async def token(self) -> str:
+    @property
+    def cached(self) -> bool:
+        return self._token is not None and self._clock() < self._valid_until - TOKEN_MARGIN_SECONDS
+
+    async def token(self, credential_ref: str | None = None) -> str:
         async with self._lock:
-            if self._token is not None and self._clock() < self._valid_until - TOKEN_MARGIN_SECONDS:
+            if self._token is not None and self.cached:
                 return self._token
+            client_id, secret = await self._credentials()
             reservation = await self._reserve()
             try:
-                token, validity = await self._request()
+                token, validity = await self._request(client_id, secret)
             except BaseException:
                 await self._resolve(reservation, "FAILED")
                 raise
@@ -223,18 +239,22 @@ class RealTokenProvider:
             # A reserva continua RESERVED e segue contando no orçamento (conservador). Sem token no log.
             logger.warning("rfb_token action=desfecho_nao_gravado code=PERSISTENCIA_INDISPONIVEL")
 
-    def _credentials(self) -> tuple[str, str]:
+    async def _credentials(self) -> tuple[str, str]:
+        from cbs.cofre import CofreErro, CofreIndisponivel
+
         try:
-            client_id = self._client_id_file.read_text(encoding="utf-8").strip()
-            secret = self._client_secret_file.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError) as error:
-            raise TokenError("RFB_CREDENCIAL_INDISPONIVEL", False) from error
+            client_id, secret = await self._credentials_source()
+        except CofreIndisponivel:
+            # Cofre parado ou selado: transitório, o job volta à fila (sem gastar token).
+            raise TokenError("RFB_COFRE_INDISPONIVEL", True) from None
+        except (CofreErro, ValueError):
+            # Segredo ausente, política negada ou referência fora do formato: terminal.
+            raise TokenError("RFB_CREDENCIAL_INDISPONIVEL", False) from None
         if not client_id or not secret:
             raise TokenError("RFB_CREDENCIAL_INDISPONIVEL", False)
         return client_id, secret
 
-    async def _request(self) -> tuple[str, int]:
-        client_id, secret = self._credentials()
+    async def _request(self, client_id: str, secret: str) -> tuple[str, int]:
         # RFC 6749 §2.3.1: identificador e segredo codificados como form antes do Basic.
         basic = base64.b64encode(f"{quote(client_id, safe='')}:{quote(secret, safe='')}".encode()).decode()
         try:
@@ -314,9 +334,9 @@ class RfbClient:
         self._tokens = token_provider
         self._timeout = timeout
 
-    async def token(self) -> str:
+    async def token(self, credential_ref: str) -> str:
         """Obtido antes de registrar a intenção: falha aqui nunca deixa uma abertura em ABRINDO."""
-        return await self._tokens.token()
+        return await self._tokens.token(credential_ref)
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -416,32 +436,131 @@ class RfbClient:
         return DownloadLink(body["urlAssinada"], expires_at)
 
 
+# Referência derivada do client_id (ADR 016 D3): rfb- + 32 hex.
+CREDENTIAL_REF = re.compile(r"^rfb-[0-9a-f]{32}$")
+
+
+class RfbConfigUnavailable(Exception):
+    """SPEC 06F: configuração da Receita indisponível ou fora do contrato. Nenhuma requisição à Receita."""
+
+
+class ConfigSource(Protocol):
+    """Leitura da configuração no serviço de persistência (snapshot cru; validado aqui com rfb_config)."""
+
+    async def rfb_config_current(self) -> dict[str, Any]: ...
+
+    async def rfb_config_version(self, version: int) -> dict[str, Any]: ...
+
+
+class _JobTokens:
+    """TokenProvider de um job: cache por (ambiente, caminho do token, referência) no RealRfb."""
+
+    def __init__(self, owner: "RealRfb", environment: str, token_path: str, token_url: str):
+        self._owner = owner
+        self._environment = environment
+        self._token_path = token_path
+        self._token_url = token_url
+
+    async def token(self, credential_ref: str) -> str:
+        return await self._owner.provider(self._environment, self._token_path, self._token_url,
+                                          credential_ref).token()
+
+
+class RealRfb:
+    """SPEC 06F (ADR 018) · resolução por job no rfb-worker. A cada passo lê a configuração VIGENTE (sem TTL) e, se o
+    job nasceu em outra versão, a versão dele: os CAMINHOS vêm da versão do job, os hosts de download da vigente.
+    A URL é montada com a origem constante e revalidada (rfb_config) antes de criar o cliente. Qualquer falha de
+    leitura ou validação = RfbConfigUnavailable, sem nenhuma requisição e sem padrão de reserva."""
+
+    def __init__(
+        self, *, source: ConfigSource, transport: httpx.AsyncBaseTransport,
+        object_transport: httpx.AsyncBaseTransport, resolver: Resolver | None, reservations: TokenReservations,
+        credentials: CredentialReader, holder: str, max_bytes: int, clock: Callable[[], float] = time.monotonic,
+    ):
+        self._source = source
+        self._transport = transport
+        self._object_transport = object_transport
+        self._resolver = resolver
+        self._reservations = reservations
+        self._read = credentials
+        self._holder = holder
+        self._max_bytes = max_bytes
+        self._clock = clock
+        self._providers: dict[tuple[str, str, str], RealTokenProvider] = {}
+
+    def __repr__(self) -> str:
+        return f"RealRfb(providers={len(self._providers)})"
+
+    def provider(self, environment: str, token_path: str, token_url: str, credential_ref: str) -> RealTokenProvider:
+        if not isinstance(credential_ref, str) or not CREDENTIAL_REF.fullmatch(credential_ref):
+            raise TokenError("RFB_CREDENCIAL_INDISPONIVEL", False)
+        key = (environment, token_path, credential_ref)
+        provider = self._providers.get(key)
+        if provider is None:
+            async def credentials() -> tuple[str, str]:
+                return await self._read(credential_ref)
+
+            provider = RealTokenProvider(
+                token_url=token_url, credentials=credentials, credential_ref=credential_ref,
+                environment=environment, holder=self._holder, transport=self._transport,
+                reservations=self._reservations, clock=self._clock,
+            )
+            self._providers[key] = provider
+        return provider
+
+    async def _snapshot(self, version: int | None) -> RfbConfig:
+        from cbs.persistence import PersistenceError
+
+        try:
+            if version is None:
+                return parse_config(await self._source.rfb_config_current())
+            config = parse_config(await self._source.rfb_config_version(version))
+        except (PersistenceError, ConfigInvalida, ValueError, TypeError):
+            raise RfbConfigUnavailable() from None
+        if config.version != version:
+            raise RfbConfigUnavailable()
+        return config
+
+    async def for_job(self, environment: str, config_version: int | None) -> tuple[RfbClient, ObjectDownloader]:
+        if environment not in AMBIENTES:
+            raise RfbConfigUnavailable()
+        current = await self._snapshot(None)
+        born_version = 1 if config_version is None else config_version
+        born = current if born_version == current.version else await self._snapshot(born_version)
+        paths = born.ambientes[environment]
+        try:
+            base_url = api_base_url(environment, paths.api_path)
+            token_address = token_url(paths.token_path)
+        except ConfigInvalida:
+            raise RfbConfigUnavailable() from None
+        client = RfbClient(base_url, self._transport, _JobTokens(self, environment, paths.token_path, token_address))
+        downloader = ObjectDownloader(self._object_transport, current.ambientes[environment].download_hosts,
+                                      self._max_bytes, resolver=self._resolver)
+        return client, downloader
+
+
 @dataclass(frozen=True)
 class RfbComponents:
-    client: RfbClient
-    downloader: ObjectDownloader
-    # D1: ambiente dos jobs que este processo pode reclamar (demo no simulado; homologacao|producao no real).
-    environment: str = "demo"
+    client: RfbClient | None
+    downloader: ObjectDownloader | None
+    # D1: ambiente dos jobs que este processo pode reclamar (demo no simulado; None no real = homologacao e producao).
+    environment: str | None = "demo"
+    # SPEC 06F: no modo real, cliente e downloader são resolvidos por job a partir da configuração do banco.
+    real: RealRfb | None = None
 
 
-REAL_ENVIRONMENTS = frozenset({"homologacao", "producao"})
-REAL_REQUIRED_VARIABLES = (
-    "CBS_RFB_ENVIRONMENT", "CBS_RFB_BASE_URL", "CBS_RFB_TOKEN_URL", "CBS_RFB_API_HOSTS", "CBS_RFB_DOWNLOAD_HOSTS",
-    "CBS_RFB_CLIENT_ID_FILE", "CBS_RFB_CLIENT_SECRET_FILE", "CBS_RFB_CREDENTIAL_REF", "CBS_RFB_TOKEN_AUTH",
+# SPEC 06F (ADR 018): ambiente e caminhos vêm do banco. Na implantação ficam só o método de autenticação e os limites.
+RFB_API_HOST = rfb_config.RFB_API_HOST
+REAL_REQUIRED_VARIABLES = ("CBS_RFB_TOKEN_AUTH",)
+# Configuração que poderia apontar para outro ambiente ou host, ou que migrou para o banco: presente = falha na partida.
+REMOVED_VARIABLES = (
+    "CBS_RFB_ENVIRONMENT", "CBS_RFB_BASE_URL", "CBS_RFB_TOKEN_URL", "CBS_RFB_API_HOSTS", "CBS_RFB_AMBIENTE",
+    "CBS_RFB_DOWNLOAD_HOSTS",
 )
-CREDENTIAL_REF = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 
 
 @dataclass(frozen=True)
 class RealConfig:
-    environment: str
-    base_url: str
-    token_url: str
-    api_hosts: frozenset[str]
-    download_hosts: frozenset[str]
-    client_id_file: Path = field(repr=False)
-    client_secret_file: Path = field(repr=False)
-    credential_ref: str
     max_bytes: int
 
 
@@ -452,66 +571,29 @@ def _required(env: Mapping[str, str], name: str) -> str:
     return value.strip()
 
 
-def _api_url(env: Mapping[str, str], name: str, hosts: frozenset[str]) -> str:
-    raw = _required(env, name)
-    try:
-        parsed = urlsplit(raw)
-        port = parsed.port
-    except ValueError as error:
-        raise RfbConfigError(name) from error
-    host = (parsed.hostname or "").lower()
-    if (
-        parsed.scheme != "https" or not host or host not in hosts or port not in (None, 443)
-        or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
-        or not parsed.path.startswith("/")
-    ):
-        raise RfbConfigError(name)
-    return raw.rstrip("/")
-
-
-def _secret_file(env: Mapping[str, str], name: str) -> Path:
-    path = Path(_required(env, name))
-    if not path.is_file() or not os.access(path, os.R_OK):
-        raise RfbConfigError(name)
-    return path
-
-
 def real_config(env: Mapping[str, str]) -> RealConfig:
-    """D3: toda a configuração do modo real, sem default para URL nem para o método de autenticação."""
-    environment = _required(env, "CBS_RFB_ENVIRONMENT")
-    if environment not in REAL_ENVIRONMENTS:
-        raise RfbConfigError("CBS_RFB_ENVIRONMENT")
+    """Parte da implantação do rfb-worker (SPEC 06F): método de autenticação e limite do arquivo. Ambiente, caminhos
+    e hosts de download vêm do banco por job (RealRfb.for_job), nunca de variável."""
+    for name in REMOVED_VARIABLES:
+        if name in env:
+            raise RfbConfigError(name)
     if _required(env, "CBS_RFB_TOKEN_AUTH") != "basic":
         raise RfbConfigError("CBS_RFB_TOKEN_AUTH")
-    try:
-        api_hosts = parse_hosts(_required(env, "CBS_RFB_API_HOSTS"))
-    except ValueError as error:
-        raise RfbConfigError("CBS_RFB_API_HOSTS") from error
-    try:
-        download_hosts = parse_hosts(_required(env, "CBS_RFB_DOWNLOAD_HOSTS"))
-    except ValueError as error:
-        raise RfbConfigError("CBS_RFB_DOWNLOAD_HOSTS") from error
-    base_url = _api_url(env, "CBS_RFB_BASE_URL", api_hosts)
-    token_url = _api_url(env, "CBS_RFB_TOKEN_URL", api_hosts)
-    credential_ref = _required(env, "CBS_RFB_CREDENTIAL_REF")
-    if not CREDENTIAL_REF.fullmatch(credential_ref):
-        raise RfbConfigError("CBS_RFB_CREDENTIAL_REF")
-    client_id_file = _secret_file(env, "CBS_RFB_CLIENT_ID_FILE")
-    client_secret_file = _secret_file(env, "CBS_RFB_CLIENT_SECRET_FILE")
     try:
         max_bytes = parse_max_bytes(env.get("CBS_RFB_DOWNLOAD_MAX_BYTES"))
     except ValueError as error:
         raise RfbConfigError("CBS_RFB_DOWNLOAD_MAX_BYTES") from error
-    return RealConfig(
-        environment=environment, base_url=base_url, token_url=token_url, api_hosts=api_hosts,
-        download_hosts=download_hosts, client_id_file=client_id_file, client_secret_file=client_secret_file,
-        credential_ref=credential_ref, max_bytes=max_bytes,
-    )
+    return RealConfig(max_bytes=max_bytes)
 
 
 def build_rfb(
     env: Mapping[str, str] | None = None, *, reservations: TokenReservations | None = None, holder: str | None = None,
+    credentials: CredentialReader | None = None, transport: httpx.AsyncBaseTransport | None = None,
+    object_transport: httpx.AsyncBaseTransport | None = None, resolver: Resolver | None = None,
+    config_source: ConfigSource | None = None,
 ) -> RfbComponents:
+    """`credentials`, `transport`, `object_transport`, `resolver` e `config_source` são injeção por código (stub
+    sintético do smoke e testes); não existe variável de ambiente que troque host, transporte ou CA da Receita."""
     env = os.environ if env is None else env
     mode = env.get("CBS_RFB_MODE", "simulado")
     if mode == "simulado":
@@ -532,22 +614,32 @@ def build_rfb(
         if env.get("CBS_RFB_REAL_ENABLED") != "true":
             raise RfbRealDisabled("Integração real com a Receita desligada (CBS_RFB_REAL_ENABLED)")
         config = real_config(env)
-        if reservations is None:
+        if credentials is None:
+            from cbs.cofre import build_cofre
+
+            cofre = build_cofre(env)
+            if cofre is None:
+                raise RfbConfigError("CBS_COFRE_ADDR")
+            credentials = cofre.ler
+        if reservations is None or config_source is None:
             from cbs.persistence import Persistence
 
-            reservations = Persistence()
-        tokens = RealTokenProvider(
-            token_url=config.token_url, client_id_file=config.client_id_file,
-            client_secret_file=config.client_secret_file, credential_ref=config.credential_ref,
-            environment=config.environment, holder=holder or "worker", transport=httpx.AsyncHTTPTransport(retries=0),
-            reservations=reservations,
+            store = Persistence()
+            reservations = reservations or store
+            config_source = config_source or store
+        real = RealRfb(
+            source=config_source, transport=transport or httpx.AsyncHTTPTransport(retries=0),
+            object_transport=object_transport or httpx.AsyncHTTPTransport(retries=0), resolver=resolver,
+            reservations=reservations, credentials=credentials, holder=holder or "rfb-worker",
+            max_bytes=config.max_bytes,
         )
-        client = RfbClient(config.base_url, httpx.AsyncHTTPTransport(retries=0), tokens)
-        downloader = ObjectDownloader(httpx.AsyncHTTPTransport(retries=0), config.download_hosts, config.max_bytes)
-        return RfbComponents(client, downloader, config.environment)
+        return RfbComponents(None, None, None, real)
     raise ValueError("CBS_RFB_MODE deve ser 'simulado' ou 'real'")
 
 
 def build_rfb_client(env: Mapping[str, str] | None = None) -> RfbClient:
-    """Compatibilidade com a construção do cliente 02A (mesmas regras de build_rfb)."""
-    return build_rfb(env).client
+    """Compatibilidade com a construção do cliente 02A (só o modo simulado tem cliente fixo)."""
+    client = build_rfb(env).client
+    if client is None:
+        raise ValueError("No modo real o cliente é resolvido por job (SPEC 06F)")
+    return client

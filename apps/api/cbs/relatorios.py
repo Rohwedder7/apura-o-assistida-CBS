@@ -45,8 +45,18 @@ SITUACOES_APROPRIACAO = ("apropriacao_conciliada", "apropriacao_divergente", "ap
 SITUACOES = (*SITUACOES_APURACAO, *SITUACOES_APROPRIACAO)
 MODELOS_COM_NUMERO = {"55", "65"}  # NF-e e NFC-e (D7); 57 e outros aguardam o Fiscal (SPEC 05I)
 SAP_ORIGEM = "DECLARADA_PELO_CENARIO_SINTETICO"
-ROTULO_PROCEDENCIA = {"RECEITA_FEDERAL": "Receita Federal"}
 PROCEDENCIA_SAP = {"rotulo": "SAP (cenário sintético)", "codigo": "SINTETICA_SOFTWARE"}
+# SPEC 06E (ADR 017): a procedência exibida vem do AMBIENTE do lote. `demo` é sempre o simulador (nunca "Receita
+# Federal", mesmo que o lote tenha RECEITA_FEDERAL gravado); os ambientes reais mostram qual ambiente da Receita.
+AMBIENTE_DEMO = "demo"
+PROCEDENCIA_RECEITA = {
+    "demo": ("SIMULADOR", "Simulador (demonstração)"),
+    "homologacao": ("RECEITA_FEDERAL", "Receita Federal · Produção Restrita (QAS)"),
+    "producao": ("RECEITA_FEDERAL", "Receita Federal · Produção"),
+}
+# Ambiente real: não há SAP sintético nem conciliação com SAP nesta fase (só o lado Receita).
+PROCEDENCIA_SAP_INDISPONIVEL = {"rotulo": "SAP não disponível", "codigo": "NAO_DISPONIVEL"}
+SAP_ORIGEM_INDISPONIVEL = "SEM_FONTE_SAP"
 
 
 class FiltroInvalido(ValueError):
@@ -169,6 +179,7 @@ class Relatorio:
     lote: LoteSapCarregado | None
     cobertura: Mapping[str, Mapping[str, Cobertura]]  # {"receita"|"sap": {"ENTRADA"|"SAIDA": Cobertura}}
     documentos: tuple[Documento, ...] = field(default_factory=tuple)
+    ambiente: str = AMBIENTE_DEMO  # SPEC 06E: demo | homologacao | producao
 
     def completa(self, operacao: str) -> tuple[bool, bool]:
         natureza = NATUREZA[operacao]
@@ -325,18 +336,23 @@ def _ordem(doc: Documento) -> tuple[int, int, str]:
 
 
 def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
-              cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None) -> Relatorio:
+              cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
+              ambiente: str = AMBIENTE_DEMO) -> Relatorio:
+    if ambiente not in PROCEDENCIA_RECEITA or (ambiente != AMBIENTE_DEMO and lote is not None):
+        raise ValueError("ambiente desconhecido ou SAP sintético fora da demonstração")
     receita = dict(receita or {"DEBITOS": None, "CREDITOS": None})
     sap_cobertura: dict[str, Cobertura] = {}
     for natureza in ("ENTRADA", "SAIDA"):
-        if lote is None:
+        if ambiente != AMBIENTE_DEMO:
+            sap_cobertura[natureza] = Cobertura("NAO_IMPORTADA", ("SAP_NAO_DISPONIVEL",), SAP_ORIGEM_INDISPONIVEL)
+        elif lote is None:
             sap_cobertura[natureza] = Cobertura("NAO_IMPORTADA", ("SAP_NAO_IMPORTADO",), SAP_ORIGEM)
         elif getattr(lote.lote.abrangencia, natureza) == "COMPLETA":
             sap_cobertura[natureza] = Cobertura("COMPLETA", (), SAP_ORIGEM)
         else:
             sap_cobertura[natureza] = Cobertura("INCOMPLETA", ("SAP_ABRANGENCIA_INCOMPLETA",), SAP_ORIGEM)
     relatorio = Relatorio(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=receita, lote=lote,
-                          cobertura={"receita": dict(cobertura_receita), "sap": sap_cobertura})
+                          cobertura={"receita": dict(cobertura_receita), "sap": sap_cobertura}, ambiente=ambiente)
     linhas_por_doc: dict[tuple[str, str], list[tuple[int, LinhaSap]]] = defaultdict(list)
     if lote is not None:
         for index, linha in enumerate(lote.lote.linhas):
@@ -600,14 +616,16 @@ def _lote_feed(feed: FeedReceita | None) -> dict[str, Any] | None:
             "capturedAt": iso_z(ev.captured_at), "generatedAt": iso_z(ev.generated_at)}
 
 
+def procedencia_receita(ambiente: str) -> dict[str, str]:
+    codigo, rotulo = PROCEDENCIA_RECEITA[ambiente]
+    return {"rotulo": rotulo, "codigo": codigo, "ambiente": ambiente}
+
+
 def _procedencia(relatorio: Relatorio) -> dict[str, Any]:
-    codigos = {feed.evidencia.procedencia for feed in relatorio.receita.values()
-               if feed is not None and feed.evidencia is not None} or {"RECEITA_FEDERAL"}
-    codigo = codigos.pop() if len(codigos) == 1 else "RECEITA_FEDERAL"
     return {
-        "receita": {"rotulo": ROTULO_PROCEDENCIA[codigo], "codigo": codigo,
+        "receita": {**procedencia_receita(relatorio.ambiente),
                     "feeds": {nome: _lote_feed(relatorio.receita.get(nome)) for nome in ("DEBITOS", "CREDITOS")}},
-        "sap": dict(PROCEDENCIA_SAP),
+        "sap": dict(PROCEDENCIA_SAP if relatorio.ambiente == AMBIENTE_DEMO else PROCEDENCIA_SAP_INDISPONIVEL),
     }
 
 
@@ -617,8 +635,9 @@ def contexto(relatorio: Relatorio) -> dict[str, Any]:
                      "motivos": list(relatorio.cobertura[nome][NATUREZA[op]].motivos),
                      "origem": relatorio.cobertura[nome][NATUREZA[op]].origem} for op in ("entrada", "saida")}
     return {
-        "environment": "demo", "baseCnpj": relatorio.base_cnpj, "pa": relatorio.pa, "corte": iso_z(relatorio.corte),
-        "evidencia": "SINTETICA_SOFTWARE", "aprovacaoFiscal": "NAO_APROVADA",
+        "environment": relatorio.ambiente, "baseCnpj": relatorio.base_cnpj, "pa": relatorio.pa,
+        "corte": iso_z(relatorio.corte),
+        "evidencia": "SINTETICA_SOFTWARE" if relatorio.ambiente == AMBIENTE_DEMO else "RECEITA_SEM_SAP", "aprovacaoFiscal": "NAO_APROVADA",
         "regras": {"agregacao": "N1_ITENS_DISTINTOS", "aprovacaoAgregacao": "NAO_APROVADA", "tolerancia": "0.00"},
         # SPEC 05I: a origem da cobertura passa a ser por fonte (cada lado traz a sua).
         "cobertura": {"receita": lado("receita"), "sap": lado("sap"), "origem": "POR_FONTE"},
@@ -698,7 +717,7 @@ def _evidencia(relatorio: Relatorio, doc: Documento) -> dict[str, Any]:
         receita = {"tipo": "LOTE_PERSISTIDO_NO_BANCO", "sha256": ev.sha256, "versaoEsquema": ev.schema_version,
                    "geradoEm": iso_z(ev.generated_at), "loteId": ev.lote_id, "versao": ev.versao,
                    "capturadoEm": iso_z(ev.captured_at),
-                   "procedencia": {"rotulo": ROTULO_PROCEDENCIA[ev.procedencia], "codigo": ev.procedencia}}
+                   "procedencia": procedencia_receita(relatorio.ambiente)}
     elif feed is not None:
         receita = {"tipo": "ARQUIVO_SINTETICO_FORMATO_OFICIAL", "sha256": feed.sha256,
                    "versaoEsquema": feed.schema_version, "geradoEm": iso_z(feed.generated_at)}

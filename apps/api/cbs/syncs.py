@@ -35,6 +35,9 @@ Ticket = Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 # SPEC 02D (D6): codigoErro remoto saneado; mensagemErro nunca é aceita.
 RemoteCode = Annotated[StrictStr, Field(pattern=r"^([A-Z][A-Z0-9_]{0,63}|[0-9]{1,6})$")]
 
+# Mesmo padrão do CHECK de SyncRequest.downloadHost (migration 202612110001).
+DOWNLOAD_HOST = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
+
 MIN_DELAY, MAX_DELAY, MAX_JITTER = 30, 300, 0.2
 DEADLINE_SECONDS = 240 * 60
 DEFAULT_CREDENTIAL_REF = "cred-sintetica-01"
@@ -93,6 +96,8 @@ class TransitionIn(_Strict):
     remoteErrorCode: RemoteCode | None = None
     rejectionPath: Annotated[StrictStr, Field(pattern=r"^(/[A-Za-z0-9_-]{1,64}){1,16}$", max_length=256)] | None = None
     rejectedSha256: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    # SPEC 06D: só o hostname do link (validado); a URL assinada nunca é gravada.
+    downloadHost: Annotated[StrictStr, Field(pattern=DOWNLOAD_HOST.pattern, max_length=253)] | None = None
 
 
 class _Out(BaseModel):
@@ -132,6 +137,7 @@ class SyncView(_Out):
     remoteErrorCode: str | None = None
     rejectionPath: str | None = None
     rejectedSha256: str | None = None
+    downloadHost: str | None = None
     remoteOpenedAt: datetime | None = None
     concludedAt: datetime | None = None
     elapsedSeconds: int | None = None
@@ -249,6 +255,8 @@ class SyncListItem(_Out):
     jobErrorCode: str | None = None
     nextAttemptAt: datetime | None = None
     resultBatchId: str | None = None
+    downloadHost: str | None = None
+    attempts: int | None = None
 
 
 class SyncListPage(_Out):

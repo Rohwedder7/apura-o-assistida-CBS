@@ -57,6 +57,11 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
       await prisma.sourceBatch.findFirst({
         select: { id: true, environment: true, baseCnpj: true, origin: true, version: true, rawRef: true, rawBytes: true },
       });
+      // SPEC 06D: referência da credencial no cofre e host de download (migration 202612110001).
+      await prisma.rfbCredential.findFirst({
+        select: { id: true, companyId: true, environment: true, credentialRef: true, clientIdLast4: true, state: true },
+      });
+      await prisma.syncRequest.findFirst({ select: { id: true, downloadHost: true } });
       // SPEC 05I: procedência persistida do lote (migration 202612090001).
       await prisma.sourceBatch.findFirst({ select: { id: true, procedencia: true } });
       await prisma.sourceBatchItem.findFirst({ select: { id: true, itemKey: true, amount: true } });

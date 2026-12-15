@@ -1,7 +1,7 @@
 """SPEC 02D-1 · provedor de token real (OAuth2 client credentials) e configuração do modo real (ADR 013, D3-D5).
 
 Somente dados sintéticos. O endpoint de token é um httpx.MockTransport; nenhum teste abre socket nem contata a
-Receita. Os arquivos de credencial são temporários e com conteúdo sintético.
+Receita. SPEC 06D: a credencial vem de um leitor assíncrono (o cofre, aqui um falso em memória).
 """
 import asyncio
 import base64
@@ -13,21 +13,26 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from cbs.cofre import CofreIndisponivel, SegredoAusente
 from cbs.persistence import Conflict, Persistence, TokenBudgetExhausted
 from cbs.rfb import (
+    REAL_BASE_URLS,
     REAL_REQUIRED_VARIABLES,
     RealTokenProvider,
+    RealTokenRegistry,
     RfbConfigError,
     RfbRealDisabled,
     TokenError,
     build_rfb,
     real_config,
+    real_environment,
 )
 
 CLIENT_ID = "cliente-sintetico-02d"
 CLIENT_SECRET = "segredo-sintetico-NAO-LOGAR-02d"
 ACCESS_TOKEN = "tokensinteticoNAOLOGAR02d"
-TOKEN_URL = "https://auth.sintetico.invalid/token"
+TOKEN_URL = "https://api.receitafederal.gov.br/token"
+REF = "rfb-" + "1" * 32
 
 
 class Clock:
@@ -64,13 +69,26 @@ class FakeReservations:
         row["outcome"] = outcome
 
 
+class FakeVault:
+    """Leitor de credencial por referência (o rfb-worker lê o cofre). `error` simula cofre parado ou segredo ausente."""
+
+    def __init__(self) -> None:
+        self.reads: list[str] = []
+        self.error: Exception | None = None
+        self.pairs = {REF: (CLIENT_ID, CLIENT_SECRET)}
+
+    async def ler(self, credential_ref: str) -> tuple[str, str]:
+        self.reads.append(credential_ref)
+        if self.error is not None:
+            raise self.error
+        if credential_ref not in self.pairs:
+            raise SegredoAusente()
+        return self.pairs[credential_ref]
+
+
 @pytest.fixture
-def credentials(tmp_path):
-    client_id = tmp_path / "client_id"
-    secret = tmp_path / "client_secret"
-    client_id.write_text(CLIENT_ID + "\n", encoding="utf-8")
-    secret.write_text(CLIENT_SECRET + "\n", encoding="utf-8")
-    return client_id, secret
+def credentials():
+    return FakeVault()
 
 
 def token_server(posts: list[httpx.Request], expires_in=600, status=200, body=None):
@@ -86,10 +104,9 @@ def token_server(posts: list[httpx.Request], expires_in=600, status=200, body=No
 
 
 def provider(credentials, transport, reservations, clock, holder="worker-a") -> RealTokenProvider:
-    client_id, secret = credentials
     return RealTokenProvider(
-        token_url=TOKEN_URL, client_id_file=client_id, client_secret_file=secret, credential_ref="cred-sintetica-01",
-        environment="homologacao", holder=holder, transport=transport, reservations=reservations, clock=clock,
+        token_url=TOKEN_URL, credentials=lambda: credentials.ler(REF), credential_ref=REF,
+        environment="producao", holder=holder, transport=transport, reservations=reservations, clock=clock,
     )
 
 
@@ -296,36 +313,81 @@ def no_network(monkeypatch):
     return attempts
 
 
-def real_env(credentials) -> dict[str, str]:
-    client_id, secret = credentials
+def real_env(credentials=None) -> dict[str, str]:
+    """SPEC 06E: o ambiente vem de CBS_RFB_AMBIENTE (ausente = homologacao); URLs e host fixos no código."""
     return {
         "CBS_RFB_MODE": "real",
         "CBS_RFB_REAL_ENABLED": "true",
-        "CBS_RFB_ENVIRONMENT": "homologacao",
-        "CBS_RFB_BASE_URL": "https://api.sintetico.invalid/apuracao-cbs/v2",
-        "CBS_RFB_TOKEN_URL": TOKEN_URL,
-        "CBS_RFB_API_HOSTS": "api.sintetico.invalid,auth.sintetico.invalid",
         "CBS_RFB_DOWNLOAD_HOSTS": "objetos.sintetico.invalid",
-        "CBS_RFB_CLIENT_ID_FILE": str(client_id),
-        "CBS_RFB_CLIENT_SECRET_FILE": str(secret),
-        "CBS_RFB_CREDENTIAL_REF": "cred-sintetica-01",
         "CBS_RFB_TOKEN_AUTH": "basic",
     }
 
 
-def test_required_variables_match_adr_013():
-    assert set(REAL_REQUIRED_VARIABLES) == {
-        "CBS_RFB_ENVIRONMENT", "CBS_RFB_BASE_URL", "CBS_RFB_TOKEN_URL", "CBS_RFB_API_HOSTS", "CBS_RFB_DOWNLOAD_HOSTS",
-        "CBS_RFB_CLIENT_ID_FILE", "CBS_RFB_CLIENT_SECRET_FILE", "CBS_RFB_CREDENTIAL_REF", "CBS_RFB_TOKEN_AUTH",
-    }
+def build(env, credentials):
+    return build_rfb(env, reservations=FakeReservations(Clock()), holder="worker-a", credentials=credentials.ler)
 
 
-def test_complete_real_config_builds_without_network(credentials, no_network):
+def test_required_variables_match_adr_017():
+    """SPEC 06E: só o host de download e o método de autenticação são configuráveis; o resto é fixo por ambiente."""
+    assert set(REAL_REQUIRED_VARIABLES) == {"CBS_RFB_DOWNLOAD_HOSTS", "CBS_RFB_TOKEN_AUTH"}
+
+
+def test_default_real_environment_is_restricted_production(credentials, no_network):
     config = real_config(real_env(credentials))
     assert config.environment == "homologacao"
-    components = build_rfb(real_env(credentials), reservations=FakeReservations(Clock()), holder="worker-a")
+    assert config.base_url == "https://api.receitafederal.gov.br/prr-apuracao-cbs/v2"
+    assert config.token_url == TOKEN_URL
+    components = build(real_env(credentials), credentials)
     assert components.environment == "homologacao"
-    assert components.client.base_url == "https://api.sintetico.invalid/apuracao-cbs/v2"
+    assert components.client.base_url == "https://api.receitafederal.gov.br/prr-apuracao-cbs/v2"
+    assert no_network == []
+
+
+def test_production_requires_explicit_choice(credentials, no_network):
+    env = real_env(credentials)
+    env["CBS_RFB_AMBIENTE"] = "producao"
+    components = build(env, credentials)
+    assert components.environment == "producao"
+    assert components.client.base_url == "https://api.receitafederal.gov.br/apuracao-cbs/v2"
+    assert no_network == []
+
+
+def test_environment_and_url_are_paired_in_code():
+    """Nunca cruzar: prr só em homologacao; produção nunca usa prr."""
+    assert REAL_BASE_URLS == {
+        "homologacao": "https://api.receitafederal.gov.br/prr-apuracao-cbs/v2",
+        "producao": "https://api.receitafederal.gov.br/apuracao-cbs/v2",
+    }
+    assert "/prr-" not in REAL_BASE_URLS["producao"]
+
+
+def test_real_mode_without_vault_fails_closed(no_network):
+    with pytest.raises(RfbConfigError, match="CBS_COFRE_ADDR"):
+        build_rfb(real_env(), reservations=FakeReservations(Clock()), holder="worker-a")
+    assert no_network == []
+
+
+@pytest.mark.parametrize("environment", ["demo", "PRODUCAO", "homologação", "qas", " "])
+def test_unknown_environment_fails_closed(credentials, environment, no_network):
+    env = real_env(credentials)
+    env["CBS_RFB_AMBIENTE"] = environment
+    with pytest.raises(RfbConfigError, match="CBS_RFB_AMBIENTE"):
+        build(env, credentials)
+
+
+@pytest.mark.parametrize("variable, value", [
+    ("CBS_RFB_ENVIRONMENT", "producao"),
+    ("CBS_RFB_BASE_URL", "https://api.receitafederal.gov.br/apuracao-cbs/v2"),
+    ("CBS_RFB_TOKEN_URL", "https://api.receitafederal.gov.br/token"),
+    ("CBS_RFB_API_HOSTS", "api.receitafederal.gov.br"),
+])
+def test_removed_variables_fail_closed(credentials, variable, value, no_network):
+    """Configuração antiga não pode apontar silenciosamente para outro ambiente."""
+    env = real_env(credentials)
+    env[variable] = value
+    with pytest.raises(RfbConfigError) as raised:
+        build(env, credentials)
+    assert variable in str(raised.value) and value not in str(raised.value)
     assert no_network == []
 
 
@@ -334,31 +396,21 @@ def test_each_missing_variable_fails_closed_citing_only_its_name(credentials, va
     env = real_env(credentials)
     value = env.pop(variable)
     with pytest.raises(RfbConfigError) as raised:
-        build_rfb(env, reservations=FakeReservations(Clock()), holder="worker-a")
+        build(env, credentials)
     assert variable in str(raised.value)
     assert value not in str(raised.value) or value in ("basic",)
     assert no_network == []
 
 
 @pytest.mark.parametrize("variable, value", [
-    ("CBS_RFB_ENVIRONMENT", "demo"),
     ("CBS_RFB_TOKEN_AUTH", "post"),
-    ("CBS_RFB_BASE_URL", "http://api.sintetico.invalid/apuracao-cbs/v2"),
-    ("CBS_RFB_BASE_URL", "https://api.sintetico.invalid:8443/apuracao-cbs/v2"),
-    ("CBS_RFB_BASE_URL", "https://fora.sintetico.invalid/apuracao-cbs/v2"),
-    ("CBS_RFB_BASE_URL", "https://usuario:senha@api.sintetico.invalid/apuracao-cbs/v2"),
-    ("CBS_RFB_TOKEN_URL", "https://api.sintetico.invalid/token?x=1"),
-    ("CBS_RFB_TOKEN_URL", "https://outro.sintetico.invalid/token"),
-    ("CBS_RFB_API_HOSTS", "10.0.0.1"),
     ("CBS_RFB_DOWNLOAD_HOSTS", ""),
-    ("CBS_RFB_CREDENTIAL_REF", "com espaço"),
-    ("CBS_RFB_CLIENT_SECRET_FILE", "/caminho/inexistente/segredo"),
 ])
 def test_invalid_values_fail_closed(credentials, variable, value, no_network):
     env = real_env(credentials)
     env[variable] = value
     with pytest.raises(RfbConfigError) as raised:
-        build_rfb(env, reservations=FakeReservations(Clock()), holder="worker-a")
+        build(env, credentials)
     assert variable in str(raised.value)
     assert no_network == []
 
@@ -367,20 +419,79 @@ def test_real_mode_stays_off_without_the_flag(credentials, no_network):
     env = real_env(credentials)
     env["CBS_RFB_REAL_ENABLED"] = "1"
     with pytest.raises(RfbRealDisabled):
-        build_rfb(env, reservations=FakeReservations(Clock()), holder="worker-a")
+        build(env, credentials)
     env.pop("CBS_RFB_REAL_ENABLED")
     with pytest.raises(RfbRealDisabled):
-        build_rfb(env, reservations=FakeReservations(Clock()), holder="worker-a")
+        build(env, credentials)
     assert no_network == []
 
 
-def test_base_url_has_no_default(credentials):
-    env = real_env(credentials)
-    env.pop("CBS_RFB_BASE_URL")
-    with pytest.raises(RfbConfigError, match="CBS_RFB_BASE_URL"):
-        real_config(env)
+def test_active_environment_helper():
+    assert real_environment({}) == "homologacao"
+    assert real_environment({"CBS_RFB_AMBIENTE": "producao"}) == "producao"
+    with pytest.raises(RfbConfigError, match="CBS_RFB_AMBIENTE"):
+        real_environment({"CBS_RFB_AMBIENTE": "demo"})
 
 
 def test_simulated_mode_only_serves_demo_jobs():
     components = build_rfb({"CBS_RFB_MODE": "simulado", "CBS_RFB_SIM_SEED": "semente-sintetica"})
     assert components.environment == "demo"
+
+
+# ---- SPEC 06D · credencial do cofre e um provedor por referência ----
+
+def test_vault_unavailable_does_not_spend_token_budget(credentials):
+    """O cofre é lido ANTES da reserva: cofre parado = retentável, sem reserva e sem POST /token."""
+    posts: list[httpx.Request] = []
+    clock = Clock()
+    reservations = FakeReservations(clock)
+    credentials.error = CofreIndisponivel()
+    tokens = provider(credentials, token_server(posts), reservations, clock)
+    with pytest.raises(TokenError) as raised:
+        asyncio.run(tokens.token())
+    assert raised.value.code == "RFB_COFRE_INDISPONIVEL" and raised.value.retryable is True
+    assert reservations.rows == [] and posts == []
+
+
+def test_missing_secret_is_terminal_without_http(credentials):
+    posts: list[httpx.Request] = []
+    clock = Clock()
+    reservations = FakeReservations(clock)
+    credentials.error = SegredoAusente()
+    tokens = provider(credentials, token_server(posts), reservations, clock)
+    with pytest.raises(TokenError) as raised:
+        asyncio.run(tokens.token())
+    assert raised.value.code == "RFB_CREDENCIAL_INDISPONIVEL" and raised.value.retryable is False
+    assert reservations.rows == [] and posts == []
+
+
+def test_registry_keeps_one_provider_per_reference_and_reuses_the_token(credentials):
+    """Teste de conexão e consulta da mesma credencial reusam o token (um POST); outra referência tem o seu."""
+    posts: list[httpx.Request] = []
+    clock = Clock()
+    reservations = FakeReservations(clock)
+    other = "rfb-" + "2" * 32
+    credentials.pairs[other] = ("outro-cliente-sintetico", "outro-segredo-sintetico")
+    registry = RealTokenRegistry(token_url=TOKEN_URL, environment="producao", holder="rfb-worker-1",
+                                 transport=token_server(posts), reservations=reservations,
+                                 read_credentials=credentials.ler, clock=clock)
+
+    async def go():
+        return [await registry.token(REF), await registry.token(REF), await registry.token(other)]
+
+    assert asyncio.run(go()) == [ACCESS_TOKEN] * 3
+    assert len(posts) == 2
+    assert [payload["credentialRef"] for payload in reservations.payloads] == [REF, other]
+    assert credentials.reads == [REF, other], "token em cache não relê o cofre"
+    assert CLIENT_SECRET not in repr(registry)
+
+
+@pytest.mark.parametrize("ref", ["cred-sintetica-01", "rfb-" + "A" * 32, "", None])
+def test_registry_refuses_reference_outside_the_format(credentials, ref):
+    registry = RealTokenRegistry(token_url=TOKEN_URL, environment="producao", holder="rfb-worker-1",
+                                 transport=token_server([]), reservations=FakeReservations(Clock()),
+                                 read_credentials=credentials.ler)
+    with pytest.raises(TokenError) as raised:
+        asyncio.run(registry.token(ref))
+    assert raised.value.code == "RFB_CREDENCIAL_INDISPONIVEL" and raised.value.retryable is False
+    assert credentials.reads == []

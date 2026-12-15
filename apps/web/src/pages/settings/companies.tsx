@@ -23,7 +23,7 @@ export default function CompaniesPage() {
   const [created, setCreated] = useState<string>();
 
   return <SettingsLayout title="Empresas"
-    description="Empresas da apuração. As chaves de API de cada empresa ficam em Chaves de API.">
+    description="Empresas da apuração. A credencial da Receita de cada empresa fica em Credenciais da Receita.">
     {canCreate
       ? <NewCompany onCreated={(company) => { list.setData((current) => [...(current ?? []), company]); setCreated(company.id); }} />
       : <Alert tone="info">Consulta apenas. Cadastrar empresas é restrito a administradores; o servidor também recusa a operação.</Alert>}
@@ -38,7 +38,7 @@ export default function CompaniesPage() {
         <Table className="min-w-[680px]">
           <TableHeader><TableRow className="hover:bg-transparent">
             <TableHead scope="col" className="pl-4 sm:pl-5">CNPJ</TableHead><TableHead scope="col">Razão social</TableHead>
-            <TableHead scope="col">Cadastrada em</TableHead><TableHead scope="col" className="text-right">Chaves ativas</TableHead>
+            <TableHead scope="col">Cadastrada em</TableHead><TableHead scope="col" className="text-right">Chaves antigas ativas</TableHead>
             {manageKeys && <TableHead scope="col" className="w-px"><span className="sr-only">Ações</span></TableHead>}
           </TableRow></TableHeader>
           <TableBody>{list.data.map((company) => <TableRow key={company.id} data-state={created === company.id ? "selected" : undefined}>
@@ -49,7 +49,7 @@ export default function CompaniesPage() {
             {manageKeys && <TableCell className="pr-4 text-right sm:pr-5">
               <Link to={`/configuracoes/chaves?empresa=${company.id}`}
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-control border border-input px-2.5 text-[13px] font-medium whitespace-nowrap hover:bg-mesa pointer-coarse:min-h-11">
-                <KeyRound size={14} aria-hidden />Chaves<span className="sr-only"> de {company.legalName}</span>
+                <KeyRound size={14} aria-hidden />Credencial<span className="sr-only"> da Receita de {company.legalName}</span>
               </Link>
             </TableCell>}
           </TableRow>)}</TableBody>
@@ -99,7 +99,7 @@ function NewCompany({ onCreated }: { onCreated(company: Company): void }) {
     {formError && !errors.cnpj && !errors.legalName && <Alert className="mt-4">{formError}</Alert>}
     {done && <Alert tone="success" className="mt-4">
       {done.legalName} cadastrada.{" "}
-      <Link to={`/configuracoes/chaves?empresa=${done.id}`} className="underline underline-offset-4">Adicionar chave de API</Link>
+      <Link to={`/configuracoes/chaves?empresa=${done.id}`} className="underline underline-offset-4">Cadastrar credencial da Receita</Link>
     </Alert>}
   </Panel>;
 }

@@ -1,41 +1,97 @@
-# Testar a conexão com a Receita
+# Consulta real à Receita (Produção Restrita/QAS por padrão)
 
-Este teste pede **um token** à Receita Integra e o descarta. Não abre solicitação nem consulta dado fiscal. Ele confirma a credencial, a rede e o formato da requisição de token, que a [documentação publicada](specs/referencias/api-rfb/11-receita-integra.md) não detalha. A tabela publicada descreve apenas o servidor de **produção**: execute somente com autorização da empresa.
+Roteiro da [SPEC 06D](specs/SPEC-06D-cofre-e-consulta-real.md) ([ADR 016](decisions/016-cofre-credenciais-consulta-real.md)) e da [SPEC 06E](specs/SPEC-06E-producao-restrita.md) ([ADR 017](decisions/017-ambiente-producao-restrita.md)). A credencial fica cifrada num cofre OpenBao local; o banco guarda só uma referência e os quatro últimos caracteres do client ID. Toda chamada real é disparada por você na tela, com a raiz do CNPJ digitada e um diálogo de confirmação. Execute somente com autorização da empresa.
 
-Cada execução com `--executar` consome 1 dos 2 tokens por hora da credencial.
+## Ambiente da Receita
 
-## 1. Guardar a credencial fora do projeto
+| Ambiente | Como escolher | URL base (fixa no código) | Gravado como |
+| --- | --- | --- | --- |
+| Produção Restrita (QAS), **padrão** | nada a fazer (`CBS_RFB_AMBIENTE` ausente ou `homologacao`) | `https://api.receitafederal.gov.br/prr-apuracao-cbs/v2` | `homologacao` |
+| Produção | `CBS_RFB_AMBIENTE=producao scripts/cbs-real.sh up` | `https://api.receitafederal.gov.br/apuracao-cbs/v2` | `producao` |
 
-Gere `client_id` e `client_secret` no serviço digital da Receita. No terminal, fora de qualquer chat ou repositório:
+O token vem de `https://api.receitafederal.gov.br/token` nos dois (confirmado pelo teste de conexão; não consta das páginas públicas). A mesma credencial serve aos dois ambientes e continua no mesmo lugar do cofre (escopo `producao`, nome do espaço da credencial): trocar de ambiente não exige recadastro. As telas mostram o ambiente ativo; "dados reais" só aparece em Produção. As variáveis `CBS_RFB_ENVIRONMENT`, `CBS_RFB_BASE_URL`, `CBS_RFB_TOKEN_URL` e `CBS_RFB_API_HOSTS` não existem mais e impedem a partida do worker se definidas.
+
+**Risco aceito:** uso real antes da 06A (controle de acesso por empresa) e da 06B (homologação). Só nesta máquina, em loopback, com um único administrador.
+
+## Limites que valem durante o teste
+
+| Limite | Valor |
+| --- | --- |
+| Tokens por credencial | 2 por hora (o teste de conexão gasta 1; a consulta reusa o token vigente do worker) |
+| Aberturas por credencial e fonte | 4 por dia (fuso America/Sao_Paulo, pendente de confirmação oficial) |
+| Validade da confirmação | 15 minutos; vencida, nada é enviado (`CONFIRMACAO_EXPIRADA`) |
+| Abertura incerta (timeout) | Nunca repetida automaticamente; confira antes de pedir de novo |
+| Arquivo | Só baixado se o host estiver em `CBS_RFB_DOWNLOAD_HOSTS`; prazo de 48 h depois da conclusão; até 20 MiB |
+
+## 1. Preparar a pasta do cofre (uma vez)
+
+Fora do repositório, em `~/.cbs-cofre` (0700). Cria a chave de desbloqueio automático (32 bytes, 0600) e o TLS local (a chave da CA é apagada logo depois de assinar):
 
 ```bash
-mkdir -p ~/.cbs-rfb && chmod 700 ~/.cbs-rfb
-read -r "v?client_id: " && printf '%s' "$v" > ~/.cbs-rfb/client_id
-read -rs "v?client_secret: " && printf '%s' "$v" > ~/.cbs-rfb/client_secret; unset v; echo
+sh scripts/preparar_cofre.sh
 ```
 
-## 2. Conferir a configuração (sem rede)
+Guarde uma cópia de `~/.cbs-cofre` (inclusive `recuperacao/`, preenchida no passo 2) em local seguro. Quem tem essa pasta e o volume do cofre consegue ler as credenciais.
+
+## 2. Backup do banco e subir o modo real
 
 ```bash
-CBS_RFB_CRED_DIR=~/.cbs-rfb docker compose -f compose.yaml -f compose.rfb-real.yaml --profile rfb-real run --rm --build rfb-check
+mkdir -p ~/cbs-backups && chmod 700 ~/cbs-backups
+docker compose exec -T db pg_dump -U cbs -d cbs -Fc > ~/cbs-backups/cbs-antes-do-modo-real.dump && chmod 600 ~/cbs-backups/cbs-antes-do-modo-real.dump
+scripts/cbs-real.sh up
+scripts/cbs-real.sh status
 ```
 
-## 3. Pedir o token
+`up` usa `compose.yaml` + `compose.cofre.yaml` + `compose.rfb-real.yaml`, aplica a migration 0013, inicializa o cofre (`cofre-init` grava a recovery key em `~/.cbs-cofre/recuperacao/` e revoga o token root) e sobe o `rfb-worker`, o único serviço com saída para a internet. Rodar `docker compose up` só com o `compose.yaml` recria a API sem cofre e sem modo real (volta à demonstração).
 
-```bash
-CBS_RFB_CRED_DIR=~/.cbs-rfb docker compose -f compose.yaml -f compose.rfb-real.yaml --profile rfb-real run --rm rfb-check --executar
-```
+## 3. Cadastrar a credencial
+
+Gere `client_id` e `client_secret` no serviço digital da Receita. Em `http://127.0.0.1:8080/configuracoes/chaves` (perfil Administrador): escolha a empresa, cole os dois valores e selecione **Gravar no cofre**. A tela mostra só `••••` e os quatro últimos caracteres do client ID; os campos são limpos em seguida. Não cole os valores em chat, e-mail ou arquivo.
+
+## 4. Testar a conexão (1 token)
+
+Na mesma tela, **Testar conexão**, digite a raiz do CNPJ e confirme. O resultado aparece em até 15 s (ou com **Atualizar**):
 
 | Resultado | Significado |
 | --- | --- |
-| `Token obtido` | Credencial, rede e formato confirmados |
-| `RFB_TOKEN_RECUSADO · HTTP 401 · error=invalid_client` | Credencial incorreta ou método de autenticação diferente do assumido |
-| `RFB_TOKEN_RECUSADO · HTTP 400` | Formato da requisição diferente do assumido |
-| `RFB_TOKEN_INDISPONIVEL` | Rede, host ou indisponibilidade |
-| `RFB_TOKEN_COTA_ESGOTADA` | Aguarde uma hora |
+| Conexão confirmada | Credencial, rede e formato do pedido de token confirmados |
+| Falhou · HTTP 401 · erro invalid_client | Credencial incorreta ou método de autenticação diferente do assumido (Basic, sem scope) |
+| Falhou · HTTP 400 | Formato do pedido diferente do assumido |
+| `RFB_TOKEN_INDISPONIVEL` | Rede, host ou indisponibilidade da Receita |
+| `RFB_TOKEN_COTA_ESGOTADA` | Os 2 tokens da hora já foram usados; aguarde |
+| Confirmação expirada | O worker não começou em 15 min (verifique `scripts/cbs-real.sh status`) |
 
-A saída não contém credencial nem token e pode ser compartilhada para ajuste.
+O código, o status HTTP e o `error` do OAuth podem ser compartilhados para ajuste; nunca o corpo da resposta, que não é guardado.
 
-## O que este teste não faz
+## 5. Primeira consulta (débitos ou créditos)
 
-O worker continua no simulador e sem saída de rede. Abrir consultas reais depende ainda do controle de acesso ([SPEC 06A](specs/SPEC-06A-acessos.md)), do host de armazenamento dos arquivos e da homologação ([SPEC 06B](specs/SPEC-06B-homologacao.md)).
+Em `http://127.0.0.1:8080/receita` (o endereço antigo `/receita-producao` redireciona): confira o selo do ambiente ("Produção Restrita (QAS)"), empresa, fonte, **Revisar e confirmar**, raiz digitada, **Abrir consulta**. O histórico mostra: aguardando worker → em processamento → concluída → **aguardando host**. Nessa etapa o worker pediu o link uma vez, guardou só o nome do host e não baixou nada.
+
+## 6. Liberar o download (opcional, depende de você confirmar o host)
+
+Confira se o host exibido pertence à Receita. Se sim, dentro de 48 h da conclusão:
+
+```bash
+CBS_RFB_DOWNLOAD_HOSTS=download-nao-homologado.invalid,<host-exibido-na-tela> scripts/cbs-real.sh up
+```
+
+O worker pede um link novo, baixa (até 20 MiB), guarda o bruto privado e grava o lote com o ambiente ativo (`homologacao` no QAS). A consulta passa a "Arquivo gravado", com o link **Abrir em Relatórios**.
+
+## 6a. Ver os dados
+
+Em `http://127.0.0.1:8080/relatorios`, o seletor **Ambiente** aparece quando há lotes reais: escolha **Produção Restrita (QAS)** (só Administrador). Matriz e PA vêm dos lotes gravados. Só o lado Receita é exibido; o SAP aparece como "não disponível" e a conciliação fica pendente (a conciliação QAS × SAP é de outra fatia). A procedência mostra "Receita Federal · Produção Restrita (QAS)". Os dados da demonstração aparecem como "Simulador" e nunca se misturam com o QAS. `/conciliacoes` e `/sincronizacoes` continuam só na demonstração, e a demonstração recusa simular a raiz de uma empresa cadastrada.
+
+## 7. Desligar
+
+```bash
+scripts/cbs-real.sh down
+```
+
+Para o `rfb-worker` e o cofre e recria a API sem cofre. Nada é apagado; para apagar a credencial use **Revogar credencial** na tela (remove do cofre) antes de desligar.
+
+## Problemas comuns
+
+- **Cofre selado ou indisponível:** `docker compose -f compose.yaml -f compose.cofre.yaml -f compose.rfb-real.yaml logs openbao`. Com a pasta `~/.cbs-cofre` intacta, o reinício desbloqueia sozinho.
+- **`cofre-init` falhou com `COFRE_SEM_APPROLE`:** o cofre já foi inicializado, mas os volumes `cofre_api`/`cofre_worker` sumiram. O OpenBao 2.7 não permite gerar root sem autenticação por padrão: recrie o cofre (`docker volume rm cbs-local_openbao_data cbs-local_cofre_api cbs-local_cofre_worker` com o modo real desligado), rode `scripts/cbs-real.sh up` e cadastre a credencial de novo.
+- **`INIT_SEM_RESPOSTA`:** a inicialização não respondeu a tempo; o cofre novo ainda não tem segredo. Recrie os mesmos três volumes e suba de novo.
+- **Linux:** os arquivos de `~/.cbs-cofre` precisam ser legíveis pelo uid 100 (openbao) e o diretório `recuperacao/` gravável pelo uid 10001 (cofre-init).

@@ -3,8 +3,8 @@
 Uso: python3 harness/smoke_relatorios.py [http://127.0.0.1:18090] --compose-project cbs-rel
 
 Pela borda nginx e com dados sintéticos: carga pelo fluxo real (scripts/carregar_demo_relatorios.py: simulador ->
-worker -> /source-batches); /api/v1/relatorios/* lê do banco (procedência "Receita Federal", lote por feed, cobertura
-persistida); totais do cenário iguais aos da 05H; escopo sem dados = 404; /relatorios serve a SPA; no banco, todo
+worker -> /source-batches); /api/v1/relatorios/* lê do banco (SPEC 06E: procedência exibida "Simulador (demonstração)" no ambiente
+demo, lote por feed, cobertura persistida); totais do cenário iguais aos da 05H; escopo sem dados = 404; /relatorios serve a SPA; no banco, todo
 SourceBatch tem procedencia RECEITA_FEDERAL. Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
 """
 import argparse
@@ -61,10 +61,11 @@ def run(base: str, project: str) -> None:
         for ident, valor in valores.items():
             check(obtidos.get(ident) == valor, f"{visao}.{ident} diverge do total da 05H")
         ctx = corpo["contexto"]
-        check(ctx["procedencia"]["receita"]["rotulo"] == "Receita Federal", "procedência ausente")
+        check(ctx["procedencia"]["receita"]["rotulo"] == "Simulador (demonstração)"
+              and ctx["procedencia"]["receita"]["codigo"] == "SIMULADOR", "demo rotulada como Receita Federal")
         check(all(ctx["procedencia"]["receita"]["feeds"][f] for f in ("DEBITOS", "CREDITOS")), "lote por feed ausente")
         check(ctx["cobertura"]["receita"]["entrada"]["origem"] == "PERSISTIDA_NO_BANCO", "cobertura não persistida")
-    print(f"resumo: {sum(map(len, ESPERADO.values()))} totais iguais aos da 05H; procedência Receita Federal; lotes nos 2 feeds")
+    print(f"resumo: {sum(map(len, ESPERADO.values()))} totais iguais aos da 05H; procedência Simulador (demo); lotes nos 2 feeds")
     status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos",
                                    params={**params, "visao": "conciliacao", "tamanho": 100})
     check(status == 200 and isinstance(lista, dict), f"documentos: {status}")

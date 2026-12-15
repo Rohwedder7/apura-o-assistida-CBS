@@ -1,10 +1,10 @@
-"""Cadastro de empresas e das chaves de API usadas nas integrações."""
+"""Cadastro de empresas e consulta/revogação das chaves de API legadas (SPEC 06D: sem cadastro novo)."""
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from cbs.auth import AdminUser, CurrentUser
 from cbs.persistence import Conflict, NotFound, Persistence, get_persistence
@@ -43,28 +43,6 @@ class CompanyOut(BaseModel):
     activeKeys: int
 
 
-class ApiKeyIn(BaseModel):
-    label: str = Field(min_length=1, max_length=80)
-    environment: Literal["homologacao", "producao"]
-    secret: SecretStr = Field(min_length=8, max_length=512)
-
-    @field_validator("label")
-    @classmethod
-    def trimmed(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Informe um nome para a chave")
-        return value
-
-    @field_validator("secret")
-    @classmethod
-    def no_padding(cls, value: SecretStr) -> SecretStr:
-        raw = value.get_secret_value()
-        if raw != raw.strip():
-            raise ValueError("A chave não pode começar ou terminar com espaços")
-        return value
-
-
 class ApiKeyOut(BaseModel):
     """Nunca inclui o segredo: apenas os últimos quatro caracteres para identificação."""
 
@@ -97,14 +75,7 @@ async def list_api_keys(company_id: UUID, _admin: AdminUser, store: Store):
         raise HTTPException(404, "Empresa não encontrada") from error
 
 
-@router.post("/{company_id}/api-keys", status_code=201, response_model=ApiKeyOut)
-async def create_api_key(company_id: UUID, body: ApiKeyIn, _admin: AdminUser, store: Store):
-    try:
-        return await store.create_api_key(str(company_id), {
-            "label": body.label, "environment": body.environment, "secret": body.secret.get_secret_value(),
-        })
-    except NotFound as error:
-        raise HTTPException(404, "Empresa não encontrada") from error
+# SPEC 06D: cadastro de chave nova removido; a credencial da Receita vai para o cofre (/api/v1/rfb/...).
 
 
 @router.delete("/{company_id}/api-keys/{key_id}", status_code=204)
