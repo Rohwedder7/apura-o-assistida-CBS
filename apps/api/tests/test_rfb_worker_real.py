@@ -3,6 +3,7 @@
 Sem rede: transporte em memória, cofre falso em memória, persistência falsa (FakeSyncStore). Cobre: teste de conexão,
 token reutilizado pela consulta, recusa de token sem prender cota, confirmação vencida sem HTTP, timeout no POST com
 um único POST, host de download fora da lista sem GET ao objeto e retomada pelo mesmo tíquete após reinício.
+SPEC 06F: ambiente, caminhos e hosts de download vêm da configuração no banco (fake), resolvidos por job.
 """
 import asyncio
 import importlib.util
@@ -10,7 +11,6 @@ import logging
 from datetime import timedelta
 from pathlib import Path
 
-import pytest
 from sync_fakes import FakeSyncStore
 
 from cbs.cofre import SegredoAusente
@@ -31,11 +31,10 @@ SECRET = "segredo-sintetico-canario-06d"
 REF = stub_module.credential_ref(CLIENT_ID)
 REJECTED_ID = "recusar-cliente-sintetico"
 REJECTED_REF = stub_module.credential_ref(REJECTED_ID)
-# SPEC 06E: sem CBS_RFB_AMBIENTE o worker real atende a Produção Restrita (homologacao).
+# SPEC 06F: o seed da configuração deixa a Produção Restrita (homologacao) ativa e nenhum host autorizado.
 AMBIENTE = "homologacao"
 ENV = {
-    "CBS_RFB_MODE": "real", "CBS_RFB_REAL_ENABLED": "true",
-    "CBS_RFB_DOWNLOAD_HOSTS": "download-nao-homologado.invalid", "CBS_RFB_TOKEN_AUTH": "basic",
+    "CBS_RFB_MODE": "real", "CBS_RFB_REAL_ENABLED": "true", "CBS_RFB_TOKEN_AUTH": "basic",
     "CBS_RFB_DOWNLOAD_MAX_BYTES": str(20 * 1024 * 1024),
 }
 
@@ -68,16 +67,20 @@ def run(coroutine):
     return asyncio.run(coroutine)
 
 
-def make_worker(store, stub, tmp_path, hosts="download-nao-homologado.invalid", vault=None, ambiente=None):
-    env = {**ENV, "CBS_RFB_DOWNLOAD_HOSTS": hosts}
-    if ambiente is not None:
-        env["CBS_RFB_AMBIENTE"] = ambiente
-    components = build_rfb(env, reservations=Reservations(), holder="rfb-1",
+def make_worker(store, stub, tmp_path, vault=None):
+    components = build_rfb(ENV, reservations=Reservations(), holder="rfb-1",
                            credentials=(vault or Vault()).ler, transport=stub.api_transport(),
-                           object_transport=stub.object_transport(), resolver=stub.resolve)
+                           object_transport=stub.object_transport(), resolver=stub.resolve, config_source=store)
     return SyncWorker(store, components.client, "rfb-1", jitter=lambda: 0.0, downloader=components.downloader,
                       catalog=FeedCatalog.load(default_schema_dir()), raw_store=RawStore(tmp_path),
-                      environment=components.environment, kinds=REAL_WORKER_KINDS)
+                      environment=components.environment, kinds=REAL_WORKER_KINDS, real=components.real)
+
+
+def authorize_host(store, environment=AMBIENTE, host=OBJECT_HOST):
+    """SPEC 06F: host autorizado por um ADMIN vira versão nova da configuração (não mais variável de ambiente)."""
+    hosts = [*store.config_versions[-1][f"{environment}DownloadHosts"], host]
+    store.add_config(**{f"{environment}DownloadHosts": hosts}, change="HOST_AUTORIZADO",
+                     subjectEnvironment=environment, subjectHost=host)
 
 
 def create(store, root="99900001", feed="DEBITOS", ref=REF, key="chave-06d", environment=AMBIENTE):
@@ -113,8 +116,9 @@ def test_token_test_ok_then_query_reuses_token_and_reaches_promotion_only_after_
     assert run(worker.run_once()) == "aguarda_host"
     assert stub.link_gets == 1, "host conhecido e fora da lista: nenhuma nova chamada à Receita"
 
-    # Reinício com a configuração liberando o host: pede link novo, baixa, promove em homologacao (QAS).
-    restarted = make_worker(store, ReceitaStub(), tmp_path, hosts=f"download-nao-homologado.invalid,{OBJECT_HOST}")
+    # Host autorizado na configuração e reinício: pede link novo, baixa, promove em homologacao (QAS).
+    authorize_host(store)
+    restarted = make_worker(store, ReceitaStub(), tmp_path)
     store.advance(900)
     assert run(restarted.run_once()) == "baixada"
     [batch] = store.batches.values()
@@ -192,30 +196,36 @@ def test_missing_secret_rejects_locally(tmp_path):
     assert stub.token_posts == 0
 
 
-@pytest.mark.parametrize("environment", ["demo"])
-def test_demo_worker_never_claims_production_jobs(tmp_path, environment):
+def test_demo_worker_never_claims_real_jobs(tmp_path):
     store, stub = FakeSyncStore(), ReceitaStub()
     create(store)
-    demo = SyncWorker(store, make_worker(store, stub, tmp_path).rfb, "w-demo", environment=environment)
+    create(store, key="prod-1", environment="producao")
+    simulated = build_rfb({"CBS_RFB_MODE": "simulado", "CBS_RFB_SIM_SEED": "semente-sintetica"})
+    demo = SyncWorker(store, simulated.client, "w-demo", environment=simulated.environment)
     assert run(demo.run_once()) is None
+    assert {environment for _kinds, environment in store.claim_environments} == {"demo"}
     assert stub.token_posts == 0
 
 
-def test_production_worker_uses_production_prefix_and_ignores_qas_jobs(tmp_path):
-    """SPEC 06E: produção exige escolha explícita; um worker de produção nunca reclama job de homologacao."""
+def test_one_worker_serves_both_real_environments_each_with_its_own_path(tmp_path):
+    """SPEC 06F: o mesmo processo atende QAS e PRD; o caminho e o ambiente gravado são os do job."""
     store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
     qas = create(store, key="qas-1")
-    worker = make_worker(store, stub, tmp_path, ambiente="producao")
-    assert run(worker.run_once()) is None
-    assert store.requests[qas.requestId]["state"] == "SOLICITADA" and stub.token_posts == 0
-    create(store, key="prod-1", environment="producao")
+    prod = create(store, key="prod-1", environment="producao")
     assert run(worker.run_once()) == "aberta"
-    assert stub.prefixes == ["producao"]
+    assert run(worker.run_once()) == "aberta"
+    assert stub.prefixes == ["prr", "producao"]
+    assert [path.rsplit("/", 2)[0] for path in stub.paths] == ["/prr-apuracao-cbs/v2", "/apuracao-cbs/v2"]
+    assert store.requests[qas.requestId]["environment"] == "homologacao"
+    assert store.requests[prod.requestId]["environment"] == "producao"
 
 
-def test_qas_worker_never_claims_production_jobs(tmp_path):
+def test_real_worker_never_claims_demo_jobs(tmp_path):
+    """Regressão H3: claim sem ambiente na persistência = qualquer ambiente; o worker real pede só QAS e PRD."""
     store, stub = FakeSyncStore(), ReceitaStub()
-    create(store, key="prod-1", environment="producao")
-    store.add_token_test(REF, environment="producao")
+    demo = create(store, key="demo-1", environment="demo")
     assert run(make_worker(store, stub, tmp_path).run_once()) is None
+    assert store.jobs[demo.jobId]["state"] == "QUEUED" and store.jobs[demo.jobId]["attempts"] == 0
+    assert [environment for _kinds, environment in store.claim_environments] == ["homologacao", "producao"]
     assert stub.token_posts == 0 and stub.prefixes == []

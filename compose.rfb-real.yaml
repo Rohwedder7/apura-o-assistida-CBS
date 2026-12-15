@@ -1,9 +1,9 @@
-# SPEC 06D/06E (ADR 016/017) · modo real, disparado só pelo usuário na tela. Ambiente padrão: Produção Restrita
-# (homologacao, /prr-apuracao-cbs/v2). Produção só com CBS_RFB_AMBIENTE=producao explícito (scripts/cbs-real.sh). Use junto com compose.cofre.yaml, de
-# preferência por scripts/cbs-real.sh up|down|status. Rodar `docker compose up` só com o compose.yaml recria a API sem
-# cofre e sem modo real (volta à demonstração).
-# Host do arquivo: CBS_RFB_DOWNLOAD_HOSTS fica em download-nao-homologado.invalid até o usuário confirmar o host real
-# (o worker só registra o hostname do link e não baixa nada enquanto ele estiver fora da lista).
+# SPEC 06D/06E/06F (ADR 016/017/018) · modo real, disparado só pelo usuário na tela. Use junto com compose.cofre.yaml,
+# de preferência por scripts/cbs-real.sh up|down|status. Rodar `docker compose up` só com o compose.yaml recria a API
+# sem cofre e sem modo real (volta à demonstração).
+# SPEC 06F: ambiente (QAS/PRD), caminhos da API e do token e hosts de download vêm da configuração no banco
+# (RfbConfigVersion), não de variável. CBS_RFB_AMBIENTE e CBS_RFB_DOWNLOAD_HOSTS foram removidas e, se presentes,
+# impedem a partida do rfb-worker. Sem host autorizado o worker só registra o hostname do link e não baixa nada.
 services:
   persistence:
     environment:
@@ -13,11 +13,10 @@ services:
   api:
     environment:
       CBS_RFB_REAL_UI: "true"
-      CBS_RFB_AMBIENTE: ${CBS_RFB_AMBIENTE:-homologacao}
       CBS_QUOTA_DAILY_LIMIT: "4"
-      CBS_RFB_DOWNLOAD_HOSTS: ${CBS_RFB_DOWNLOAD_HOSTS:-download-nao-homologado.invalid}
 
-  # Único serviço que lê o cofre e fala com a Receita. Só reclama jobs do ambiente ativo (CBS_RFB_AMBIENTE).
+  # Único serviço que lê o cofre e fala com a Receita. Reclama jobs de homologacao e producao (nunca demo); cada job
+  # usa os caminhos da versão da configuração em que nasceu.
   rfb-worker:
     build:
       context: .
@@ -29,9 +28,6 @@ services:
       CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
       CBS_RFB_MODE: real
       CBS_RFB_REAL_ENABLED: "true"
-      # SPEC 06E: homologacao (Produção Restrita, padrão) ou producao (escolha explícita). URLs fixas no código.
-      CBS_RFB_AMBIENTE: ${CBS_RFB_AMBIENTE:-homologacao}
-      CBS_RFB_DOWNLOAD_HOSTS: ${CBS_RFB_DOWNLOAD_HOSTS:-download-nao-homologado.invalid}
       CBS_RFB_DOWNLOAD_MAX_BYTES: "20971520"
       CBS_RFB_TOKEN_AUTH: basic
       CBS_RFB_SCHEMA_DIR: /app/contracts/schemas/rfb/oficial

@@ -1,15 +1,17 @@
 # Consulta real à Receita (Produção Restrita/QAS por padrão)
 
-Roteiro da [SPEC 06D](specs/SPEC-06D-cofre-e-consulta-real.md) ([ADR 016](decisions/016-cofre-credenciais-consulta-real.md)) e da [SPEC 06E](specs/SPEC-06E-producao-restrita.md) ([ADR 017](decisions/017-ambiente-producao-restrita.md)). A credencial fica cifrada num cofre OpenBao local; o banco guarda só uma referência e os quatro últimos caracteres do client ID. Toda chamada real é disparada por você na tela, com a raiz do CNPJ digitada e um diálogo de confirmação. Execute somente com autorização da empresa.
+Roteiro da [SPEC 06D](specs/SPEC-06D-cofre-e-consulta-real.md) ([ADR 016](decisions/016-cofre-credenciais-consulta-real.md)), da [SPEC 06E](specs/SPEC-06E-producao-restrita.md) ([ADR 017](decisions/017-ambiente-producao-restrita.md)) e da [SPEC 06F](specs/SPEC-06F-ambiente-e-endpoints.md) ([ADR 018](decisions/018-configuracao-receita.md)). A credencial fica cifrada num cofre OpenBao local; o banco guarda só uma referência e os quatro últimos caracteres do client ID. Toda chamada real é disparada por você na tela, com a raiz do CNPJ digitada e um diálogo de confirmação. Execute somente com autorização da empresa.
 
 ## Ambiente da Receita
 
-| Ambiente | Como escolher | URL base (fixa no código) | Gravado como |
-| --- | --- | --- | --- |
-| Produção Restrita (QAS), **padrão** | nada a fazer (`CBS_RFB_AMBIENTE` ausente ou `homologacao`) | `https://api.receitafederal.gov.br/prr-apuracao-cbs/v2` | `homologacao` |
-| Produção | `CBS_RFB_AMBIENTE=producao scripts/cbs-real.sh up` | `https://api.receitafederal.gov.br/apuracao-cbs/v2` | `producao` |
+| Ambiente | Caminho padrão (origem fixa `https://api.receitafederal.gov.br`) | Gravado como |
+| --- | --- | --- |
+| Produção Restrita (QAS), **padrão** | `/prr-apuracao-cbs/v2` | `homologacao` |
+| Produção | `/apuracao-cbs/v2` | `producao` |
 
-O token vem de `https://api.receitafederal.gov.br/token` nos dois (confirmado pelo teste de conexão; não consta das páginas públicas). A mesma credencial serve aos dois ambientes e continua no mesmo lugar do cofre (escopo `producao`, nome do espaço da credencial): trocar de ambiente não exige recadastro. As telas mostram o ambiente ativo; "dados reais" só aparece em Produção. As variáveis `CBS_RFB_ENVIRONMENT`, `CBS_RFB_BASE_URL`, `CBS_RFB_TOKEN_URL` e `CBS_RFB_API_HOSTS` não existem mais e impedem a partida do worker se definidas.
+SPEC 06F: o ambiente ativo, os caminhos da API e do token e os hosts de download passam a ficar na configuração do sistema (banco, tela "Conexão com a Receita"), não em variável. `CBS_RFB_AMBIENTE` e `CBS_RFB_DOWNLOAD_HOSTS` foram removidas: `scripts/cbs-real.sh` recusa subir com elas definidas e o `rfb-worker` não parte. **Transição (06F-0 concluída, 06F-1 e 06F-2 pendentes):** a API cria consultas em Produção Restrita (QAS) e o `rfb-worker` lê a configuração no banco a cada passo; enquanto a configuração não existir, ele devolve cada consulta à fila com `RFB_CONFIG_INDISPONIVEL` **sem nenhuma requisição à Receita**. A escolha de Produção e a autorização de host chegam com a tela da 06F.
+
+O token vem de `https://api.receitafederal.gov.br/token` nos dois (confirmado pelo teste de conexão; não consta das páginas públicas). A mesma credencial serve aos dois ambientes e continua no mesmo lugar do cofre (escopo `producao`, nome do espaço da credencial): trocar de ambiente não exige recadastro. As telas mostram o ambiente ativo; "dados reais" só aparece em Produção. As variáveis `CBS_RFB_ENVIRONMENT`, `CBS_RFB_BASE_URL`, `CBS_RFB_TOKEN_URL`, `CBS_RFB_API_HOSTS`, `CBS_RFB_AMBIENTE` e `CBS_RFB_DOWNLOAD_HOSTS` não existem mais e impedem a partida do worker se definidas.
 
 **Risco aceito:** uso real antes da 06A (controle de acesso por empresa) e da 06B (homologação). Só nesta máquina, em loopback, com um único administrador.
 
@@ -21,7 +23,7 @@ O token vem de `https://api.receitafederal.gov.br/token` nos dois (confirmado pe
 | Aberturas por credencial e fonte | 4 por dia (fuso America/Sao_Paulo, pendente de confirmação oficial) |
 | Validade da confirmação | 15 minutos; vencida, nada é enviado (`CONFIRMACAO_EXPIRADA`) |
 | Abertura incerta (timeout) | Nunca repetida automaticamente; confira antes de pedir de novo |
-| Arquivo | Só baixado se o host estiver em `CBS_RFB_DOWNLOAD_HOSTS`; prazo de 48 h depois da conclusão; até 20 MiB |
+| Arquivo | Só baixado se o host estiver autorizado na configuração da Receita; prazo de 48 h depois da conclusão; até 20 MiB |
 
 ## 1. Preparar a pasta do cofre (uma vez)
 
@@ -59,6 +61,7 @@ Na mesma tela, **Testar conexão**, digite a raiz do CNPJ e confirme. O resultad
 | Falhou · HTTP 400 | Formato do pedido diferente do assumido |
 | `RFB_TOKEN_INDISPONIVEL` | Rede, host ou indisponibilidade da Receita |
 | `RFB_TOKEN_COTA_ESGOTADA` | Os 2 tokens da hora já foram usados; aguarde |
+| `RFB_CONFIG_INDISPONIVEL` | A configuração da Receita não foi lida ou está fora do padrão; nada foi enviado (ver "Transição" acima) |
 | Confirmação expirada | O worker não começou em 15 min (verifique `scripts/cbs-real.sh status`) |
 
 O código, o status HTTP e o `error` do OAuth podem ser compartilhados para ajuste; nunca o corpo da resposta, que não é guardado.
@@ -69,11 +72,7 @@ Em `http://127.0.0.1:8080/receita` (o endereço antigo `/receita-producao` redir
 
 ## 6. Liberar o download (opcional, depende de você confirmar o host)
 
-Confira se o host exibido pertence à Receita. Se sim, dentro de 48 h da conclusão:
-
-```bash
-CBS_RFB_DOWNLOAD_HOSTS=download-nao-homologado.invalid,<host-exibido-na-tela> scripts/cbs-real.sh up
-```
+Confira se o host exibido pertence à Receita. Se sim, dentro de 48 h da conclusão, autorize-o na configuração da Receita (SPEC 06F: só um host já observado numa resposta daquele ambiente, por um Administrador). **Pendente da fatia 06F-2:** até ela existir não há como autorizar host, e `CBS_RFB_DOWNLOAD_HOSTS` não vale mais.
 
 O worker pede um link novo, baixa (até 20 MiB), guarda o bruto privado e grava o lote com o ambiente ativo (`homologacao` no QAS). A consulta passa a "Arquivo gravado", com o link **Abrir em Relatórios**.
 

@@ -7,8 +7,10 @@ que troque host, transporte ou CA da Receita: este arquivo só entra no contêin
 
 Comportamento (determinístico, sobrevive a reinício porque o tíquete codifica feed e raiz):
 - POST /token: Basic obrigatório; client_id que começa com `recusar-` = 401 `invalid_client`; senão token sintético.
-- Prefixo da API: `/prr-apuracao-cbs/v2` (Produção Restrita) ou `/apuracao-cbs/v2` (Produção). SPEC 06E: cada
+- Prefixo da API: `/prr-apuracao-cbs/vN` (Produção Restrita) ou `/apuracao-cbs/vN` (Produção). SPEC 06E: cada
   chamada registra o prefixo em `prefixes` e no log (`prefixo=prr|producao`), para o smoke conferir o ambiente.
+  SPEC 06F: os caminhos vêm da configuração no banco; o stub aceita os padrões do contrato (versão e caminho do
+  token) e registra o caminho em `paths` e `token_paths` para os testes conferirem a versão usada.
 - POST {prefixo}/{debitos|creditos}/{raiz}: raiz 99900077 = timeout (abertura incerta); senão 201 + tíquete.
 - GET situacao/{tíquete}: a primeira consulta neste processo = PENDENTE; depois CONCLUIDA.
 - GET download/{tíquete}: link para `objetos.stub-receita.example` (host fora da lista padrão).
@@ -35,7 +37,8 @@ import httpx
 API_HOST = "api.receitafederal.gov.br"
 OBJECT_HOST = "objetos.stub-receita.example"
 TIMEOUT_ROOT = "99900077"
-API_PATH = re.compile(r"^/(prr-)?apuracao-cbs/v2(/.*)$")
+API_PATH = re.compile(r"^/(prr-)?apuracao-cbs/v[1-9][0-9]?(/.*)$")
+TOKEN_PATH = re.compile(r"^(/[a-z0-9-]{1,32}){0,3}/token$")
 OPEN = re.compile(r"^/(debitos|creditos)/([0-9]{8})$")
 TICKET = re.compile(r"^stub\.(DEBITOS|CREDITOS)\.([0-9]{8})\.[0-9a-f]{12}$")
 logger = logging.getLogger("cbs.rfb_stub")
@@ -54,6 +57,8 @@ class ReceitaStub:
         self.object_gets = 0
         self.token_refs: list[str] = []
         self.prefixes: list[str] = []
+        self.paths: list[str] = []
+        self.token_paths: list[str] = []
         self._polled: set[str] = set()
         self._opened = 0
 
@@ -75,7 +80,8 @@ class ReceitaStub:
         if request.url.host != API_HOST or request.url.scheme != "https":
             raise httpx.ConnectError("stub recusa outro destino", request=request)
         path = request.url.path
-        if request.method == "POST" and path == "/token":
+        if request.method == "POST" and TOKEN_PATH.fullmatch(path):
+            self.token_paths.append(path)
             return self._token(request)
         if request.headers.get("authorization", "").startswith("Bearer stub-token-") is False:
             return httpx.Response(401)
@@ -84,6 +90,7 @@ class ReceitaStub:
             return httpx.Response(404)
         prefix = "prr" if api.group(1) else "producao"
         self.prefixes.append(prefix)
+        self.paths.append(path)
         logger.info("rfb_stub action=api prefixo=%s", prefix)
         rest = api.group(2)
         if request.method == "POST":
@@ -179,7 +186,7 @@ def main() -> None:
     store = Persistence()
     identity = worker_id()
     components = build_rfb(reservations=store, holder=identity, transport=stub.api_transport(),
-                           object_transport=stub.object_transport(), resolver=stub.resolve)
+                           object_transport=stub.object_transport(), resolver=stub.resolve, config_source=store)
     worker = build_worker(store, components, identity)
     idle = float(os.getenv("CBS_WORKER_IDLE_SECONDS", "2"))
 
@@ -188,7 +195,8 @@ def main() -> None:
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signum, stop.set)
-        logger.info("rfb_stub action=iniciado environment=%s kinds=%s", components.environment, ",".join(worker.kinds))
+        logger.info("rfb_stub action=iniciado ambientes=%s kinds=%s", ",".join(worker.claim_environments),
+                    ",".join(worker.kinds))
         with contextlib.suppress(asyncio.CancelledError):
             await serve(worker, idle, stop)
 

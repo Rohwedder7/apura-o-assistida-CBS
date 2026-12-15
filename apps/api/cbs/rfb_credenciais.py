@@ -1,9 +1,8 @@
 """SPEC 06D (ADR 016) · credencial da Receita no cofre, teste de conexão e consulta real.
 
 Todas as rotas exigem ADMIN (403 caso contrário) e, nas que alteram estado, a mesma origem (middleware). O navegador
-nunca envia ambiente nem `credentialRef`: a referência é derivada do `client_id` e o ambiente da consulta é o da
-implantação (SPEC 06E, ADR 017: `CBS_RFB_AMBIENTE`, padrão `homologacao` = Produção Restrita; `producao` só por escolha
-explícita). A credencial é uma só para os dois ambientes e mantém o escopo `producao` no banco e no cofre (nome do
+nunca envia ambiente nem `credentialRef`: a referência é derivada do `client_id` e o ambiente da consulta é o ativo
+(`active_environment()`; SPEC 06F, ADR 018: a configuração no banco, nunca variável de implantação). A credencial é uma só para os dois ambientes e mantém o escopo `producao` no banco e no cofre (nome do
 espaço da credencial, não o ambiente da consulta): nada de recadastro nem de cofre novo.
 
 - A API grava e destrói o par no cofre (política sem leitura) e nunca chama a Receita; o `rfb-worker` faz isso.
@@ -29,7 +28,7 @@ from cbs.cofre import Cofre, CofreErro, CofreSituacao, build_cofre
 from cbs.envelope import correlation_of, error_response
 from cbs.jobs import CODE, JobEnqueueIn, public_error
 from cbs.persistence import Conflict, CursorNotFound, NotFound, Persistence, QuotaExhausted, get_persistence
-from cbs.rfb import OAUTH_ERRORS, RfbConfigError, real_environment
+from cbs.rfb import OAUTH_ERRORS
 from cbs.sincronizacoes import ValidationFailure, _retry_after, cursor_uuid, erro_publico
 from cbs.syncs import (
     DOWNLOAD_HOST,
@@ -51,7 +50,6 @@ CREDENTIAL_SCOPE = "producao"
 RealEnvironment = Literal["homologacao", "producao"]
 IDEMPOTENCY_KEY = re.compile(r"^[!-~]{1,128}$")
 CLIENT_ID = re.compile(r"^[!-~]{1,512}$")
-DEFAULT_DOWNLOAD_HOSTS = "download-nao-homologado.invalid"
 DOWNLOAD_WINDOW = timedelta(hours=48)
 HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO"
 # Orçamento do serviço de persistência (rfbToken.ts, ADR 013 D5).
@@ -63,14 +61,15 @@ def credential_ref(client_id: str) -> str:
     return "rfb-" + hashlib.sha256(f"{CREDENTIAL_SCOPE}|{client_id}".encode()).hexdigest()[:32]
 
 
+# SPEC 06F-0: valor provisório e fixo (Produção Restrita = seed v1 da configuração). Não vem de variável.
+PROVISIONAL_ENVIRONMENT: RealEnvironment = "homologacao"
+
+
 def active_environment() -> RealEnvironment | None:
-    """PONTO ÚNICO da API para "qual ambiente real" (SPEC 06E): rotas da Receita, status e relatórios chamam só esta
-    função. Hoje lê `CBS_RFB_AMBIENTE`; a configuração gravada no banco (fatia futura) substitui só este corpo.
-    Valor desconhecido = None (modo real desligado, nunca produção)."""
-    try:
-        return real_environment(os.environ)  # type: ignore[return-value]
-    except RfbConfigError:
-        return None
+    """PONTO ÚNICO da API para "qual ambiente real" (SPEC 06E/06F): rotas da Receita e status chamam só esta função.
+    `CBS_RFB_AMBIENTE` foi removida (SPEC 06F) e não é lida. A 06F-1 troca só este corpo pela versão vigente de
+    RfbConfigVersion; configuração indisponível ou inválida = None (modo real desligado, nunca produção)."""
+    return PROVISIONAL_ENVIRONMENT
 
 
 def real_ui_enabled() -> bool:
@@ -260,14 +259,15 @@ async def _guard_real(request: Request, store: Persistence, company_id: UUID, co
 
 @router.get("/status", response_model=StatusOut)
 async def status(_admin: AdminUser, cofre: CofreDep):
-    hosts = os.getenv("CBS_RFB_DOWNLOAD_HOSTS", DEFAULT_DOWNLOAD_HOSTS).strip()
+    # SPEC 06F: hosts de download autorizados ficam na configuração do banco (06F-2) e CBS_RFB_DOWNLOAD_HOSTS não é
+    # mais lida. Até lá nenhum host está autorizado (seed), coerente com o worker, que não baixa nada.
     try:
         daily = int(os.getenv("CBS_QUOTA_DAILY_LIMIT", "2"))
     except ValueError:
         daily = 2
     return StatusOut(
         modoReal=real_ui_enabled(), ambiente=active_environment(), cofre="NAO_CONFIGURADO" if cofre is None else await cofre.situacao(),
-        downloadHostConfigurado=bool(hosts) and hosts != DEFAULT_DOWNLOAD_HOSTS, aberturasPorDia=daily,
+        downloadHostConfigurado=False, aberturasPorDia=daily,
         tokensPorHora=TOKENS_PER_HOUR,
     )
 

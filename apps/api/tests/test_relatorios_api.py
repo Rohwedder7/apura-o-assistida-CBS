@@ -12,7 +12,7 @@ from relatorios_cenario import BancoFake
 from test_auth_companies import Client, register
 from test_auth_companies import FakeStore as AuthFakeStore
 
-from cbs import auth
+from cbs import auth, rfb_credenciais
 from cbs.main import app
 from cbs.persistence import get_persistence
 from cbs.relatorios import ORDEM_VISAO
@@ -346,7 +346,6 @@ def real(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_network)
     monkeypatch.setenv("CBS_RFB_REAL_UI", "true")
-    monkeypatch.delenv("CBS_RFB_AMBIENTE", raising=False)
     store = ReadOnlyStore(BancoFake(ambiente="homologacao"))
     app.dependency_overrides[get_persistence] = lambda: store
     app.dependency_overrides[get_fontes] = lambda: FontesRelatorio(store, FIXTURES, cache=CacheReceita())
@@ -420,7 +419,7 @@ def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
         {"environment": "demo", "rotulo": "Demonstração", "fonte": "Simulador"},
         {"environment": "homologacao", "rotulo": "Produção Restrita (QAS)", "fonte": "Receita Federal"},
     ]}
-    monkeypatch.setenv("CBS_RFB_AMBIENTE", "producao")
+    monkeypatch.setattr(rfb_credenciais, "active_environment", lambda: "producao")
     monkeypatch.setenv("CBS_RFB_REAL_UI", "false")
     data = ok(real.call("GET", f"{BASE}/ambientes"))
     assert [a["environment"] for a in data["ambientes"]] == ["demo", "homologacao"], \

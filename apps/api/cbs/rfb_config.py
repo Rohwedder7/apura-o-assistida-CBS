@@ -26,6 +26,7 @@ DEFAULT_PATHS = {"homologacao": ("/prr-apuracao-cbs/v2", "/token"), "producao": 
 DOWNLOAD_HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 BLOCKED_SUFFIXES = (".invalid", ".local", ".internal", ".localhost")
 MAX_HOSTS = 16
+MAX_VERSION = 2_147_483_647  # int4 positivo (RfbConfigVersion.version)
 CHANGES = frozenset({"SEED", "AMBIENTE", "ENDERECOS", "HOST_AUTORIZADO", "HOST_REVOGADO"})
 FIELDS = frozenset({
     "version", "activeEnvironment", "homologacaoApiPath", "homologacaoTokenPath", "producaoApiPath",
@@ -128,7 +129,7 @@ def parse_config(data: Any) -> RfbConfig:
     if not isinstance(data, dict) or set(data) - FIELDS or not {"version", "activeEnvironment"} <= set(data):
         raise ConfigInvalida("snapshot")
     version = data.get("version")
-    if type(version) is not int or not 1 <= version <= 2_147_483_647:
+    if type(version) is not int or not 1 <= version <= MAX_VERSION:
         raise ConfigInvalida("version")
     active = data.get("activeEnvironment")
     if active not in AMBIENTES:
@@ -164,7 +165,8 @@ def parse_config(data: Any) -> RfbConfig:
         if not isinstance(created_raw, str):
             raise ConfigInvalida("createdAt")
         try:
-            created = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            # Python ≥ 3.11 aceita o sufixo Z.
+            created = datetime.fromisoformat(created_raw)
         except ValueError as error:
             raise ConfigInvalida("createdAt") from error
     return RfbConfig(version, active, ambientes, change, actor, subject_env, subject_host, created)

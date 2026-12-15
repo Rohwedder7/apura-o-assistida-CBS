@@ -1,7 +1,7 @@
 """Smoke da SPEC 06D/06E: cofre OpenBao + credencial + rfb-worker contra o stub sintético da Receita. Só biblioteca padrão.
 
-SPEC 06E: sem CBS_RFB_AMBIENTE a stack roda em Produção Restrita (homologacao); o smoke confere que o stub só recebeu o
-caminho `/prr-apuracao-cbs/v2`, que o lote é gravado em homologacao e aparece em /relatorios com a procedência do
+SPEC 06E/06F: o seed da configuração deixa a Produção Restrita (homologacao) ativa; o smoke confere que o stub só
+recebeu o caminho `/prr-apuracao-cbs/v2`, que o lote é gravado em homologacao e aparece em /relatorios com a procedência do
 ambiente, e que a demonstração recusa a raiz de empresa cadastrada.
 
 Uso (projeto DESCARTÁVEL, nunca o cbs-local):
@@ -85,6 +85,12 @@ def wait(client: Client, path: str, params: dict, done, label: str) -> dict:
             return body
         time.sleep(3)
     raise SmokeFailure(f"prazo esgotado: {label}")
+
+
+def authorize_download_host(admin: Client, host: str) -> None:
+    """SPEC 06F: autoriza o host observado na configuração da Receita (POST /api/v1/rfb/configuracao/hosts/...).
+    PENDENTE da 06F-2: a rota ainda não existe e a variável antiga foi removida. Falha explícita, nunca silenciosa."""
+    raise SmokeFailure("PENDENTE 06F-2: autorizar host de download pela configuração da Receita")
 
 
 def run(base: str, stack: Stack) -> None:
@@ -217,7 +223,9 @@ def run(base: str, stack: Stack) -> None:
     print("aguardando host: mesmo tíquete após reinício, zero GET ao objeto")
 
     # Host liberado na configuração: pede link novo, baixa e promove em homologacao (Produção Restrita).
-    stack.compose("up", "-d", "--no-deps", "rfb-worker", env={"CBS_RFB_DOWNLOAD_HOSTS": STUB_HOST})
+    # SPEC 06F: CBS_RFB_DOWNLOAD_HOSTS foi removida (impede a partida do worker); o host passa a ser autorizado por um
+    # ADMIN na configuração do banco (HOST_AUTORIZADO, rota da 06F-2). Até lá este passo falha de forma explícita.
+    authorize_download_host(admin, STUB_HOST)
     stack.reset_tokens()
     stack.sql(f"UPDATE \"Job\" SET \"nextAttemptAt\" = now() WHERE \"id\" = '{job}'")
     promoted = wait(admin, f"/api/v1/rfb/consultas/{job}", {"companyId": company},

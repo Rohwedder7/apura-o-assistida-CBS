@@ -62,6 +62,8 @@ from cbs.syncs import (
 
 # SPEC 06E (ADR 017): escopo fixo da credencial da Receita no banco e no cofre (não é o ambiente da consulta).
 CREDENTIAL_SCOPE = "producao"
+# SPEC 06F: faixa de RfbConfigVersion.version (int4 positivo), igual a rfb_config.MAX_VERSION.
+MAX_CONFIG_VERSION = 2_147_483_647
 
 
 class PersistenceError(Exception):
@@ -607,6 +609,29 @@ class Persistence:
         """NotFound se não há ATIVA."""
         return await self._call("POST", "/rfb-credentials/revoke",
                                 {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE})
+    # ---- SPEC 06F · configuração da Receita (RfbConfigVersion, append-only). Leitura só do rfb-worker. ----
+    # O corpo é a própria linha (campos de rfb_config.FIELDS); quem chama valida com rfb_config.parse_config. As
+    # rotas `/internal/v1/rfb-config/*` da persistência entram na 06F-1; até lá a leitura falha (404) e o worker
+    # devolve o job à fila com RFB_CONFIG_INDISPONIVEL, sem nenhuma requisição à Receita.
+
+    async def _rfb_config(self, path: str) -> dict[str, Any]:
+        try:
+            data = await self._call("GET", path)
+        except ValueError as error:  # corpo que não é JSON
+            raise PersistenceError("Resposta inesperada da configuração da Receita") from error
+        if not isinstance(data, dict):
+            raise PersistenceError("Resposta inesperada da configuração da Receita")
+        return data
+
+    async def rfb_config_current(self) -> dict[str, Any]:
+        """Versão vigente (snapshot cru)."""
+        return await self._rfb_config("/rfb-config/current")
+
+    async def rfb_config_version(self, version: int) -> dict[str, Any]:
+        """Versão em que um job nasceu (snapshot cru). Versão fora da faixa = ValueError, sem HTTP."""
+        if type(version) is not int or not 1 <= version <= MAX_CONFIG_VERSION:
+            raise ValueError("Versão de configuração inválida")
+        return await self._rfb_config(f"/rfb-config/versions/{version}")
 
 
 def get_persistence() -> Persistence:

@@ -331,3 +331,12 @@ def test_real_mode_without_allowlist_fails_at_boot_and_stays_disabled_without_fl
         build_rfb({"CBS_RFB_MODE": "real"})
     with pytest.raises(ValueError):
         build_rfb({"CBS_RFB_MODE": "real", "CBS_RFB_REAL_ENABLED": "true"})
+
+
+def test_empty_allowlist_denies_every_object_without_get():
+    """SPEC 06F: o seed não autoriza host nenhum; lista vazia = nada é baixado (antes quebrava a resolução do job)."""
+    recorder = Recorder()
+    resolved: list[str] = []
+    error = failure(recorder, hosts=frozenset(), resolver=lambda host: resolved.append(host) or ["8.8.8.8"])
+    assert error.code == "DESTINO_INVALIDO"
+    assert recorder.requests == [] and resolved == []

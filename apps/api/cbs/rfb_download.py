@@ -134,8 +134,8 @@ class ObjectDownloader:
         max_bytes: int = DEFAULT_MAX_BYTES, total_seconds: float = OBJECT_TOTAL_SECONDS,
         resolver: Resolver | None = None,
     ):
-        if not allowed_hosts:
-            raise ValueError("A allowlist do objeto não pode ser vazia")
+        # SPEC 06F: lista vazia é o estado do seed (nenhum host autorizado) e nega tudo: check_destination recusa
+        # qualquer host fora do conjunto antes de resolver DNS ou abrir conexão.
         if max_bytes <= 0:
             raise ValueError("Limite de bytes inválido")
         self._transport = transport

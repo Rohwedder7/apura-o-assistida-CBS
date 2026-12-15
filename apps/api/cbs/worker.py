@@ -5,12 +5,17 @@ Uma execução (`run_once`) reclama no máximo um job SYNC_FEED e dá um passo d
 - SOLICITADA/COTA_ESGOTADA: obtém o token, registra a intenção (reserva o slot e grava ABRINDO) e só então faz o POST.
 - ABRINDO ao reclamar: a intenção existia e o desfecho é desconhecido → ABERTURA_INCERTA, sem POST.
 - PENDENTE/EM_PROCESSAMENTO: consulta a situação pelo tíquete gravado (uma vez) e reagenda com backoff limitado.
-- CONCLUIDA: pede o link uma vez; host fora de CBS_RFB_DOWNLOAD_HOSTS = só o hostname é gravado e nada é baixado
+- CONCLUIDA: pede o link uma vez; host fora da lista autorizada = só o hostname é gravado e nada é baixado
   (SPEC 06D); liberado, baixa, guarda o bruto e promove.
 
 SPEC 06D (modo real, `rfb-worker`): também reclama RFB_TOKEN_TEST (um pedido de token, desfecho no `result`). A
 credencial vem do cofre pela `credentialRef` do job. Confirmação humana vence em 15 min pelo relógio do banco
 (createdAt × instante do claim): CONFIRMACAO_EXPIRADA sem nenhuma requisição.
+
+SPEC 06F (ADR 018, modo real): cliente e downloader são resolvidos POR JOB (`RealRfb.for_job`) a partir da configuração
+no banco, lida a cada passo: caminhos da versão em que o job nasceu, hosts de download da vigente. Configuração
+indisponível ou inválida = `fail_job RFB_CONFIG_INDISPONIVEL` retentável, sem nenhuma requisição à Receita. O claim
+alterna homologacao e producao e nunca vai sem ambiente (sem ambiente a persistência entrega qualquer um, inclusive demo).
 
 O FastAPI não acessa PostgreSQL: lease, relógio, cota e estados ficam no serviço TypeScript. Logs citam só ação,
 jobId e códigos; nunca raiz, tíquete, credencial ou corpo da Receita.
@@ -23,6 +28,7 @@ import os
 import re
 import signal
 import socket
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -36,14 +42,17 @@ from cbs.rfb import (
     Opened,
     OpenRejected,
     RateLimited,
+    RealRfb,
     RfbClient,
     RfbComponents,
+    RfbConfigUnavailable,
     RfbDownloadError,
     RfbStatusError,
     TokenError,
     UncertainOpen,
     build_rfb,
 )
+from cbs.rfb_config import AMBIENTES
 from cbs.rfb_download import DownloadFailure, ObjectDownloader
 from cbs.rfb_feeds import FeedCatalog, FeedError, build_feed_catalog
 from cbs.syncs import (
@@ -66,6 +75,7 @@ REAL_WORKER_KINDS = ["SYNC_FEED", "RFB_TOKEN_TEST"]
 CONFIRMATION_SECONDS = 15 * 60
 HOST_WAIT_SECONDS = 900
 HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO"
+CONFIG_UNAVAILABLE = "RFB_CONFIG_INDISPONIVEL"
 # Recusas de token antes da abertura que não podem prender cota (viram LOCAL_REJECTED, sem HTTP de abertura).
 LOCAL_TOKEN_REJECTIONS = frozenset({"RFB_TOKEN_RECUSADO", "RFB_CREDENCIAL_INDISPONIVEL"})
 RECORD_ATTEMPTS = 3
@@ -80,13 +90,25 @@ FACT_REJECTIONS = {"DUPLICATE_FACT_KEY": "ARQUIVO_FATO_DUPLICADO", "ORIGIN_IN_FU
 PROMOTION_LEASE_SECONDS = 120
 
 
+@dataclass(frozen=True)
+class JobRfb:
+    """Cliente e downloader de UM job: fixos no simulado; resolvidos na configuração do banco no real (SPEC 06F)."""
+
+    client: RfbClient
+    downloader: ObjectDownloader | None
+
+
 class SyncWorker:
     def __init__(
-        self, store: Persistence, rfb: RfbClient, worker_id: str, lease_seconds: int = LEASE_SECONDS,
+        self, store: Persistence, rfb: RfbClient | None, worker_id: str, lease_seconds: int = LEASE_SECONDS,
         jitter: Jitter = system_jitter, downloader: ObjectDownloader | None = None,
         catalog: FeedCatalog | None = None, raw_store: RawStore | None = None, environment: str | None = None,
-        kinds: list[str] | None = None,
+        kinds: list[str] | None = None, real: RealRfb | None = None,
     ):
+        if real is None and rfb is None:
+            raise ValueError("O worker precisa do cliente simulado ou do resolvedor por job do modo real")
+        if real is not None and environment is not None and environment not in AMBIENTES:
+            raise ValueError("O worker real atende só homologacao e producao")
         self.store = store
         self.rfb = rfb
         self.worker_id = worker_id
@@ -98,22 +120,59 @@ class SyncWorker:
         # SPEC 02D (D1): o worker só reclama jobs do seu ambiente; jobs demo nunca vão à Receita real.
         self.environment = environment
         self.kinds = list(kinds or WORKER_KINDS)
+        self.real = real
+        # Simulado (e testes legados): cliente e downloader fixos, iguais para todo job.
+        self._fixed = None if rfb is None else JobRfb(rfb, downloader)
+        # SPEC 06F: o real alterna os dois ambientes reais (ou só o pedido); o simulado mantém o seu.
+        self._claim_order: tuple[str | None, ...] = (
+            (environment,) if real is None or environment is not None else AMBIENTES)
+        self._turn = 0
+
+    @property
+    def claim_environments(self) -> tuple[str, ...]:
+        """Ambientes pedidos no claim; vazio = sem filtro (só o worker simulado legado, nunca o real)."""
+        return tuple(environment for environment in self._claim_order if environment is not None)
 
     def _log(self, action: str, job_id: str, code: str = "-") -> str:
         logger.info("sync_worker action=%s job=%s code=%s", action, job_id, code)
         return action
 
+    async def _claim(self) -> ClaimedJob | None:
+        """Um job do próximo ambiente da vez; se não houver, tenta os demais. Nunca claim sem ambiente no real."""
+        order = self._claim_order
+        for offset in range(len(order)):
+            environment = order[(self._turn + offset) % len(order)]
+            job = await self.store.claim_job(self.worker_id, self.kinds, self.lease_seconds, environment=environment)
+            if job is not None:
+                self._turn = (self._turn + offset + 1) % len(order)
+                return job
+        return None
+
+    async def _resolve(self, job: ClaimedJob) -> JobRfb | None:
+        """Simulado: cliente fixo. Real: configuração lida agora (sem cache); None = indisponível ou inválida."""
+        if self.real is None:
+            return self._fixed
+        try:
+            client, downloader = await self.real.for_job(job.environment, job.configVersion)
+        except RfbConfigUnavailable:
+            return None
+        return JobRfb(client, downloader)
+
     async def run_once(self) -> str | None:
         """Um passo. None quando não há job elegível (nunca espera ativamente)."""
-        job = await self.store.claim_job(self.worker_id, self.kinds, self.lease_seconds,
-                                         environment=self.environment)
+        job = await self._claim()
         if job is None:
             return None
         lease = job.lease()
         try:
+            rfb = await self._resolve(job)
+            if rfb is None:
+                # Zero requisições à Receita; o job volta à fila com backoff (retentável).
+                await self.store.fail_job(lease, CONFIG_UNAVAILABLE, True)
+                return self._log("config_indisponivel", job.id, CONFIG_UNAVAILABLE)
             if job.kind == "RFB_TOKEN_TEST":
-                return await self._token_test(job, lease)
-            return await self._step(job, lease)
+                return await self._token_test(job, lease, rfb)
+            return await self._step(job, lease, rfb)
         except QuotaExhausted:
             return self._log("cota_esgotada", job.id)
         except Conflict as error:
@@ -132,13 +191,13 @@ class SyncWorker:
         value = job.payload.get("credentialRef")
         return value if isinstance(value, str) else ""
 
-    async def _token_test(self, job: ClaimedJob, lease: JobLease) -> str:
+    async def _token_test(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb) -> str:
         """Um pedido de token (ou reuso do token vigente). Desfecho no result: código, status HTTP e `error` OAuth."""
         if self._confirmation_expired(job):
             await self.store.complete_job(lease, {"codigo": "CONFIRMACAO_EXPIRADA"})
             return self._log("teste_expirado", job.id, "CONFIRMACAO_EXPIRADA")
         try:
-            await self.rfb.token(self._credential_ref(job))
+            await rfb.client.token(self._credential_ref(job))
         except TokenError as error:
             result: dict[str, Any] = {"codigo": error.code}
             if error.http_status is not None:
@@ -150,18 +209,18 @@ class SyncWorker:
         await self.store.complete_job(lease, {"codigo": "OK"})
         return self._log("teste_ok", job.id, "OK")
 
-    async def _step(self, job: ClaimedJob, lease: JobLease) -> str:
+    async def _step(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb) -> str:
         view = await self.store.get_sync(job.id, job.environment, job.baseCnpj)
         if view.state in ("SOLICITADA", "COTA_ESGOTADA"):
-            return await self._open(job, lease)
+            return await self._open(job, lease, rfb)
         if view.state == "ABRINDO":
             # Intenção persistida sem desfecho gravado: o POST pode ter sido aceito. Nunca repetir.
             await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA"))
             return self._log("abertura_incerta", job.id, "REIVINDICADA")
         if view.state in ("PENDENTE", "EM_PROCESSAMENTO"):
-            return await self._poll(job, lease, view)
+            return await self._poll(job, lease, view, rfb)
         if view.state == "CONCLUIDA":
-            return await self._download(job, lease, view)
+            return await self._download(job, lease, view, rfb)
         await self.store.fail_job(lease, "ESTADO_INCONSISTENTE", False)
         return self._log("inconsistente", job.id)
 
@@ -183,9 +242,9 @@ class SyncWorker:
         feed = job.payload.get("feed")
         return feed if isinstance(feed, str) and feed in FEED_PATHS else None
 
-    async def _token(self, job: ClaimedJob, lease: JobLease, opening: bool = False) -> str | None:
+    async def _token(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb, opening: bool = False) -> str | None:
         try:
-            return await self.rfb.token(self._credential_ref(job))
+            return await rfb.client.token(self._credential_ref(job))
         except TokenError as error:
             if opening and not error.retryable and error.code in LOCAL_TOKEN_REJECTIONS:
                 # SPEC 06D: antes só falhava o job e a solicitação ficava SOLICITADA ocupando a cota pendente.
@@ -196,7 +255,7 @@ class SyncWorker:
             self._log("sem_token", job.id, error.code)
             return None
 
-    async def _open(self, job: ClaimedJob, lease: JobLease) -> str:
+    async def _open(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb) -> str:
         feed = self._feed(job)
         if feed is None:
             await self.store.fail_job(lease, "PAYLOAD_INVALIDO", False)
@@ -210,11 +269,11 @@ class SyncWorker:
             await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode="CONFIRMACAO_EXPIRADA"))
             return self._log("confirmacao_expirada", job.id, "CONFIRMACAO_EXPIRADA")
         # Token antes da intenção: falha aqui nunca deixa a solicitação em ABRINDO.
-        token = await self._token(job, lease, opening=True)
+        token = await self._token(job, lease, rfb, opening=True)
         if token is None:
             return "sem_token"
         await self.store.open_intent(lease)
-        outcome = await self.rfb.open(feed, job.baseCnpj, token)
+        outcome = await rfb.client.open(feed, job.baseCnpj, token)
         if isinstance(outcome, Opened):
             transition = TransitionIn(
                 outcome="OPENED", ticket=outcome.ticket,
@@ -240,18 +299,18 @@ class SyncWorker:
         await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA", remoteErrorCode=remote))
         return self._log("abertura_incerta", job.id, outcome.reason)
 
-    async def _poll(self, job: ClaimedJob, lease: JobLease, view: SyncView) -> str:
+    async def _poll(self, job: ClaimedJob, lease: JobLease, view: SyncView, rfb: JobRfb) -> str:
         if view.elapsedSeconds is not None and view.elapsedSeconds > DEADLINE_SECONDS:
             await self._record(lease, TransitionIn(outcome="DEADLINE_EXCEEDED"))
             return self._log("prazo_excedido", job.id, "RFB_PROCESSAMENTO_EXCEDIDO")
         if view.ticket is None:
             await self.store.fail_job(lease, "ESTADO_INCONSISTENTE", False)
             return self._log("inconsistente", job.id)
-        token = await self._token(job, lease)
+        token = await self._token(job, lease, rfb)
         if token is None:
             return "sem_token"
         try:
-            status = await self.rfb.status(view.ticket, token)
+            status = await rfb.client.status(view.ticket, token)
         except RfbStatusError as error:
             if error.code == "RFB_LIMITE_REQUISICOES" and view.state in ("PENDENTE", "EM_PROCESSAMENTO"):
                 # 429 na situação: mesma solicitação, próxima consulta após min(Retry-After, 300 s).
@@ -306,28 +365,29 @@ class SyncWorker:
         ))
         return self._log("aguarda_host", job.id, HOST_NOT_CONFIRMED)
 
-    async def _download(self, job: ClaimedJob, lease: JobLease, view: SyncView) -> str:
-        ready = view.ticket is not None and self.downloader is not None
+    async def _download(self, job: ClaimedJob, lease: JobLease, view: SyncView, rfb: JobRfb) -> str:
+        downloader = rfb.downloader
+        ready = view.ticket is not None and downloader is not None
         ready = ready and self.catalog is not None and self.raw_store is not None
-        if not ready:
+        if not ready or downloader is None:
             await self._record(lease, TransitionIn(
                 outcome="DOWNLOAD_REJECTED", errorCode="RFB_SITUACAO_INCONSISTENTE",
             ))
             return self._log("download_inconsistente", job.id)
         if view.downloadElapsedSeconds is not None and view.downloadElapsedSeconds >= DOWNLOAD_WINDOW_SECONDS:
             return await self._expire_download(lease, "RFB_DOWNLOAD_PRAZO_EXCEDIDO", job.id)
-        if view.downloadHost is not None and view.downloadHost not in self.downloader.allowed_hosts:
+        if view.downloadHost is not None and view.downloadHost not in downloader.allowed_hosts:
             # Host já conhecido e ainda não confirmado: nenhuma nova chamada à Receita até a configuração mudar.
             return await self._wait_host(job, lease, None)
-        token = await self._token(job, lease)
+        token = await self._token(job, lease, rfb)
         if token is None:
             return "sem_token"
         try:
-            link = await self.rfb.download_link(view.ticket, token)
+            link = await rfb.client.download_link(view.ticket, token)
         except RfbDownloadError as error:
             if error.not_found:
                 try:
-                    status = await self.rfb.status(view.ticket, token)
+                    status = await rfb.client.status(view.ticket, token)
                 except RfbStatusError:
                     return await self._download_retry(job, lease, "RFB_LINK_INDISPONIVEL")
                 if status.situacao == "EXPIRADA":
@@ -342,11 +402,11 @@ class SyncWorker:
         if host is None:
             await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode="DESTINO_INVALIDO"))
             return self._log("download_rejeitado", job.id, "DESTINO_INVALIDO")
-        if host not in self.downloader.allowed_hosts:
+        if host not in downloader.allowed_hosts:
             # Checagem antes de downloader.fetch: zero GET ao objeto fora da lista.
             return await self._wait_host(job, lease, host)
         try:
-            data = await self.downloader.fetch(link)
+            data = await downloader.fetch(link)
         except DownloadFailure as error:
             if error.retryable:
                 return await self._download_retry(job, lease, error.code)
@@ -444,16 +504,22 @@ async def serve(worker: SyncWorker, idle_seconds: float, stop: asyncio.Event) ->
         except PersistenceError:
             logger.warning("sync_worker action=persistencia_indisponivel")
             action = None
+        except Exception as error:  # noqa: BLE001 — requisito: exceção inesperada nunca derruba o loop
+            # Só o tipo vai ao log: a mensagem pode trazer URL, raiz ou corpo. O job fica com o lease até vencer e
+            # volta à fila pela persistência (tentativa contada).
+            logger.error("sync_worker action=erro_inesperado tipo=%s", type(error).__name__)
+            action = None
         if action is None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
 
 
 def build_worker(store: Persistence, components: RfbComponents, identity: str) -> SyncWorker:
-    kinds = WORKER_KINDS if components.environment == "demo" else REAL_WORKER_KINDS
+    # SPEC 06F: no real o cliente é None e o resolvedor por job (`components.real`) é obrigatório.
+    kinds = WORKER_KINDS if components.real is None else REAL_WORKER_KINDS
     return SyncWorker(
         store, components.client, identity, downloader=components.downloader, catalog=build_feed_catalog(),
-        raw_store=build_raw_store(), environment=components.environment, kinds=kinds,
+        raw_store=build_raw_store(), environment=components.environment, kinds=kinds, real=components.real,
     )
 
 
@@ -462,7 +528,7 @@ def main() -> None:
     idle = float(os.getenv("CBS_WORKER_IDLE_SECONDS", "5"))
     store = Persistence()
     identity = worker_id()
-    components = build_rfb(reservations=store, holder=identity)
+    components = build_rfb(reservations=store, holder=identity, config_source=store)
     worker = build_worker(store, components, identity)
 
     async def run() -> None:
@@ -470,8 +536,8 @@ def main() -> None:
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signum, stop.set)
-        logger.info("sync_worker action=iniciado kinds=%s environment=%s", ",".join(worker.kinds),
-                    components.environment)
+        logger.info("sync_worker action=iniciado kinds=%s ambientes=%s", ",".join(worker.kinds),
+                    ",".join(worker.claim_environments) or "-")
         await serve(worker, idle, stop)
 
     asyncio.run(run())

@@ -30,6 +30,36 @@
 
 URL ou host de API/token configurável, método de autenticação pela tela, apagar dados, conciliação QAS × SAP, pagamentos e recolhimentos.
 
+## Plano aprovado em fatias (2026-12-15)
+
+Aprovado pelo usuário. Amplia o contrato acima (06F-0 a 06F-2) com observabilidade, monitoramento e validação final. Uma fatia por vez, na ordem; cada uma segue: regressão (teste vermelho) → implementação → unitários → integração → code review → security review → validação → evidências. Nova aprovação só por mudança arquitetural, ampliação de escopo ou operação destrutiva.
+
+**Decisões aprovadas.** D1 reorganizar o contrato existente nestas fatias · D2 eventos = log JSON padronizado + tabela append-only `RfbEvent` no Postgres, sem payload fiscal e sem OpenTelemetry/Prometheus · D3 cota de 2 tokens/h por `credentialRef` somando ambientes (conferir `docs/specs/referencias/api-rfb/00-indice.md`) · D4 sem nova dependência de E2E: smokes em Docker, `node --test` e chrome-devtools em 390/768/1440 · D5 RBAC mantém ADMIN/OPERADOR com a capacidade `rfbConfig.manage` (só ADMIN) · D6 host de download da QAS segue pendente de confirmação do usuário (fluxo "observado, depois autorizado").
+
+| Fatia | Entrega | Rollback |
+|---|---|---|
+| **06F-0** pré-requisito | Linha de base verde: `real_environment`/`active_environment`, worker usando `RealRfb.for_job`, compose e smokes sem `CBS_RFB_AMBIENTE`/`CBS_RFB_DOWNLOAD_HOSTS`, índice de specs | git revert |
+| **06F-1** Ambientes | `RfbConfigVersion`, migration `202612150001_config_receita`, `configVersion` em `Job`/`SyncRequest`, `GET /internal/v1/rfb-config/*`, rotas `GET`/`PUT ambiente`, ADR 018 | `rollback-0014.sql` |
+| **06F-2** Endpoints | Caminhos por ambiente, hosts autorizados, credencial por ambiente, cota somada, `/configuracoes/receita`, selo na topbar, `rfbConfig.manage` | `rollback-0015.sql` |
+| **06F-3** Eventos | `RfbEvent` append-only, logger JSON com redaction, `GET /api/v1/rfb/eventos` | `rollback-0016.sql` |
+| **06F-4** Monitoramento | `GET /api/v1/rfb/monitoramento` e painel (jobs por estado, cota, último sucesso/falha, versão ativa, linha do tempo), relatório de operação | git revert |
+| **06F-5** Validação | Integração, healthchecks de `api`/`persistence`, `verify`, gates, `test:db`, quatro smokes, evidências, `STATE.md` | git revert |
+
+**Evento** (sem payload, token, CNPJ completo nem URL assinada): `{id, ocorridoEm, correlationId, origem: api|worker|persistence, tipo, ambiente, versaoConfig, jobId?, empresaId?, atorId?, codigo, resultado, duracaoMs}`.
+
 ## Andamento (para retomada)
 
-- **E0 · plano.** Plano do Planner aprovado pelo usuário com as recomendações; base é o trabalho não commitado da 06D/06E. Pontos únicos de resolução hoje: `rfb_credenciais.active_environment()` (API) e `rfb.real_config()` (worker).
+Atualizar esta seção ao fim de cada fatia, com o resultado dos gates e as pendências.
+
+- **E0 · plano.** Aprovado. Pontos únicos de resolução: `rfb_credenciais.active_environment()` (API) e `rfb.real_config()` (worker).
+- **Linha de base (2026-12-15).** `pytest apps/api/tests` com 11 erros de coleta (`real_environment` inexistente em `cbs.rfb`); `verify.py` reprova por falta do link desta SPEC no índice; worker real não usa `RealRfb.for_job`; compose e `smoke_cofre` ainda passam as variáveis removidas.
+- **06F-0 · linha de base verde (2026-12-15).** Concluída.
+  - **API.** `rfb_credenciais.active_environment()` provisório: devolve `homologacao` e não lê variável; a 06F-1 troca só esse corpo pela versão vigente. `/status` não lê mais `CBS_RFB_DOWNLOAD_HOSTS` (`downloadHostConfigurado=false`).
+  - **Worker.** Cliente e downloader por job via `RealRfb.for_job` (`JobRfb`); `build_worker` repassa `components.real`. Configuração indisponível, inválida, adulterada ou com versão divergente/fora da faixa = `fail_job RFB_CONFIG_INDISPONIVEL` retentável com zero HTTP. Exceção inesperada não derruba o `serve`; o log leva só o tipo.
+  - **H3 confirmada.** Em `jobs.ts`, claim sem `environment` entrega qualquer ambiente, inclusive `demo`. Corrigido no Python: o worker real alterna `homologacao`/`producao` e nunca pede sem ambiente; há teste de regressão.
+  - **Persistência (lado Python).** `Persistence.rfb_config_current()` e `rfb_config_version(v)`: o corpo é a própria linha de `RfbConfigVersion`, a 06F-1 precisa seguir esse formato; versão fora de 1..2³¹−1 = `ValueError` sem HTTP. `ClaimedJob.configVersion` (StrictInt, nulo = 1).
+  - **Defeito corrigido.** `ObjectDownloader` recusava lista de hosts vazia, que é o estado do seed; agora lista vazia nega tudo.
+  - **Infra.** `CBS_RFB_AMBIENTE`/`CBS_RFB_DOWNLOAD_HOSTS` fora de `compose.rfb-real.yaml`, `compose.rfb-stub.yaml`, `scripts/cbs-real.sh` (que agora recusa subir se definidas) e `smoke_cofre`. O stub aceita `vN` e caminhos de token do contrato. `docs/CONEXAO-RFB.md` e `STATE.md` atualizados.
+  - **Gates reais.** `pytest` 1296 aprovados, 1 skip; `ruff` sem achados (o FURB162 que já existia em `rfb_config.py` foi corrigido); `verify.py` aprovado (29 SPECs; `test_verify.py` 28→29). `gate qualidade` aprovado: persistência 327/327, web 207/207, builds ok. `gate seguranca` aprovado: 0 segredos em 1011 caminhos, `ruff -S` limpo, `uv audit` e `npm audit` sem vulnerabilidades.
+  - **Pendências.** O skip `test_api_records_the_config_version_when_the_job_is_created` (`SyncCreateIn.configVersion`/`Job.configVersion`) e as rotas `/internal/v1/rfb-config/*` ficam para a 06F-1; até lá o modo real devolve tudo com `RFB_CONFIG_INDISPONIVEL`, sem HTTP. O passo de host do `smoke_cofre` falha explicitamente ("PENDENTE 06F-2"). O texto de `apps/web/src/pages/receita/index.tsx` ainda cita `CBS_RFB_DOWNLOAD_HOSTS` (06F-2). Smokes, prontidão dos componentes e `test:db` em Docker não foram rodados (06F-5).
+- [x] 06F-0 · [ ] 06F-1 · [ ] 06F-2 · [ ] 06F-3 · [ ] 06F-4 · [ ] 06F-5

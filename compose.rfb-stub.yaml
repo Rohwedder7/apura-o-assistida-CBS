@@ -1,6 +1,8 @@
 # SPEC 06D · SOMENTE TESTE (smoke em projeto descartável). Mesmo rfb-worker do modo real, mas com o transporte HTTP
 # trocado por um stub sintético em memória (harness/rfb_stub_worker.py) e SEM rede egress: nada sai da máquina.
 # Use com compose.yaml + compose.cofre.yaml e -p de um projeto descartável; nunca no cbs-local.
+# SPEC 06F: ambiente, caminhos e hosts de download vêm da configuração no banco (CBS_RFB_AMBIENTE e
+# CBS_RFB_DOWNLOAD_HOSTS foram removidas e impedem a partida do rfb-worker).
 services:
   persistence:
     environment:
@@ -9,7 +11,6 @@ services:
   api:
     environment:
       CBS_RFB_REAL_UI: "true"
-      CBS_RFB_AMBIENTE: ${CBS_RFB_AMBIENTE:-homologacao}
       CBS_QUOTA_DAILY_LIMIT: "4"
 
   rfb-worker:
@@ -25,9 +26,6 @@ services:
       CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
       CBS_RFB_MODE: real
       CBS_RFB_REAL_ENABLED: "true"
-      # SPEC 06E: homologacao (Produção Restrita, padrão) ou producao (escolha explícita). URLs fixas no código.
-      CBS_RFB_AMBIENTE: ${CBS_RFB_AMBIENTE:-homologacao}
-      CBS_RFB_DOWNLOAD_HOSTS: ${CBS_RFB_DOWNLOAD_HOSTS:-download-nao-homologado.invalid}
       CBS_RFB_DOWNLOAD_MAX_BYTES: "20971520"
       CBS_RFB_TOKEN_AUTH: basic
       CBS_RFB_SCHEMA_DIR: /app/contracts/schemas/rfb/oficial

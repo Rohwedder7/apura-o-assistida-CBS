@@ -8,19 +8,20 @@ function handle(phase, event) {
   if (phase === "sessionStart") {
     return { additionalContext: "Harness CBS ativa. Leia AGENTS.md. Scout pesquisa, Planner planeja e Build implementa e executa os gates." };
   }
-  if (typeof event.toolName !== "string") throw new Error("Evento sem toolName.");
+  const toolName = event.toolName ?? event.tool_name;
+  if (typeof toolName !== "string") throw new Error("Evento sem toolName.");
   if (phase === "postToolUse") {
-    return writeTools.has(event.toolName.toLowerCase())
+    return writeTools.has(toolName.toLowerCase())
       ? { additionalContext: "Alteração aplicada. Ao concluir a fatia, execute os gates qualidade e seguranca e reporte os resultados." }
       : {};
   }
   if (phase !== "preToolUse") throw new Error("Evento desconhecido.");
-  let args = event.toolArgs;
+  let args = event.toolArgs ?? event.tool_input ?? event.toolInput;
   if (typeof args === "string") {
     try { args = JSON.parse(args); }
     catch { return sensitive(args) ? forbidden : {}; }
   }
-  const context = { localWrite: writeTools.has(event.toolName.toLowerCase()) };
+  const context = { localWrite: writeTools.has(toolName.toLowerCase()) };
   if (args && typeof args === "object") return hasProtectedArgument(args, "", context) ? forbidden : {};
   return typeof args === "string" && sensitive(args) ? forbidden : {};
 }

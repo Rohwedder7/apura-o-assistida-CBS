@@ -1,8 +1,7 @@
 #!/bin/sh
-# SPEC 06D/06E · liga, desliga e mostra o modo real (cofre + rfb-worker) no projeto cbs-local.
-# Ambiente da Receita: Produção Restrita (QAS) por padrão. Produção exige escolha explícita:
-#   CBS_RFB_AMBIENTE=producao sh scripts/cbs-real.sh up
-# Qualquer outro valor é recusado aqui (e o worker também falha na partida).
+# SPEC 06D/06E/06F · liga, desliga e mostra o modo real (cofre + rfb-worker) no projeto cbs-local.
+# SPEC 06F (ADR 018): o ambiente da Receita (QAS/PRD) e os endereços ficam na configuração do sistema (banco), não em
+# variável. CBS_RFB_AMBIENTE e CBS_RFB_DOWNLOAD_HOSTS foram removidas: definidas, o script recusa (o worker não subiria).
 #   scripts/cbs-real.sh up      sobe com compose.yaml + compose.cofre.yaml + compose.rfb-real.yaml
 #   scripts/cbs-real.sh down    para rfb-worker e openbao e recria a API só com o compose.yaml (sem cofre)
 #   scripts/cbs-real.sh status  serviços e GET /api/ready
@@ -11,11 +10,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 export CBS_COFRE_DIR="${CBS_COFRE_DIR:-$HOME/.cbs-cofre}"
-export CBS_RFB_AMBIENTE="${CBS_RFB_AMBIENTE:-homologacao}"
-case "$CBS_RFB_AMBIENTE" in
-  homologacao|producao) ;;
-  *) echo "CBS_RFB_AMBIENTE deve ser homologacao ou producao" >&2; exit 2 ;;
-esac
+for removida in CBS_RFB_AMBIENTE CBS_RFB_DOWNLOAD_HOSTS; do
+  if env | grep -q "^$removida="; then
+    echo "$removida foi removida (SPEC 06F): ambiente e hosts ficam na configuração do sistema. Remova a variável." >&2
+    exit 2
+  fi
+done
 FILES="-f compose.yaml -f compose.cofre.yaml -f compose.rfb-real.yaml"
 case "${1:-status}" in
   up)
@@ -23,7 +23,6 @@ case "${1:-status}" in
       echo "Pasta do cofre não preparada. Rode: sh scripts/preparar_cofre.sh" >&2
       exit 2
     fi
-    echo "Ambiente da Receita: $CBS_RFB_AMBIENTE"
     # shellcheck disable=SC2086
     docker compose $FILES up -d --build
     ;;

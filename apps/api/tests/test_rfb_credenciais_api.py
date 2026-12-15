@@ -11,7 +11,7 @@ from test_auth_companies import Client, register
 from test_auth_companies import FakeStore as AuthFakeStore
 from test_cofre import FakeBao
 
-from cbs import auth
+from cbs import auth, rfb_credenciais
 from cbs.cofre import Cofre, CofreConfig
 from cbs.jobs import JobOut, JobRegistration
 from cbs.main import app
@@ -128,7 +128,6 @@ def store(bao, tmp_path, monkeypatch):
     app.dependency_overrides[get_persistence] = lambda: fake
     app.dependency_overrides[get_cofre] = lambda: cofre
     monkeypatch.setenv("CBS_RFB_REAL_UI", "true")
-    monkeypatch.delenv("CBS_RFB_AMBIENTE", raising=False)
     auth.limiter.failures.clear()
     yield fake
     app.dependency_overrides.clear()
@@ -231,17 +230,29 @@ def test_operator_gets_403_and_cross_origin_gets_403(admin, store, company):
 
 def test_status_reports_mode_vault_and_limits(admin, monkeypatch):
     monkeypatch.setenv("CBS_QUOTA_DAILY_LIMIT", "4")
-    data = admin.call("GET", "/api/v1/rfb/status").json()
-    assert data == {"modoReal": True, "ambiente": "homologacao", "cofre": "OK", "downloadHostConfigurado": False,
-                    "aberturasPorDia": 4, "tokensPorHora": 2}
-    monkeypatch.setenv("CBS_RFB_AMBIENTE", "producao")
-    assert admin.call("GET", "/api/v1/rfb/status").json()["ambiente"] == "producao"
+    expected = {"modoReal": True, "ambiente": "homologacao", "cofre": "OK", "downloadHostConfigurado": False,
+                "aberturasPorDia": 4, "tokensPorHora": 2}
+    assert admin.call("GET", "/api/v1/rfb/status").json() == expected
 
 
-def test_invalid_environment_turns_real_mode_off(admin, store, company, monkeypatch):
-    """SPEC 06E: ambiente desconhecido nunca vira produção; a API se comporta como modo real desligado."""
+@pytest.mark.parametrize("variable, value", [
+    ("CBS_RFB_AMBIENTE", "producao"), ("CBS_RFB_DOWNLOAD_HOSTS", "objetos.sintetico.example"),
+])
+def test_removed_deployment_variables_are_ignored_by_the_api(admin, store, company, monkeypatch, variable, value):
+    """SPEC 06F-0: ambiente e hosts não vêm mais de variável; a 06F-1 lê o ambiente da configuração no banco."""
     put_credential(admin, company)
-    monkeypatch.setenv("CBS_RFB_AMBIENTE", "qas")
+    monkeypatch.setenv(variable, value)
+    data = admin.call("GET", "/api/v1/rfb/status").json()
+    assert data["ambiente"] == "homologacao" and data["downloadHostConfigurado"] is False
+    assert post_query(admin, company).status_code == 202
+    assert [request["environment"] for request in store.requests.values()] == ["homologacao"]
+    assert rfb_credenciais.active_environment() == "homologacao"
+
+
+def test_unavailable_environment_turns_real_mode_off(admin, store, company, monkeypatch):
+    """Sem ambiente resolvido (na 06F-1: configuração indisponível) nada vira produção; modo real desligado."""
+    put_credential(admin, company)
+    monkeypatch.setattr(rfb_credenciais, "active_environment", lambda: None)
     data = admin.call("GET", "/api/v1/rfb/status").json()
     assert data["modoReal"] is False and data["ambiente"] is None
     envelope(post_query(admin, company), 409, "MODO_REAL_DESLIGADO")
@@ -359,13 +370,14 @@ def test_production_is_explicit_and_credential_keeps_its_scope(admin, store, com
     ambiente da consulta vem só da implantação e os históricos não se misturam."""
     put_credential(admin, company)
     assert post_query(admin, company, key="qas").status_code == 202
-    monkeypatch.setenv("CBS_RFB_AMBIENTE", "producao")
+    original = rfb_credenciais.active_environment
+    monkeypatch.setattr(rfb_credenciais, "active_environment", lambda: "producao")
     assert post_query(admin, company, key="prod").status_code == 202
     environments = sorted(request["environment"] for request in store.requests.values())
     assert environments == ["homologacao", "producao"]
     assert {request["credentialRef"] for request in store.requests.values()} == {credential_ref(CLIENT_ID)}
     assert len(admin.call("GET", f"/api/v1/rfb/consultas?companyId={company}").json()["itens"]) == 1
-    monkeypatch.delenv("CBS_RFB_AMBIENTE")
+    monkeypatch.setattr(rfb_credenciais, "active_environment", original)
     assert len(admin.call("GET", f"/api/v1/rfb/consultas?companyId={company}").json()["itens"]) == 1
     assert credential_ref(CLIENT_ID) == "rfb-" + __import__("hashlib").sha256(
         f"producao|{CLIENT_ID}".encode()).hexdigest()[:32], "referência inalterada: sem recadastro"

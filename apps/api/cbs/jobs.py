@@ -218,6 +218,9 @@ class JobRegistration(JobOut):
 class ClaimedJob(JobOut):
     payload: dict[str, Any]
     checkpoint: dict[str, Any] | None = None
+    # SPEC 06F: versão da configuração da Receita em que o job nasceu (nulo = 1). Gravada pela persistência a partir
+    # da 06F-1; a faixa é conferida pelo worker (RealRfb.for_job), que recusa sem nenhuma requisição.
+    configVersion: StrictInt | None = None
 
     def lease(self) -> JobLease:
         if self.leaseOwner is None:
@@ -331,6 +334,10 @@ ERROR_MESSAGES: dict[str, str] = {
     "TESTE_NAO_ENCONTRADO": "Teste de conexão não encontrado para esta empresa.",
     "CONSULTA_NAO_ENCONTRADA": "Consulta não encontrada para esta empresa.",
     "RFB_COFRE_INDISPONIVEL": "O cofre de credenciais não respondeu. A consulta será retomada.",
+    # SPEC 06F · configuração da Receita (ambiente e endereços) lida do banco a cada passo do worker.
+    "RFB_CONFIG_INDISPONIVEL": (
+        "A configuração da Receita não pôde ser lida ou está fora do padrão. Nada foi enviado à Receita; a consulta "
+        "será retomada."),
     "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO": (
         "A Receita concluiu a consulta, mas o host do arquivo ainda não foi confirmado na configuração. Nada foi "
         "baixado."),

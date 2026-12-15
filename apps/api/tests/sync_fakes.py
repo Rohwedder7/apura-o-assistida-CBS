@@ -2,7 +2,13 @@
 
 Espelha: criação com cota, claim com lease/fencing, open-intent, transições, download imediato/retry e fail. Relógio
 controlado pelo teste (`advance`). Somente dados sintéticos.
+
+SPEC 06F: também espelha a leitura da configuração da Receita (`GET /internal/v1/rfb-config/current` e
+`/versions/{v}`): `config_versions` é a tabela append-only `RfbConfigVersion` (seed v1), `add_config` grava uma versão
+nova e `config_down` simula a persistência fora. `configVersion` do job (nulo = 1) é posto direto no fake até a
+06F-1 gravá-lo na criação.
 """
+import copy
 import hashlib
 import uuid
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -11,8 +17,18 @@ from typing import Any
 from cbs.batches import BatchRegistration, SourceBatchIn
 from cbs.coverage import Declaration
 from cbs.jobs import ClaimedJob, JobLease
-from cbs.persistence import Conflict, NotFound, Persistence, QuotaExhausted
+from cbs.persistence import Conflict, NotFound, Persistence, PersistenceError, QuotaExhausted
 from cbs.syncs import OpenIntent, QuotaView, SyncCreateIn, SyncRegistration, SyncView, TransitionIn
+
+# Seed v1 da migration 202612150001 (SPEC 06F): QAS ativo, caminhos padrão da 06E e nenhum host autorizado.
+SEED_CONFIG: dict[str, Any] = {
+    "version": 1, "activeEnvironment": "homologacao",
+    "homologacaoApiPath": "/prr-apuracao-cbs/v2", "homologacaoTokenPath": "/token",
+    "producaoApiPath": "/apuracao-cbs/v2", "producaoTokenPath": "/token",
+    "homologacaoDownloadHosts": [], "producaoDownloadHosts": [], "change": "SEED", "actorUserId": None,
+    "subjectEnvironment": None, "subjectHost": None, "createdAt": "2026-12-04T12:00:00Z",
+}
+SYNTHETIC_ADMIN = "00000000-0000-4000-8000-00000000ad01"
 
 QUOTA_TZ = timezone(timedelta(hours=-3))  # America/Sao_Paulo sem horário de verão
 OPENING = ("ABRINDO",)
@@ -45,6 +61,38 @@ class FakeSyncStore(Persistence):
         self.coverage: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         self.batch_conflicts: list[str] = []
         self.coverage_reads = 0
+        # SPEC 06F: configuração da Receita (append-only) e ambiente pedido em cada claim.
+        self.config_versions: list[dict[str, Any]] = [copy.deepcopy(SEED_CONFIG)]
+        self.config_down = False
+        self.config_reads: list[int | None] = []
+        self.claim_environments: list[tuple[tuple[str, ...], str | None]] = []
+
+    # ---- configuração da Receita (SPEC 06F) ----
+
+    def add_config(self, **changes: Any) -> dict[str, Any]:
+        """Nova versão a partir da vigente (snapshot completo), como a persistência faz sob o lock 727011."""
+        row = {**copy.deepcopy(self.config_versions[-1]), "subjectEnvironment": None, "subjectHost": None,
+               "actorUserId": SYNTHETIC_ADMIN}
+        row.update(copy.deepcopy(changes))
+        row["version"] = self.config_versions[-1]["version"] + 1
+        row["createdAt"] = self.now.isoformat().replace("+00:00", "Z")
+        self.config_versions.append(row)
+        return row
+
+    async def rfb_config_current(self) -> dict[str, Any]:
+        self.config_reads.append(None)
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        return copy.deepcopy(self.config_versions[-1])
+
+    async def rfb_config_version(self, version: int) -> dict[str, Any]:
+        self.config_reads.append(version)
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        found = next((row for row in self.config_versions if row["version"] == version), None)
+        if found is None:
+            raise NotFound()
+        return copy.deepcopy(found)
 
     # ---- relógio e utilidades ----
 
@@ -111,7 +159,7 @@ class FakeSyncStore(Persistence):
             "attempts": 0, "maxAttempts": 64, "nextAttemptAt": self.now, "leaseOwner": None, "leaseUntil": None,
             "step": None, "checkpoint": None, "stagingSha256": None, "result": None, "errorCode": None,
             "retryable": None, "finishedAt": None, "correlationId": correlation_id, "syncRequestId": request_id,
-            "createdAt": self.now, "updatedAt": self.now,
+            "createdAt": self.now, "updatedAt": self.now, "configVersion": None,
         }
         return SyncRegistration(requestId=request_id, jobId=job_id, state="SOLICITADA", created=True)
 
@@ -153,6 +201,8 @@ class FakeSyncStore(Persistence):
 
     async def claim_job(self, worker_id, kinds, lease_seconds=60, environment=None, base_cnpj=None):
         self.claims.append(list(kinds))
+        self.claim_environments.append((tuple(kinds), environment))
+        # Igual ao jobs.ts: environment nulo = qualquer ambiente, inclusive demo (por isso o worker real nunca o omite).
         environments = None if environment is None else {environment}
         for job in self.jobs.values():
             expired = job["state"] == "RUNNING" and job["leaseUntil"] < self.now
@@ -216,7 +266,7 @@ class FakeSyncStore(Persistence):
             "maxAttempts": 1, "nextAttemptAt": self.now, "leaseOwner": None, "leaseUntil": None, "step": None,
             "checkpoint": None, "stagingSha256": None, "result": None, "errorCode": None, "retryable": None,
             "finishedAt": None, "correlationId": None, "syncRequestId": None, "createdAt": self.now,
-            "updatedAt": self.now,
+            "updatedAt": self.now, "configVersion": None,
         }
         return job_id
 

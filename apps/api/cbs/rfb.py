@@ -515,7 +515,8 @@ class RealRfb:
             if version is None:
                 return parse_config(await self._source.rfb_config_current())
             config = parse_config(await self._source.rfb_config_version(version))
-        except (PersistenceError, ConfigInvalida, ValueError, TypeError):
+        except (PersistenceError, httpx.HTTPError, ValueError, TypeError, KeyError):
+            # Persistência fora, rota ausente (antes da 06F-1), corpo inesperado ou linha adulterada: nada é chamado.
             raise RfbConfigUnavailable() from None
         if config.version != version:
             raise RfbConfigUnavailable()
@@ -524,8 +525,10 @@ class RealRfb:
     async def for_job(self, environment: str, config_version: int | None) -> tuple[RfbClient, ObjectDownloader]:
         if environment not in AMBIENTES:
             raise RfbConfigUnavailable()
-        current = await self._snapshot(None)
         born_version = 1 if config_version is None else config_version
+        if type(born_version) is not int or not 1 <= born_version <= rfb_config.MAX_VERSION:
+            raise RfbConfigUnavailable()
+        current = await self._snapshot(None)
         born = current if born_version == current.version else await self._snapshot(born_version)
         paths = born.ambientes[environment]
         try:
@@ -543,7 +546,8 @@ class RealRfb:
 class RfbComponents:
     client: RfbClient | None
     downloader: ObjectDownloader | None
-    # D1: ambiente dos jobs que este processo pode reclamar (demo no simulado; None no real = homologacao e producao).
+    # D1: ambiente dos jobs que este processo pode reclamar (demo no simulado). No real é None e o worker alterna
+    # explicitamente homologacao e producao (nunca omite o ambiente no claim: omitido = qualquer um, inclusive demo).
     environment: str | None = "demo"
     # SPEC 06F: no modo real, cliente e downloader são resolvidos por job a partir da configuração do banco.
     real: RealRfb | None = None

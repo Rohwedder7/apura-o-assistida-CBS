@@ -167,8 +167,22 @@ def make_worker(store, stub, tmp_path):
 
 
 def create(store, environment="homologacao", key="chave-06f", version=None, root="99900001"):
-    return run(store.create_sync(SyncCreateIn(environment=environment, credentialRef=REF, baseCnpj=root,
-                                              feed="DEBITOS", idempotencyKey=key, configVersion=version)))
+    """Job nascido na versão `version` (nulo = 1). Até a 06F-1 gravar `configVersion` na criação, a versão é posta
+    direto no job do fake: é o que o claim da persistência devolverá ao worker (contrato do lado Python)."""
+    registration = run(store.create_sync(SyncCreateIn(environment=environment, credentialRef=REF, baseCnpj=root,
+                                                      feed="DEBITOS", idempotencyKey=key)))
+    store.jobs[registration.jobId]["configVersion"] = version
+    return registration
+
+
+@pytest.mark.skip(reason="06F-1: SyncCreateIn.configVersion e Job.configVersion gravados pela persistência na "
+                         "criação (conferidos na transação que cria o job); ver Andamento da SPEC 06F")
+def test_api_records_the_config_version_when_the_job_is_created():
+    store = FakeSyncStore()
+    registration = run(store.create_sync(SyncCreateIn(environment="homologacao", credentialRef=REF,
+                                                      baseCnpj="99900001", feed="DEBITOS", idempotencyKey="v-1",
+                                                      configVersion=1)))
+    assert store.jobs[registration.jobId]["configVersion"] == 1
 
 
 @pytest.mark.parametrize("field, value", [
@@ -273,11 +287,193 @@ def test_worker_claims_both_real_environments_never_demo(tmp_path):
 @pytest.mark.parametrize("variable", ["CBS_RFB_AMBIENTE", "CBS_RFB_DOWNLOAD_HOSTS"])
 def test_deployment_variables_that_moved_to_the_database_fail_at_startup(variable):
     with pytest.raises(RfbConfigError) as raised:
-        build_rfb({**ENV, variable: "homologacao"}, reservations=Reservations(), holder="rfb-1",
+        build_rfb({**ENV, variable: "valor-sintetico-06f"}, reservations=Reservations(), holder="rfb-1",
                   credentials=Vault().ler, config_source=FakeSyncStore())
-    assert variable in str(raised.value)
+    assert variable in str(raised.value) and "valor-sintetico-06f" not in str(raised.value)
 
 
 def test_persistence_error_class_is_reused():
     assert issubclass(rfb_config.ConfigInvalida, ValueError)
     assert PersistenceError is not None
+
+
+# ---- SPEC 06F-0 · regressões da linha de base (worker real resolvido por job, sem HTTP sem configuração) ----
+
+def test_tampered_job_version_makes_zero_requests(tmp_path):
+    """A versão em que o job nasceu também é revalidada: linha adulterada = zero requisições."""
+    store, stub = FakeSyncStore(), ReceitaStub()
+    store.add_config(homologacaoTokenPath="/oauth2/token", change="ENDERECOS", subjectEnvironment="homologacao")
+    store.add_config(activeEnvironment="producao", change="AMBIENTE")
+    store.config_versions[1]["homologacaoTokenPath"] = "//evil.example/token"
+    reg = create(store, version=2)
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "config_indisponivel"
+    assert store.jobs[reg.jobId]["errorCode"] == "RFB_CONFIG_INDISPONIVEL"
+    assert store.config_reads == [None, 2]
+    assert stub.token_posts == stub.open_posts == 0 and stub.paths == []
+
+
+def test_persistence_answering_another_version_makes_zero_requests(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    store.add_config(activeEnvironment="producao", change="AMBIENTE")
+    store.add_config(activeEnvironment="homologacao", change="AMBIENTE")
+
+    async def another_version(version):
+        return {**store.config_versions[0], "version": 3}  # /versions/2 respondendo a v3, válida em si
+
+    store.rfb_config_version = another_version
+    reg = create(store, version=2)
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "config_indisponivel"
+    assert store.jobs[reg.jobId]["errorCode"] == "RFB_CONFIG_INDISPONIVEL"
+    assert stub.token_posts == stub.open_posts == 0
+
+
+@pytest.mark.parametrize("version", [0, -1, 99])
+def test_job_version_outside_the_table_makes_zero_requests(tmp_path, version):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    store.add_config(activeEnvironment="producao", change="AMBIENTE")
+    reg = create(store, version=version)
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "config_indisponivel"
+    assert store.jobs[reg.jobId]["errorCode"] == "RFB_CONFIG_INDISPONIVEL"
+    assert stub.token_posts == stub.open_posts == 0
+
+
+def test_connection_test_without_config_makes_zero_requests(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    teste = store.add_token_test(REF, environment="homologacao")
+    store.config_down = True
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "config_indisponivel"
+    job = store.jobs[teste]
+    assert job["errorCode"] == "RFB_CONFIG_INDISPONIVEL" and job["state"] == "FAILED", "teste tem uma tentativa só"
+    assert stub.token_posts == 0
+
+
+def test_config_comes_back_and_the_same_job_proceeds_without_restart(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    reg = create(store)
+    store.config_down = True
+    assert run(worker.run_once()) == "config_indisponivel"
+    store.config_down = False
+    store.jobs[reg.jobId]["nextAttemptAt"] = store.now
+    assert run(worker.run_once()) == "aberta"
+    assert stub.prefixes == ["prr"] and store.requests[reg.requestId]["environment"] == "homologacao"
+
+
+def test_real_worker_alternates_environments(tmp_path):
+    """Dois jobs de QAS mais antigos não seguram o de produção: o claim alterna os ambientes."""
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    create(store, key="qas-1")
+    create(store, key="qas-2", root="99900002")
+    store.advance(1)
+    create(store, environment="producao", key="prod-1", root="99900003")
+    assert run(worker.run_once()) == "aberta"
+    assert run(worker.run_once()) == "aberta"
+    assert stub.prefixes == ["prr", "producao"]
+    assert worker.claim_environments == ("homologacao", "producao")
+
+
+def test_build_worker_wires_the_per_job_resolver_and_never_claims_demo(tmp_path, monkeypatch):
+    """Regressão (06F-0): build_worker passava `components.client` (None no real) e o claim sem ambiente pegava demo."""
+    from cbs.worker import build_worker
+
+    monkeypatch.setenv("CBS_RAW_DIR", str(tmp_path))
+    store, stub = FakeSyncStore(), ReceitaStub()
+    components = build_rfb(ENV, reservations=Reservations(), holder="rfb-1", credentials=Vault().ler,
+                           transport=stub.api_transport(), object_transport=stub.object_transport(),
+                           resolver=stub.resolve, config_source=store)
+    worker = build_worker(store, components, "rfb-1")
+    assert worker.kinds == REAL_WORKER_KINDS
+    demo = run(store.create_sync(SyncCreateIn(environment="demo", credentialRef=REF, baseCnpj="99900009",
+                                              feed="DEBITOS", idempotencyKey="demo-1")))
+    reg = create(store)
+    assert run(worker.run_once()) == "aberta"
+    assert run(worker.run_once()) is None
+    assert store.requests[reg.requestId]["state"] == "PENDENTE"
+    assert store.jobs[demo.jobId]["state"] == "QUEUED" and store.jobs[demo.jobId]["attempts"] == 0
+    assert None not in {environment for _kinds, environment in store.claim_environments}
+    assert stub.prefixes == ["prr"]
+
+
+def test_real_worker_refuses_to_serve_demo():
+    store = FakeSyncStore()
+    components = build_rfb(ENV, reservations=Reservations(), holder="rfb-1", credentials=Vault().ler,
+                           config_source=store)
+    with pytest.raises(ValueError):
+        SyncWorker(store, None, "rfb-1", environment="demo", real=components.real)
+    with pytest.raises(ValueError):
+        SyncWorker(store, None, "rfb-1")
+
+
+def test_serve_survives_unexpected_errors_without_logging_their_message(caplog):
+    """Exceção inesperada não derruba o loop; só o tipo vai ao log (a mensagem poderia trazer URL ou dado fiscal)."""
+    from cbs.worker import serve
+
+    stop = asyncio.Event()
+
+    class Flaky:
+        calls = 0
+
+        async def run_once(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("https://api.receitafederal.gov.br/apuracao-cbs/v2/debitos/99900001")
+            if self.calls == 2:
+                raise PersistenceError("Persistência indisponível")
+            stop.set()
+
+    worker = Flaky()
+    caplog.set_level("INFO")
+    run(serve(worker, 0.0, stop))
+    assert worker.calls == 3
+    assert "erro_inesperado" in caplog.text and "RuntimeError" in caplog.text
+    assert "receitafederal" not in caplog.text and "99900001" not in caplog.text
+
+
+# ---- Contrato Python da leitura da configuração (rota da persistência é da 06F-1) ----
+
+def persistence_with(handler):
+    import httpx
+
+    from cbs.persistence import Persistence
+
+    return Persistence("http://persistence.test", "token-servico-sintetico", transport=httpx.MockTransport(handler))
+
+
+def test_persistence_client_reads_current_and_version_snapshots():
+    import httpx
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.headers.get("authorization")))
+        return httpx.Response(200, json=snapshot(version=2 if request.url.path.endswith("/2") else 3))
+
+    store = persistence_with(handler)
+    assert rfb_config.parse_config(run(store.rfb_config_current())).version == 3
+    assert rfb_config.parse_config(run(store.rfb_config_version(2))).version == 2
+    assert seen == [("GET", "/internal/v1/rfb-config/current", "Bearer token-servico-sintetico"),
+                    ("GET", "/internal/v1/rfb-config/versions/2", "Bearer token-servico-sintetico")]
+
+
+@pytest.mark.parametrize("status, body", [(503, {"code": "X"}), (200, ["lista"]), (200, None), (404, {})])
+def test_persistence_client_unexpected_config_answers_are_persistence_errors(status, body):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body)
+
+    store = persistence_with(handler)
+    with pytest.raises(PersistenceError):
+        run(store.rfb_config_current())
+    with pytest.raises(PersistenceError):
+        run(store.rfb_config_version(1))
+
+
+@pytest.mark.parametrize("version", [0, -1, True, "2", 2.0, 2_147_483_648])
+def test_persistence_client_refuses_invalid_version_without_http(version):
+    calls = []
+    store = persistence_with(lambda request: calls.append(request))
+    with pytest.raises(ValueError):
+        run(store.rfb_config_version(version))
+    assert calls == []
