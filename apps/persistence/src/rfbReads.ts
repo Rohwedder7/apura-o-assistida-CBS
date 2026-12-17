@@ -80,7 +80,10 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
         CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt"
           WHEN s."errorCode" = 'RFB_TOKEN_COTA_ENCERRADA' THEN s."nextAttemptAt" END AS "nextAttemptAt",
         CASE WHEN j."state" = 'SUCCEEDED' AND jsonb_typeof(j."result" -> 'batchId') = 'string'
-          THEN j."result" ->> 'batchId' END AS "resultBatchId"
+          THEN j."result" ->> 'batchId' END AS "resultBatchId",
+        -- SPEC 02H-S4: solicitação recusada cujo bruto foi reprocessado depois (o job original continua FAILED).
+        CASE WHEN j."state" = 'FAILED' THEN (SELECT b."id"::text FROM "SourceBatch" AS b WHERE b."requestId" = s."id")
+          END AS "reprocessedBatchId"
       FROM "Job" AS j JOIN "SyncRequest" AS s ON s."id" = j."syncRequestId"
       WHERE ${scoped} ${keyset}
       ORDER BY s."openedAt" DESC, s."id" DESC
@@ -137,17 +140,20 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
       keyset = Prisma.sql`AND (f."itemKey", f."metric") > (
         SELECT c."itemKey", c."metric" FROM "RfbFactVersion" AS c WHERE c."id" = ${cursor[0].id}::uuid)`;
     }
-    const rows = await prisma.$queryRaw<FactRow[]>`
+    const rows = await prisma.$queryRaw<(FactRow & { conflitoVersao: boolean })[]>`
       SELECT * FROM (
-        SELECT DISTINCT ON (f."itemKey", f."metric") ${FACT_COLUMNS}
+        SELECT DISTINCT ON (f."itemKey", f."metric") ${FACT_COLUMNS},
+          -- SPEC 02H-S0: mesma janela do rfb-snapshot (02F); contentHash empatados divergentes = conflito.
+          (min(f."contentHash") OVER empate <> max(f."contentHash") OVER empate) AS "conflitoVersao"
         FROM "RfbFactVersion" AS f
         WHERE ${scoped} ${keyset}
+        WINDOW empate AS (PARTITION BY f."itemKey", f."metric", f."originAt")
         -- SPEC 02F (ADR 008): maior originAt vence; empate de originAt elege a menor versionSeq.
         ORDER BY f."itemKey", f."metric", f."originAt" DESC, f."versionSeq" ASC
       ) AS latest
       ORDER BY latest."itemKey", latest."metric"
       LIMIT ${limit + 1}`;
-    const facts = rows.slice(0, limit).map(presentFact);
+    const facts = rows.slice(0, limit).map((row) => ({ ...presentFact(row), conflitoVersao: row.conflitoVersao }));
     return { facts, nextAfter: rows.length > limit ? facts[facts.length - 1].id : null };
   });
 }

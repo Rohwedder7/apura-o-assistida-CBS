@@ -121,6 +121,25 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         WHERE conrelid = '"RfbFactVersion"'::regclass
           AND conname IN ('RfbFactVersion_dominio15_origem_check', 'RfbFactVersion_dominio15_documento_check')`;
       if (dominio?.n !== 2) throw new Error("migration 202612190001 ausente");
+      // SPEC 02H: histórico tipado e drift de schema (migration 202612200001). A promoção com `historico` grava aqui.
+      await prisma.rfbArquivo.findFirst({
+        select: { batchId: true, niInformado: true, escritaPor: true, knownAt: true, registros: true },
+      });
+      await prisma.rfbDebitoVersao.findFirst({ select: { id: true, valorHash: true, saldoDevedor: true, extinto: true } });
+      await prisma.rfbCreditoVersao.findFirst({
+        select: { id: true, valorHash: true, saldoCredor: true, pedidoRessarcimento: true },
+      });
+      await prisma.rfbDarfVersao.findFirst({ select: { id: true, dataArrecadacao: true, niAdquirente: true } });
+      await prisma.rfbDarfComposicao.findFirst({
+        select: { id: true, darfId: true, vencimentoTexto: true, vencimentoEm: true, niFornecedor: true, total: true },
+      });
+      await prisma.rfbSchemaDrift.findFirst({ select: { id: true, etapa: true, schemaVersion: true, caminho: true } });
+      // SPEC 02H-S3/S4: Job_kind_check com RFB_BACKFILL e RFB_REPROCESS (migration 202612200002).
+      const [kinds] = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS "n" FROM pg_constraint
+        WHERE conrelid = '"Job"'::regclass AND conname = 'Job_kind_check'
+          AND pg_get_constraintdef(oid) LIKE '%RFB_BACKFILL%' AND pg_get_constraintdef(oid) LIKE '%RFB_REPROCESS%'`;
+      if (kinds?.n !== 1) throw new Error("migration 202612200002 ausente");
       return { status: "ready" };
     } catch {
       return reply.code(503).send({ status: "unavailable" });

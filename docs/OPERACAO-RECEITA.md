@@ -59,6 +59,16 @@ Só códigos que o sistema já emite. Na linha do tempo e no Monitoramento apare
 | `JOB_ABANDONED` | A tarefa excedeu as tentativas. Procure o protocolo no log do `rfb-worker` e percorra a linha do tempo até o evento. |
 | Falha na leitura do painel (503) | A persistência não respondeu. Confira `sh scripts/cbs-real.sh status`; os números não são inventados enquanto isso. |
 
+## Histórico tipado: backfill e reprocessamento (SPEC 02H)
+
+Só ADMIN, pela API na mesma origem ([ADR 019](decisions/019-historico-tipado-rfb.md)). Nenhum dos dois chama a Receita: o worker do ambiente relê o bruto guardado no volume privado. Em homologação e produção o `rfb-worker` precisa estar no ar; sem ele, o job fica na fila.
+
+- **Pendências e paridade.** `GET /api/v1/historico-rfb/status?environment=…&baseCnpj=…` mostra lotes oficiais sem histórico, conclusões por escrita (`INGESTAO`, `BACKFILL`, `REPROCESSAMENTO`), jobs, drift por etapa e código e a paridade EAV × tipado (só contagens e IDs). Paridade com divergência é defeito: guarde os IDs e abra um chamado.
+- **Backfill.** `POST /api/v1/historico-rfb/backfill` com `{environment, baseCnpj}` cria um job por lote sem histórico (até 200 por chamada; `restantes` indica se há mais). Repetir é seguro: devolve os mesmos jobs. Drift `BRUTO_AUSENTE` ou `HASH_DIVERGENTE` = o bruto sumiu ou mudou no volume; restaure o volume e peça de novo (uma nova rodada cria outro job). `SCHEMA_DESCONHECIDO` = versão de schema do lote sem cópia vendorizada.
+- **Reprocessar uma consulta recusada por schema.** `POST /api/v1/historico-rfb/reprocessamentos` com `{environment, baseCnpj, jobId}` (o `jobId` da consulta em `/receita`). Só vale para `ARQUIVO_SCHEMA_INCOMPATIVEL` com o bruto guardado, job terminado e sem lote (senão 409 `NAO_ELEGIVEL`). Repetir no mesmo schema devolve o mesmo job; o arquivo que continuar incompatível fica registrado como drift `REPROCESSAMENTO`. A consulta original continua com o código da recusa, e a listagem passa a mostrá-la como ingerida.
+- **Escrita dupla.** `CBS_RFB_HISTORICO_TIPADO=off` nos workers desliga o histórico na ingestão (o lote fica pendente de backfill); padrão ligado.
+- **Rollback.** `rollback-0020.sql` (jobs do histórico) roda antes do `rollback-0019.sql` e aborta se existir job `RFB_BACKFILL`/`RFB_REPROCESS`; o `rollback-0019.sql` aborta se houver qualquer linha de histórico.
+
 ## Atualizar a stack Docker
 
 `sh scripts/cbs-real.sh up` reconstrói as imagens e o serviço `migrate` aplica **todas** as migrations pendentes (`prisma migrate deploy`), não só as da última fatia. Antes de qualquer atualização, faça o backup do banco e registre o código em uso. As fatias da 06F ainda não têm commit próprio (o trabalho está como diff sem commit sobre o último commit), então guarde também o diff:

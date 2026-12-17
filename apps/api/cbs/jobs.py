@@ -37,7 +37,9 @@ MAX_JSON_BYTES = 64 * 1024
 CORRELATION = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 CODE = re.compile(r"^[A-Z0-9_]{1,64}$")
 
-JobKind = Literal["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST"]
+JobKind = Literal["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST", "RFB_BACKFILL", "RFB_REPROCESS"]
+# SPEC 02H-S3/S4: RFB_BACKFILL e RFB_REPROCESS só nascem pelas rotas do histórico (a persistência recusa no POST genérico).
+EnqueueKind = Literal["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST"]
 JobState = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 WorkerId = Annotated[StrictStr, Field(pattern=CORRELATION.pattern)]
 CorrelationId = Annotated[StrictStr, Field(pattern=CORRELATION.pattern)]
@@ -125,7 +127,7 @@ ConfigVersion = Annotated[StrictInt, Field(ge=1, le=2_147_483_647)]
 
 
 class JobEnqueueIn(_Strict):
-    kind: JobKind
+    kind: EnqueueKind
     environment: Environment
     baseCnpj: BaseCnpj
     idempotencyKey: IdempotencyKey
@@ -161,7 +163,7 @@ class JobLease(_Strict):
 
 class JobClaimIn(_Strict):
     workerId: WorkerId
-    kinds: list[JobKind] = Field(min_length=1, max_length=4)
+    kinds: list[JobKind] = Field(min_length=1, max_length=6)
     leaseSeconds: LeaseSeconds = 60
     environment: Environment | None = None
     baseCnpj: BaseCnpj | None = None
@@ -258,6 +260,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "REQUEST_HAS_JOB": "Esta solicitação de sincronização já tem um job.",
     "REQUEST_HAS_BATCH": "Esta solicitação de sincronização já tem um lote registrado.",
     "LEASE_LOST": "O job foi assumido por outro processo ou o prazo de reserva expirou.",
+    "NAO_ELEGIVEL": "Esta consulta não pode ser reprocessada: só arquivos recusados por schema, com o bruto guardado e sem lote.",
     "JOB_ABANDONED": "O job esgotou as tentativas sem concluir.",
     "INTERNAL": "Falha interna. Informe o identificador de correlação ao suporte.",
     # SPEC 02A · sincronização com a Receita e envelope de /api/v1/.

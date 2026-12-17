@@ -444,3 +444,20 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Deploy: migration 0018 antes; worker, API e persistência juntos (worker novo contra persistência antiga recusaria `SITUACAO_EXPIRADA` com código e fatos com código novo).
 - Resultados da adoção (mesma execução): regressões vermelhas antes (pytest 16, `oficial.db` 1); pytest 1627; `test:db` 278/278; gates aprovados (0 achados em 1071 caminhos); `smoke_rfb` aprovado em `cbs-smoke-02g` (derrubado).
 - **Próxima ação.** Commit da 02G e atualização do `cbs-local` (migration 0018) pelo orquestrador; decidir o reprocessamento dos lotes em quarentena por código novo; confirmar em QAS o `codigoErro` de `EXPIRADA`.
+
+## SPEC 02H · histórico tipado, fatias S0–S2 (2026-12-17)
+
+- [SPEC-02H](../specs/SPEC-02H-historico-tipado.md) com S0–S5; S3–S5 só desenho. Troca de leitura para as tabelas tipadas fica na 04E.
+- **S0.** `rfb-facts` e `GET /api/v1/fatos-rfb` trazem `conflitoVersao` (mesma janela do snapshot 02F).
+- **S1.** Migration `202612200001_rfb_historico_tipado` (seis tabelas append-only, CHECKs por feed/tipo, `rollback-0019.sql` aborta com histórico; readiness exige as tabelas). `POST /internal/v1/source-batches` aceita `historico?` com paridade na transação (400 `HISTORICO_DIVERGENTE` sem resíduo); corpo 16 MiB. Drift de ingestão em `DOWNLOAD_REJECTED` `ARQUIVO_SCHEMA_INCOMPATIVEL` com `schemaVersion`.
+- **S2.** Parser emite `historico`; worker faz escrita dupla; `CBS_RFB_HISTORICO_TIPADO=off` volta ao corpo anterior (compose base, stub e real).
+- Resultados desta execução: regressões vermelhas antes (S0: snapshot.db e 2 pytest; S1: 18 em `oficial.db` com o `batches.ts` do HEAD, drift com o `syncs.ts` do HEAD, migração sem a 0019; S2: coleta falha com o código do HEAD); pytest 1643; persistência 393; `test:db` 300/300 em `cbs-test` (derrubado); volume 19.999 fatos + histórico = 12,76 MiB em 6,8 s; `smoke_rfb` aprovado em `cbs-smoke-02h` (derrubado); gates na seção de entrega.
+- **Próxima ação.** Commit da 02H S0–S2 (aguarda autorização) e atualização do `cbs-local` (migration 0019; api, worker, rfb-worker e persistence juntos); depois S3 (backfill com schemas antigos vendorizados).
+
+## SPEC 02H · histórico tipado, fatias S3–S5 (2026-12-17)
+
+- **S3.** Migration `202612200002_rfb_jobs_historico` (`Job_kind_check` + `RFB_BACKFILL`/`RFB_REPROCESS`; `rollback-0020.sql` antes do 0019, aborta com job; readiness exige o CHECK). Schemas anteriores de débito/crédito vendorizados em `contracts/schemas/rfb/oficial/historico` (sha256 fixados). `POST /api/v1/historico-rfb/backfill` e `GET /status` (ADMIN); worker relê o bruto pelo schema do lote, persistência confere paridade com os fatos do lote e grava `BACKFILL` com `knownAt = capturedAt`.
+- **S4.** `POST /api/v1/historico-rfb/reprocessamentos` (ADMIN): bruto recusado relido pelo hash e promovido pelo schema vigente com o lease do job (`REPROCESSAMENTO`, declaração INDETERMINADA, solicitação e job original intactos); lacuna da cobertura mantida em cortes anteriores; eventos do reprocessamento fora do monitoramento; listagem mostra a solicitação como `PROMOVIDA`.
+- **S5.** `GET /internal/v1/rfb-history/current` (vigente tipado por corte, equivalente ao snapshot); [ADR 019](../decisions/019-historico-tipado-rfb.md) (proposta) e operação em `OPERACAO-RECEITA.md`.
+- Resultados desta execução: vermelhos antes (11/11 em `historico.db.test.mjs`; coleta de `test_historico_jobs.py`; lacuna e monitoramento vermelhos com o código do HEAD); pytest 1664; persistência 393; `test:db` 313/313 em `cbs-test`; `verify.py`, `gate qualidade` e `gate seguranca` (0 achados em 1087 caminhos) aprovados; smoke em `cbs-smoke-02h3` (porta 18094, flag `off`, derrubado com `down -v`): 4 lotes do `smoke_rfb` com backfill (paridade 0, `knownAt = capturedAt`), reprocessamento de quarentena sintética (SQL + bruto sintético) promovido sem Receita, com e sem flag.
+- **Próxima ação.** Commit da 02H S0–S5 (aguarda autorização); atualizar o `cbs-local` (migrations 0018–0020; api, worker, rfb-worker e persistence juntos) e rodar o backfill lá, conferindo paridade zero no status; depois 04E.

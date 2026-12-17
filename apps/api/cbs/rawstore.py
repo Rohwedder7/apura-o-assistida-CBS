@@ -26,6 +26,14 @@ class RawStoreError(RuntimeError):
     pass
 
 
+class RawMissing(RawStoreError):
+    """SPEC 02H-S3/S4: o bruto referenciado não existe (ou não é arquivo regular) no volume privado."""
+
+
+class RawHashMismatch(RawStoreError):
+    """SPEC 02H-S3/S4: o conteúdo do bruto não tem o sha256 do seu nome (adulterado ou corrompido)."""
+
+
 @dataclass(frozen=True)
 class StoredRaw:
     ref: str
@@ -95,11 +103,11 @@ class PrivateStore:
     def read(self, reference: str) -> bytes:
         target = self._target(reference)
         if not target.is_file() or target.is_symlink():
-            raise RawStoreError("Bruto inexistente")
+            raise RawMissing("Bruto inexistente")
         data = target.read_bytes()
         expected = target.name.split(".", 1)[0]
         if hashlib.sha256(data).hexdigest() != expected:
-            raise RawStoreError("Hash do bruto divergente")
+            raise RawHashMismatch("Hash do bruto divergente")
         return data
 
 

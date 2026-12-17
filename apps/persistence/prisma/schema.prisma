@@ -48,6 +48,8 @@ model SyncRequest {
   /// Relação só do lado de Job (Job.syncRequestId).
   job            Job?
   quotaReservations QuotaReservation[]
+  /// SPEC 02H: recusas de schema do bruto desta solicitação.
+  drifts         RfbSchemaDrift[]
 
   @@unique([environment, credentialRef, baseCnpj, feed, idempotencyKey])
   @@unique([environment, credentialRef, ticket])
@@ -80,6 +82,9 @@ model SourceBatch {
   /// SPEC 02C (ADR 008): versões de fato e declaração de cobertura gravadas na mesma transação da promoção.
   facts          RfbFactVersion[]
   coverage       FeedCoverage?
+  /// SPEC 02H: histórico tipado do arquivo (ausente = lote anterior à 02H, pendente de backfill).
+  historico      RfbArquivo?
+  drifts         RfbSchemaDrift[]
 
   @@unique([environment, baseCnpj, origin, sha256])
   @@unique([environment, baseCnpj, origin, version])
@@ -141,6 +146,183 @@ model RfbFactVersion {
   @@unique([batchId, itemKey, pa, metric])
   @@unique([batchId, ordinal])
   @@index([environment, baseCnpj, feed, pa, metric, knownAt])
+}
+
+/// SPEC 02H · histórico tipado do arquivo oficial (1:1 com o lote). Append-only (gatilhos), CHECKs de dígitos e
+/// ni = baseCnpj na migration 202612200001. niConsumidor pode ser CPF: nunca sai em leitura pública nem em log.
+model RfbArquivo {
+  batchId            String           @id @db.Uuid
+  batch              SourceBatch      @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  environment        String           @db.VarChar(16)
+  baseCnpj           String           @db.VarChar(8)
+  feed               Feed
+  tiqueteSolicitacao String           @db.VarChar(128)
+  ni                 String           @db.Char(8)
+  /// `ni` como veio no arquivo (8 dígitos ou CNPJ completo de 14).
+  niInformado        String           @db.VarChar(14)
+  niConsumidor       String           @db.VarChar(14)
+  geradoEm           DateTime         @db.Timestamptz(6)
+  schemaVersion      String           @db.VarChar(32)
+  sha256             String           @db.Char(64)
+  /// INGESTAO | REPROCESSAMENTO | BACKFILL
+  escritaPor         String           @db.VarChar(16)
+  knownAt            DateTime         @db.Timestamptz(6)
+  /// Registros do arquivo: documentos (débito/crédito) ou composições (pagamento/recolhimento).
+  registros          Int
+  debitos            RfbDebitoVersao[]
+  creditos           RfbCreditoVersao[]
+  darfs              RfbDarfVersao[]
+  composicoes        RfbDarfComposicao[]
+}
+
+/// SPEC 02H · um débito do arquivo, com todos os campos do schema. Opcional omitido = NULL (nunca zero).
+model RfbDebitoVersao {
+  id             String     @id @default(uuid()) @db.Uuid
+  batchId        String     @db.Uuid
+  arquivo        RfbArquivo @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
+  ordinal        Int
+  environment    String     @db.VarChar(16)
+  baseCnpj       String     @db.VarChar(8)
+  pa             String     @db.Char(7)
+  itemKey        String     @db.VarChar(128)
+  origem         Int
+  documento      Int
+  chave          String     @db.VarChar(100)
+  emissao        DateTime   @db.Timestamptz(6)
+  registro       DateTime   @db.Timestamptz(6)
+  atualizacao    DateTime   @db.Timestamptz(6)
+  sourcePointer  String     @db.VarChar(160)
+  knownAt        DateTime   @db.Timestamptz(6)
+  /// sha256 do vetor monetário canônico (NULL = "0.00").
+  valorHash      String     @db.Char(64)
+  apurado        Decimal    @db.Decimal(18, 2)
+  saldoDevedor   Decimal    @db.Decimal(18, 2)
+  excedente      Decimal?   @db.Decimal(18, 2)
+  inexigivel     Decimal?   @db.Decimal(18, 2)
+  suspenso       Decimal?   @db.Decimal(18, 2)
+  pgtoAntecipado Decimal?   @db.Decimal(18, 2)
+  extinto        Decimal?   @db.Decimal(18, 2)
+
+  @@unique([batchId, ordinal])
+  @@unique([batchId, pa, itemKey])
+  @@index([environment, baseCnpj, pa, itemKey, atualizacao(sort: Desc), knownAt])
+}
+
+/// SPEC 02H · um crédito do arquivo (árvore apropriacao/utilizacao/naoUtilizado achatada).
+model RfbCreditoVersao {
+  id                  String     @id @default(uuid()) @db.Uuid
+  batchId             String     @db.Uuid
+  arquivo             RfbArquivo @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
+  ordinal             Int
+  environment         String     @db.VarChar(16)
+  baseCnpj            String     @db.VarChar(8)
+  pa                  String     @db.Char(7)
+  itemKey             String     @db.VarChar(128)
+  origem              Int
+  documento           Int
+  chave               String     @db.VarChar(100)
+  emissao             DateTime   @db.Timestamptz(6)
+  registro            DateTime   @db.Timestamptz(6)
+  atualizacao         DateTime   @db.Timestamptz(6)
+  sourcePointer       String     @db.VarChar(160)
+  knownAt             DateTime   @db.Timestamptz(6)
+  valorHash           String     @db.Char(64)
+  apurado             Decimal    @db.Decimal(18, 2)
+  saldoCredor         Decimal    @db.Decimal(18, 2)
+  excedente           Decimal?   @db.Decimal(18, 2)
+  inapropriavel       Decimal?   @db.Decimal(18, 2)
+  suspenso            Decimal?   @db.Decimal(18, 2)
+  prescrito           Decimal?   @db.Decimal(18, 2)
+  aApropriar          Decimal?   @db.Decimal(18, 2)
+  apropriado          Decimal?   @db.Decimal(18, 2)
+  inutilizavel        Decimal?   @db.Decimal(18, 2)
+  utilizado           Decimal?   @db.Decimal(18, 2)
+  restabelecido       Decimal?   @db.Decimal(18, 2)
+  pedidoRessarcimento Decimal?   @db.Decimal(18, 2)
+
+  @@unique([batchId, ordinal])
+  @@unique([batchId, pa, itemKey])
+  @@index([environment, baseCnpj, pa, itemKey, atualizacao(sort: Desc), knownAt])
+}
+
+/// SPEC 02H · um DARF do arquivo de pagamentos (RAD tipo 1, PCONT tipo 2) ou recolhimentos (tipo 1).
+model RfbDarfVersao {
+  id              String              @id @default(uuid()) @db.Uuid
+  batchId         String              @db.Uuid
+  arquivo         RfbArquivo          @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
+  ordinal         Int
+  environment     String              @db.VarChar(16)
+  baseCnpj        String              @db.VarChar(8)
+  feed            Feed
+  dataArrecadacao DateTime            @db.Date
+  numeroDarf      String              @db.Char(17)
+  tipo            Int
+  niAdquirente    String?             @db.Char(14)
+  niContribuinte  String?             @db.Char(14)
+  sourcePointer   String              @db.VarChar(160)
+  composicoes     RfbDarfComposicao[]
+
+  @@unique([batchId, ordinal])
+}
+
+/// SPEC 02H · uma composição de DARF. RAD: vencimento date-time (vencimentoEm); PCONT e recolhimento: date.
+model RfbDarfComposicao {
+  id             String        @id @default(uuid()) @db.Uuid
+  darfId         String        @db.Uuid
+  darf           RfbDarfVersao @relation(fields: [darfId], references: [id], onDelete: Restrict)
+  batchId        String        @db.Uuid
+  arquivo        RfbArquivo    @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
+  ordinal        Int
+  environment    String        @db.VarChar(16)
+  baseCnpj       String        @db.VarChar(8)
+  feed           Feed
+  numeroDarf     String        @db.Char(17)
+  tipo           Int
+  sequencial     Int
+  pa             String        @db.Char(7)
+  itemKey        String        @db.VarChar(128)
+  /// Texto do arquivo, sem normalização.
+  vencimentoTexto String       @db.VarChar(40)
+  vencimentoData DateTime?     @db.Date
+  vencimentoEm   DateTime?     @db.Timestamptz(6)
+  niContribuinte String?       @db.Char(14)
+  niFornecedor   String?       @db.Char(14)
+  chaveDfe       String?       @db.VarChar(100)
+  principal      Decimal       @db.Decimal(18, 2)
+  multa          Decimal       @db.Decimal(18, 2)
+  juros          Decimal       @db.Decimal(18, 2)
+  total          Decimal       @db.Decimal(18, 2)
+  /// = geradoEm do arquivo (o financeiro não tem data de atualização por registro).
+  originAt       DateTime      @db.Timestamptz(6)
+  knownAt        DateTime      @db.Timestamptz(6)
+  valorHash      String        @db.Char(64)
+  sourcePointer  String        @db.VarChar(160)
+
+  @@unique([batchId, ordinal])
+  @@unique([batchId, pa, itemKey])
+  @@index([environment, baseCnpj, feed, pa, itemKey, originAt(sort: Desc), knownAt])
+}
+
+/// SPEC 02H · recusa de schema de um bruto (ingestão, reprocessamento ou backfill). Append-only; sem conteúdo do
+/// arquivo: só código, caminho seguro, versão do schema e hash.
+model RfbSchemaDrift {
+  id            String       @id @default(uuid()) @db.Uuid
+  environment   String       @db.VarChar(16)
+  baseCnpj      String       @db.VarChar(8)
+  feed          Feed
+  /// INGESTAO | REPROCESSAMENTO | BACKFILL
+  etapa         String       @db.VarChar(16)
+  codigo        String       @db.VarChar(64)
+  caminho       String?      @db.VarChar(256)
+  schemaVersion String       @db.VarChar(32)
+  sha256        String       @db.Char(64)
+  requestId     String       @db.Uuid
+  request       SyncRequest  @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  batchId       String?      @db.Uuid
+  batch         SourceBatch? @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  ocorridoEm    DateTime     @default(now()) @db.Timestamptz(6)
+
+  @@unique([etapa, requestId, sha256, schemaVersion, codigo])
 }
 
 /// SPEC 02C (ADR 008). Declaração de cobertura por escopo e lado, append-only: só validTo pode ser preenchido uma vez.
@@ -388,7 +570,7 @@ model ReconciliationFinding {
 /// migration 202612040003 (o Prisma não os representa no schema).
 model Job {
   id             String       @id @default(uuid()) @db.Uuid
-  /// SYNC_FEED | SAP_IMPORT | RECONCILIATION | RFB_TOKEN_TEST
+  /// SYNC_FEED | SAP_IMPORT | RECONCILIATION | RFB_TOKEN_TEST | RFB_BACKFILL | RFB_REPROCESS (SPEC 02H; CHECK na migration)
   kind           String       @db.VarChar(32)
   environment    String       @db.VarChar(16)
   baseCnpj       String       @db.VarChar(8)

@@ -102,6 +102,8 @@ class TransitionIn(_Strict):
     remoteErrorCode: RemoteCode | None = None
     rejectionPath: Annotated[StrictStr, Field(pattern=r"^(/[A-Za-z0-9_-]{1,64}){1,16}$", max_length=256)] | None = None
     rejectedSha256: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    # SPEC 02H: versão do schema que recusou o bruto (só ARQUIVO_SCHEMA_INCOMPATIVEL); a persistência grava o drift.
+    schemaVersion: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9._-]{1,32}$")] | None = None
     # SPEC 06D: só o hostname do link (validado); a URL assinada nunca é gravada.
     downloadHost: Annotated[StrictStr, Field(pattern=DOWNLOAD_HOST.pattern, max_length=253)] | None = None
     # SPEC 06G: código HTTP da última resposta do passo e motivo fechado (admitidos em qualquer outcome).
@@ -230,10 +232,14 @@ _NO_FILE = frozenset({"ERRO", "EXPIRADA", "ABERTURA_INCERTA"})
 _NOT_STARTED = frozenset({"SOLICITADA", "ABRINDO", "COTA_ESGOTADA", "PENDENTE", "EM_PROCESSAMENTO"})
 
 
-def ingestion_state(situacao: str, job_state: str, result_batch_id: str | None) -> IngestionState:
+def ingestion_state(situacao: str, job_state: str, result_batch_id: str | None,
+                    reprocessed_batch_id: str | None = None) -> IngestionState:
     """Precedência fixa (SPEC 02E). PROMOVIDA usa result.batchId do job (cobre conteúdo repetido, que aponta o lote
-    anterior), nunca a relação SyncRequest.batch."""
+    anterior), nunca a relação SyncRequest.batch. SPEC 02H-S4: o job recusado por schema continua FAILED; se o bruto
+    foi reprocessado depois, a solicitação aparece ingerida com o lote do reprocessamento."""
     if job_state == "SUCCEEDED" and result_batch_id:
+        return "PROMOVIDA"
+    if job_state == "FAILED" and reprocessed_batch_id:
         return "PROMOVIDA"
     if situacao == "CONCLUIDA" and job_state == "FAILED":
         return "REJEITADA"
@@ -266,6 +272,8 @@ class SyncListItem(_Out):
     jobErrorCode: str | None = None
     nextAttemptAt: datetime | None = None
     resultBatchId: str | None = None
+    # SPEC 02H-S4: lote do reprocessamento de uma solicitação cujo job terminou FAILED.
+    reprocessedBatchId: str | None = None
     downloadHost: str | None = None
     attempts: int | None = None
 
@@ -304,8 +312,14 @@ class RfbLotFactPage(_Out):
     nextAfterOrdinal: int | None
 
 
+class RfbLatestFactOut(RfbFactOut):
+    """SPEC 02H-S0: versão vigente com o sinal de empate divergente (mesma janela do rfb-snapshot)."""
+
+    conflitoVersao: bool
+
+
 class RfbFactPage(_Out):
-    facts: list[RfbFactOut]
+    facts: list[RfbLatestFactOut]
     nextAfter: str | None
 
 
@@ -347,7 +361,8 @@ class PaginaSincronizacoes(BaseModel):
 
 def resumo(item: SyncListItem, erro: ErroPublico | None) -> SincronizacaoResumo:
     """Monta o item público campo a campo (allowlist): sem tíquete, credencial, chave, payload ou lease."""
-    estado = ingestion_state(item.state, item.jobState, item.resultBatchId)
+    estado = ingestion_state(item.state, item.jobState, item.resultBatchId, item.reprocessedBatchId)
+    lote = item.resultBatchId if item.jobState == "SUCCEEDED" else item.reprocessedBatchId
     rejeicao = None
     if estado == "REJEITADA" and (item.rejectionPath is not None or item.rejectedSha256 is not None):
         rejeicao = Rejeicao(caminho=safe_match(REJECTION_PATH, item.rejectionPath),
@@ -357,7 +372,7 @@ def resumo(item: SyncListItem, erro: ErroPublico | None) -> SincronizacaoResumo:
         consulta=Consulta(situacao=item.state, terminal=item.state in TERMINAL_STATES, concluidaEm=item.concludedAt,
                           codigoErroRemoto=safe_match(REMOTE_CODE, item.remoteErrorCode)),
         ingestao=Ingestao(
-            estado=estado, loteId=item.resultBatchId if estado == "PROMOVIDA" else None,
+            estado=estado, loteId=lote if estado == "PROMOVIDA" else None,
             proximaTentativaEm=item.nextAttemptAt if item.jobState == "QUEUED" else None, rejeicao=rejeicao,
         ),
         erro=erro,

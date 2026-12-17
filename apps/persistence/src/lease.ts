@@ -19,6 +19,8 @@ export interface LockedJob {
   version: number;
   leaseValid: boolean;
   result: unknown;
+  /** SPEC 02H-S4: o reprocessamento confere payload.requestId na promoção. */
+  payload: unknown;
 }
 
 export const WORKER_ID = { type: "string", pattern: "^[A-Za-z0-9._:-]{1,64}$" } as const;
@@ -33,7 +35,7 @@ export const promotionLeaseSchema = {
 export async function lockJobForPromotion(tx: Prisma.TransactionClient, jobId: string): Promise<LockedJob | null> {
   const rows = await tx.$queryRaw<LockedJob[]>`
     SELECT "id", "kind", "environment", "baseCnpj", "syncRequestId"::text AS "syncRequestId", "state", "leaseOwner",
-           "version", ("leaseUntil" IS NOT NULL AND "leaseUntil" > clock_timestamp()) AS "leaseValid", "result"
+           "version", ("leaseUntil" IS NOT NULL AND "leaseUntil" > clock_timestamp()) AS "leaseValid", "result", "payload"
     FROM "Job" WHERE "id" = ${jobId}::uuid FOR UPDATE`;
   return rows[0] ?? null;
 }

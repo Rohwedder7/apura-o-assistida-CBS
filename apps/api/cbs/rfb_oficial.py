@@ -13,7 +13,11 @@ FeedError(code, path) com um JSON Pointer seguro. Sem rede, sem banco, sem reló
 - Omissão de zeros (D9): só débitos e créditos, onde a página do feed a declara; opcional omitido vira 0.00 com
   valueSource=OMITIDO_ZERO. Pagamentos e recolhimentos não omitem valores.
 - originAt (D10): `atualizacao` em débitos/créditos; `geradoEm` no financeiro. atualizacao > geradoEm = quarentena.
-- niConsumidor é o titular da credencial (possivelmente procurador): validado, nunca define escopo.
+- niConsumidor é o titular da credencial (possivelmente procurador, possivelmente CPF): validado, nunca define escopo
+  e nunca vai a log; só ao histórico tipado.
+- SPEC 02H: `historico` repete o arquivo registro a registro (todos os campos do schema, `HISTORICO_DESTINO`), com
+  opcional omitido = None (nunca zero), zero informado = 0.00, instantes no texto do arquivo e `niInformado` = o `ni`
+  como veio (8 ou 14 dígitos).
 - `ni` de topo com 14 dígitos ASCII (CNPJ completo, observado em QAS) é normalizado em memória para a raiz antes
   do schema; só é aceito se a raiz for a consultada (ADR 013, lacuna do `ni`).
 """
@@ -51,6 +55,17 @@ SCHEMA_SHA256: dict[str, str] = {
     "RECOLHIMENTOS": "09466e7610913dcdb23d0c93eff7ea116578377e3f397d57db71a225c7805866",
 }
 VERSION_PREFIX = f"rfb-{OFFICIAL_REVISION}"
+# SPEC 02H-S3: schemas anteriores de débito e crédito (tabela 5.1 até 11/12/2026), vendorizados byte a byte do commit
+# 045ea52 em contracts/schemas/rfb/oficial/historico. Só o backfill os usa, escolhidos pelo SourceBatch.schemaVersion
+# do lote; arquivo novo continua validado só pelo schema vigente.
+HISTORICAL_DIR = "historico"
+HISTORICAL_SCHEMAS: dict[str, tuple[str, str, str]] = {
+    "rfb-1.0.0.b7e342c316e7": ("DEBITOS", "debito-retorno.b7e342c316e7.schema.json",
+                               "b7e342c316e7c87948675633f6cb46592d3c5bf59cb10f67d37ca7b841ece704"),
+    "rfb-1.0.0.e5520bbdb1ea": ("CREDITOS", "credito-retorno.e5520bbdb1ea.schema.json",
+                               "e5520bbdb1ea587d5dac67c148d4165d25064a1684d463d735415bfd1fa58271"),
+}
+SCHEMA_DESCONHECIDO = "SCHEMA_DESCONHECIDO"
 # D13: limite local de fatos por lote (uma transação na persistência).
 MAX_FACTS = 20_000
 CENT = Decimal("0.01")
@@ -102,6 +117,53 @@ OFFICIAL_METRICS: dict[str, tuple[str, ...]] = {
     **{feed: tuple(metric for _, metric in rules) for feed, rules in FINANCIAL_METRICS.items()},
 }
 PERSPECTIVES = {"PAGAMENTOS": "CONTRIBUINTE", "RECOLHIMENTOS": "ADQUIRENTE"}
+# SPEC 02H: métrica EAV -> coluna do histórico tipado.
+HISTORICO_COLUNA: dict[str, str] = {
+    "DEBITO_APURADO": "apurado", "DEBITO_SALDO": "saldoDevedor", "DEBITO_EXTINTO": "extinto",
+    "DEBITO_EXCEDENTE": "excedente", "DEBITO_INEXIGIVEL": "inexigivel", "DEBITO_SUSPENSO": "suspenso",
+    "DEBITO_PGTO_ANTECIPADO": "pgtoAntecipado",
+    "CREDITO_APURADO": "apurado", "CREDITO_A_APROPRIAR": "aApropriar", "CREDITO_APROPRIADO": "apropriado",
+    "CREDITO_UTILIZADO": "utilizado", "CREDITO_SALDO": "saldoCredor", "CREDITO_EXCEDENTE": "excedente",
+    "CREDITO_INAPROPRIAVEL": "inapropriavel", "CREDITO_SUSPENSO": "suspenso", "CREDITO_PRESCRITO": "prescrito",
+    "CREDITO_INUTILIZAVEL": "inutilizavel", "CREDITO_RESTABELECIDO": "restabelecido",
+    "CREDITO_PEDIDO_RESSARCIMENTO": "pedidoRessarcimento",
+}
+_TOPO = {"/tiqueteSolicitacao": "tiqueteSolicitacao", "/ni": "ni+niInformado", "/niConsumidor": "niConsumidor",
+         "/geradoEm": "geradoEm"}
+_DOCUMENTO = ("origem", "documento", "chave", "emissao", "registro", "atualizacao")
+_COMPOSICAO = ("sequencial", "pa", "vencimento", "principal", "multa", "juros", "total")
+# SPEC 02H: destino de CADA propriedade folha dos quatro schemas (caminho sem índices). O teste de completude percorre
+# o schema vigente e falha se surgir propriedade sem destino (por exemplo, campo novo publicado pela Receita).
+HISTORICO_DESTINO: dict[str, dict[str, str]] = {
+    "DEBITOS": {
+        **_TOPO, "/apuracao/pa": "registros.pa",
+        **{f"/apuracao/debitos/{name}": f"registros.{name}" for name in _DOCUMENTO},
+        **{"/apuracao/debitos/" + "/".join(path): f"registros.valores.{HISTORICO_COLUNA[metric]}"
+           for path, metric, _ in DOCUMENT_METRICS["DEBITOS"]},
+    },
+    "CREDITOS": {
+        **_TOPO, "/apuracao/pa": "registros.pa",
+        **{f"/apuracao/creditos/{name}": f"registros.{name}" for name in _DOCUMENTO},
+        **{"/apuracao/creditos/" + "/".join(path): f"registros.valores.{HISTORICO_COLUNA[metric]}"
+           for path, metric, _ in DOCUMENT_METRICS["CREDITOS"]},
+    },
+    "PAGAMENTOS": {
+        **_TOPO, "/apuracao/dataArrecadacao": "registros.dataArrecadacao",
+        "/apuracao/pagamentos/numeroDARF": "registros.numeroDarf", "/apuracao/pagamentos/tipo": "registros.tipo",
+        "/apuracao/pagamentos/niAdquirente": "registros.niAdquirente",
+        "/apuracao/pagamentos/niContribuinte": "registros.niContribuinte",
+        **{f"/apuracao/pagamentos/composicao/{name}": f"registros.composicao.{name}" for name in _COMPOSICAO},
+        "/apuracao/pagamentos/composicao/niContribuinte": "registros.composicao.niContribuinte",
+        "/apuracao/pagamentos/composicao/chaveDFE": "registros.composicao.chaveDfe",
+    },
+    "RECOLHIMENTOS": {
+        **_TOPO, "/apuracao/dataArrecadacao": "registros.dataArrecadacao",
+        "/apuracao/pagamentos/numeroDARF": "registros.numeroDarf", "/apuracao/pagamentos/tipo": "registros.tipo",
+        **{f"/apuracao/pagamentos/composicao/{name}": f"registros.composicao.{name}" for name in _COMPOSICAO},
+        "/apuracao/pagamentos/composicao/niFornecedor": "registros.composicao.niFornecedor",
+        "/apuracao/pagamentos/composicao/chaveDFE": "registros.composicao.chaveDfe",
+    },
+}
 ATTRIBUTE_KEYS = ("emissao", "registro", "dataArrecadacao", "vencimento", "chaveDFE", "niAdquirente",
                   "niContribuinte", "niFornecedor")
 
@@ -152,6 +214,8 @@ class OfficialBatch:
     generated_at: datetime
     record_count: int
     facts: tuple[OfficialFact, ...]
+    # SPEC 02H: arquivo registro a registro no formato do POST da persistência (dinheiro Decimal ou None).
+    historico: Mapping[str, Any] | None = None
 
 
 def pointer(parts: tuple[Any, ...] | list[Any]) -> str:
@@ -257,10 +321,22 @@ def _digits(pattern: re.Pattern[str], value: Any, at: tuple[Any, ...]) -> str:
     return value
 
 
+def _validator(body: bytes, registry: Registry) -> Draft202012Validator:
+    schema = json.loads(body, parse_float=Decimal)
+    if any(not isinstance(ref, str) or not ref.startswith("#") for ref in _refs(schema)):
+        raise FeedError("SCHEMA_REVISAO_ADULTERADA")
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, registry=registry, format_checker=Draft202012Validator.FORMAT_CHECKER)
+
+
 class OfficialCatalog:
-    def __init__(self, directory: Path, validators: dict[str, Draft202012Validator]):
+    def __init__(self, directory: Path, validators: dict[str, Draft202012Validator],
+                 versions: dict[str, tuple[str, Draft202012Validator]] | None = None):
         self.directory = directory
         self._validators = validators
+        # SPEC 02H-S3: schemaVersion -> (feed, validador). Vigentes sempre; anteriores só em load_history.
+        self._versions = versions if versions is not None else {
+            self.schema_version(feed): (feed, validator) for feed, validator in validators.items()}
 
     @classmethod
     def load(cls, directory: str | Path) -> "OfficialCatalog":
@@ -281,18 +357,50 @@ class OfficialCatalog:
                     or entry.get("sha256") != SCHEMA_SHA256[feed] or digest != SCHEMA_SHA256[feed]
                 ):
                     raise FeedError("SCHEMA_REVISAO_ADULTERADA")
-                schema = json.loads(body, parse_float=Decimal)
-                if any(not isinstance(ref, str) or not ref.startswith("#") for ref in _refs(schema)):
-                    raise FeedError("SCHEMA_REVISAO_ADULTERADA")
-                Draft202012Validator.check_schema(schema)
-                validators[feed] = Draft202012Validator(
-                    schema, registry=registry, format_checker=Draft202012Validator.FORMAT_CHECKER,
-                )
+                validators[feed] = _validator(body, registry)
             return cls(directory, validators)
         except FeedError:
             raise
         except (OSError, UnicodeError, KeyError, TypeError, ValueError, SchemaError) as error:
             raise FeedError("SCHEMA_REVISAO_ADULTERADA") from error
+
+    @classmethod
+    def load_history(cls, directory: str | Path) -> "OfficialCatalog":
+        """SPEC 02H-S3: vigentes + anteriores (historico/MANIFEST.json), cada um fixado pelo sha256 do código."""
+        current = cls.load(directory)
+        history = Path(directory) / HISTORICAL_DIR
+        try:
+            manifest = json.loads((history / "MANIFEST.json").read_bytes())
+            entries = manifest["schemas"]
+            if sorted(entry.get("schemaVersion") for entry in entries) != sorted(HISTORICAL_SCHEMAS):
+                raise FeedError("SCHEMA_REVISAO_ADULTERADA")
+            registry: Registry = Registry(retrieve=_no_remote)
+            versions = dict(current._versions)
+            for entry in entries:
+                version = entry["schemaVersion"]
+                feed, name, digest = HISTORICAL_SCHEMAS[version]
+                body = (history / name).read_bytes()
+                if (entry.get("feed") != feed or entry.get("arquivo") != name or entry.get("revisao") != OFFICIAL_REVISION
+                        or entry.get("sha256") != digest or hashlib.sha256(body).hexdigest() != digest
+                        or version != f"{VERSION_PREFIX}.{digest[:12]}"):
+                    raise FeedError("SCHEMA_REVISAO_ADULTERADA")
+                versions[version] = (feed, _validator(body, registry))
+            return cls(current.directory, current._validators, versions)
+        except FeedError:
+            raise
+        except (OSError, UnicodeError, KeyError, TypeError, ValueError, SchemaError) as error:
+            raise FeedError("SCHEMA_REVISAO_ADULTERADA") from error
+
+    def known_versions(self) -> frozenset[str]:
+        return frozenset(self._versions)
+
+    def parse_version(self, schema_version: str, feed: str, data: bytes, ticket: str, base_cnpj: str) -> OfficialBatch:
+        """SPEC 02H-S3: relê o bruto pelo schema DA VERSÃO DO LOTE. Versão desconhecida ou de outro feed =
+        FeedError(SCHEMA_DESCONHECIDO). O OfficialBatch devolvido leva a versão pedida."""
+        known = self._versions.get(schema_version)
+        if known is None or known[0] != feed:
+            raise FeedError(SCHEMA_DESCONHECIDO)
+        return self._parse(feed, known[1], schema_version, data, ticket, base_cnpj)
 
     @staticmethod
     def schema_version(feed: str) -> str:
@@ -303,22 +411,28 @@ class OfficialCatalog:
     def parse(self, feed: str, data: bytes, ticket: str, base_cnpj: str) -> OfficialBatch:
         if feed not in self._validators:
             raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL")
+        return self._parse(feed, self._validators[feed], self.schema_version(feed), data, ticket, base_cnpj)
+
+    def _parse(self, feed: str, validator: Draft202012Validator, version: str, data: bytes, ticket: str,
+               base_cnpj: str) -> OfficialBatch:
         document = _decode(data)
         for at, text in _strings(document):
             if "\x00" in text:
                 raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL", quarantine=True, path=pointer(at))
+        informed = document.get("ni") if isinstance(document, dict) else None
         _normalize_ni(document)
-        errors = list(self._validators[feed].iter_errors(document))
+        errors = list(validator.iter_errors(document))
         if errors:
             worst = best_match(errors)
             raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL", quarantine=True, path=pointer(tuple(worst.absolute_path)))
         _digits(NI, document["ni"], ("ni",))
         _digits(NI_CONSUMIDOR, document["niConsumidor"], ("niConsumidor",))
         generated_at = _instant(document["geradoEm"], ("geradoEm",))
+        registros: list[dict[str, Any]] = []
         if feed in DOCUMENT_METRICS:
-            records, facts = _document_facts(feed, document, generated_at)
+            records, facts = _document_facts(feed, document, generated_at, registros)
         else:
-            records, facts = _financial_facts(feed, document, generated_at)
+            records, facts = _financial_facts(feed, document, generated_at, registros)
         if len(facts) > MAX_FACTS:
             raise FeedError("ARQUIVO_LOTE_ACIMA_DO_LIMITE", quarantine=True)
         if document["tiqueteSolicitacao"] != ticket:
@@ -333,8 +447,13 @@ class OfficialCatalog:
             identities.add(identity)
         return OfficialBatch(
             feed=feed, sha256=hashlib.sha256(data).hexdigest(), raw_bytes=len(data),
-            schema_version=self.schema_version(feed), generated_at=generated_at, record_count=records,
+            schema_version=version, generated_at=generated_at, record_count=records,
             facts=tuple(facts),
+            historico={
+                "tiqueteSolicitacao": document["tiqueteSolicitacao"], "ni": document["ni"],
+                "niInformado": informed, "niConsumidor": document["niConsumidor"], "geradoEm": document["geradoEm"],
+                "registros": registros,
+            },
         )
 
 
@@ -371,7 +490,8 @@ def _decode(data: bytes) -> Any:
         raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL", quarantine=True) from error
 
 
-def _document_facts(feed: str, document: dict[str, Any], generated_at: datetime) -> tuple[int, list[OfficialFact]]:
+def _document_facts(feed: str, document: dict[str, Any], generated_at: datetime,
+                    registros: list[dict[str, Any]]) -> tuple[int, list[OfficialFact]]:
     group_name = "debitos" if feed == "DEBITOS" else "creditos"
     facts: list[OfficialFact] = []
     records = 0
@@ -387,6 +507,12 @@ def _document_facts(feed: str, document: dict[str, Any], generated_at: datetime)
                 raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL", quarantine=True, path=pointer((*base, "atualizacao")))
             item_key = f"of1:{record['origem']}:{record['documento']}:{record['chave']}"
             attributes = {"emissao": record["emissao"], "registro": record["registro"]}
+            valores: dict[str, Decimal | None] = {}
+            registros.append({
+                "ordinal": records, "pa": pa, "origem": record["origem"], "documento": record["documento"],
+                "chave": record["chave"], "emissao": record["emissao"], "registro": record["registro"],
+                "atualizacao": record["atualizacao"], "sourcePointer": pointer(base), "valores": valores,
+            })
             for path, metric, required in DOCUMENT_METRICS[feed]:
                 node: Any = record
                 for step in path:
@@ -396,8 +522,10 @@ def _document_facts(feed: str, document: dict[str, Any], generated_at: datetime)
                     if required:  # o schema já exige; defesa contra schema adulterado
                         raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL", quarantine=True, path=pointer(at))
                     amount, source = Decimal("0.00"), "OMITIDO_ZERO"
+                    valores[HISTORICO_COLUNA[metric]] = None
                 else:
                     amount, source = _amount(node, at), "INFORMADO"
+                    valores[HISTORICO_COLUNA[metric]] = amount
                 facts.append(OfficialFact(
                     ordinal=len(facts) + 1, item_key=item_key, pa=pa, metric=metric, amount=amount,
                     value_source=source, origin_at=updated_at, origin_source="ATUALIZADO_EM",
@@ -407,7 +535,8 @@ def _document_facts(feed: str, document: dict[str, Any], generated_at: datetime)
     return records, facts
 
 
-def _financial_facts(feed: str, document: dict[str, Any], generated_at: datetime) -> tuple[int, list[OfficialFact]]:
+def _financial_facts(feed: str, document: dict[str, Any], generated_at: datetime,
+                     registros: list[dict[str, Any]]) -> tuple[int, list[OfficialFact]]:
     facts: list[OfficialFact] = []
     records = 0
     for g, group in enumerate(document["apuracao"]):
@@ -418,6 +547,12 @@ def _financial_facts(feed: str, document: dict[str, Any], generated_at: datetime
             for name in ("niAdquirente", "niContribuinte"):
                 if name in payment:
                     header[name] = _digits(NI_14, payment[name], (*base, name))
+            composicao: list[dict[str, Any]] = []
+            registros.append({
+                "ordinal": len(registros) + 1, "dataArrecadacao": group["dataArrecadacao"], "numeroDarf": darf,
+                "tipo": payment["tipo"], "niAdquirente": header.get("niAdquirente"),
+                "niContribuinte": header.get("niContribuinte"), "sourcePointer": pointer(base), "composicao": composicao,
+            })
             for c, item in enumerate(payment["composicao"]):
                 records += 1
                 at = (*base, "composicao", c)
@@ -429,6 +564,13 @@ def _financial_facts(feed: str, document: dict[str, Any], generated_at: datetime
                 if "chaveDFE" in item:
                     attributes["chaveDFE"] = item["chaveDFE"]
                 item_key = f"of1:{payment['tipo']}:{darf}:{item['sequencial']}"
+                composicao.append({
+                    "ordinal": records, "sequencial": item["sequencial"], "pa": pa, "vencimento": item["vencimento"],
+                    "niContribuinte": attributes.get("niContribuinte") if "niContribuinte" in item else None,
+                    "niFornecedor": attributes.get("niFornecedor"), "chaveDfe": item.get("chaveDFE"),
+                    **{name: _amount(item[name], (*at, name)) for name in ("principal", "multa", "juros", "total")},
+                    "sourcePointer": pointer(at),
+                })
                 for name, metric in FINANCIAL_METRICS[feed]:
                     facts.append(OfficialFact(
                         ordinal=len(facts) + 1, item_key=item_key, pa=pa, metric=metric,
@@ -444,3 +586,10 @@ def build_official_catalog(env: Mapping[str, str] | None = None) -> OfficialCata
     values = os.environ if env is None else env
     directory = values.get("CBS_RFB_OFFICIAL_SCHEMA_DIR") or default_official_dir()
     return OfficialCatalog.load(directory)
+
+
+def build_history_catalog(env: Mapping[str, str] | None = None) -> OfficialCatalog:
+    """SPEC 02H-S3: catálogo do backfill (vigentes + anteriores), no mesmo diretório do catálogo do worker."""
+    values = os.environ if env is None else env
+    directory = values.get("CBS_RFB_SCHEMA_DIR") or default_official_dir()
+    return OfficialCatalog.load_history(directory)

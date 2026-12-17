@@ -236,11 +236,21 @@ describe("05I · rfb-snapshot", () => {
       [["SINT-VIG-0201", false], ["SINT-VIG-0202", false]]);
     const depois = await snapshotAll(`${query}&corteConhecimento=${segundo.capturedAt}`);
     assert.deepEqual(depois.map((f) => f.conflitoVersao), [false, true]);
+    // SPEC 02H-S0: a última versão (rfb-facts) usa a mesma janela de empate e sinaliza o conflito.
+    const fatosUrl = `/internal/v1/rfb-facts?environment=demo&baseCnpj=${root}&feed=DEBITOS&pa=2026-08`;
+    const ultimas = (await get(fatosUrl)).json().facts;
+    assert.deepEqual(ultimas.map((f) => [f.documentKey, f.amount, f.versionSeq, f.conflitoVersao]), [
+      ["SINT-VIG-0201", "50.00", 1, false],
+      ["SINT-VIG-0202", "70.00", 1, true],
+    ]);
+    noForbiddenKeys(ultimas, "rfb-facts 02H");
     // Conflito antigo superado por versão mais nova deixa de ser conflito.
     await promote(root, [doc(1, "SINT-VIG-0202", { amount: "72.00", originAt: "2026-09-06T10:00:00.000Z" })]);
     const resolvido = await snapshotAll(query);
     assert.deepEqual(resolvido.map((f) => [f.documentKey, f.amount, f.conflitoVersao]),
       [["SINT-VIG-0201", "50.00", false], ["SINT-VIG-0202", "72.00", false]]);
+    assert.deepEqual((await get(fatosUrl)).json().facts.map((f) => [f.amount, f.conflitoVersao]),
+      [["50.00", false], ["72.00", false]]);
   });
 
   test("02F · outro ambiente ou raiz não interfere na versão vigente", async () => {

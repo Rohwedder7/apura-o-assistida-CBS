@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "./generated/client.js";
 import { registerBatchRoutes } from "./batches.js";
 import { registerCoverageRoutes } from "./coverage.js";
+import { registerHistoricoJobRoutes } from "./historicoJobs.js";
 import { registerJobRoutes } from "./jobs.js";
 import { registerReconciliationRoutes } from "./reconciliation.js";
 import { registerRfbConfigRoutes } from "./rfbConfig.js";
@@ -195,6 +196,7 @@ export function registerRoutes(
   registerSyncRoutes(server, prisma, quota);
   registerRfbReadRoutes(server, prisma);
   registerRfbSnapshotRoutes(server, prisma);
+  registerHistoricoJobRoutes(server, prisma);
   registerRfbTokenRoutes(server, prisma);
   registerRfbCredentialRoutes(server, prisma);
   registerRfbConfigRoutes(server, prisma);

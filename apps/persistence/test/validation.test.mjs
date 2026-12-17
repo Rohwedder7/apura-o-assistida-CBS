@@ -100,8 +100,8 @@ describe("POST /internal/v1/source-batches", () => {
     assert.deepEqual(response.json(), { code: "DUPLICATE_ORDINAL" });
   });
 
-  test("corpo acima de 12 MiB é recusado (SPEC 02D: limite só desta rota)", async () => {
-    const response = await post("/internal/v1/source-batches", batchBody({ rawRef: "a", pad: "x".repeat(12 * 1024 * 1024 + 1) }));
+  test("corpo acima de 16 MiB é recusado (SPEC 02D, ampliado na 02H: limite só desta rota)", async () => {
+    const response = await post("/internal/v1/source-batches", batchBody({ rawRef: "a", pad: "x".repeat(16 * 1024 * 1024 + 1) }));
     assert.equal(response.statusCode, 413);
     assert.ok(!response.body.includes("xxxx"));
   });

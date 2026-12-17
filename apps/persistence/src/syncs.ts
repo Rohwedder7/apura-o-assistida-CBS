@@ -87,7 +87,7 @@ const OUTCOMES = [
 type Outcome = typeof OUTCOMES[number];
 const OPTIONAL_FIELDS = [
   "ticket", "etaSeconds", "delaySeconds", "retryAfterSeconds", "situacao", "errorCode", "remoteErrorCode",
-  "rejectionPath", "rejectedSha256", "downloadHost", "liberaEm",
+  "rejectionPath", "rejectedSha256", "downloadHost", "liberaEm", "schemaVersion",
 ] as const;
 type OptionalField = typeof OPTIONAL_FIELDS[number];
 
@@ -107,6 +107,8 @@ const transitionBody = {
     // SPEC 02D: caminho JSON seguro do erro e hash do bruto recusado (só DOWNLOAD_REJECTED).
     rejectionPath: { type: "string", maxLength: 256, pattern: "^(/[A-Za-z0-9_-]{1,64}){1,16}$" },
     rejectedSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+    // SPEC 02H: versão do schema que recusou o bruto (só DOWNLOAD_REJECTED ARQUIVO_SCHEMA_INCOMPATIVEL); vai ao drift.
+    schemaVersion: { type: "string", pattern: "^[A-Za-z0-9._-]{1,32}$" },
     // SPEC 06D: só o hostname validado do link (minúsculo, sem porta); a URL assinada nunca chega aqui.
     downloadHost: { type: "string", maxLength: 253, pattern: DOWNLOAD_HOST },
     // Só LOCAL_REJECTED RFB_TOKEN_COTA_ENCERRADA: instante em que o orçamento de tokens libera (vai a nextAttemptAt).
@@ -131,7 +133,7 @@ const OUTCOME_FIELDS: Record<Outcome, { required: OptionalField[]; optional?: Op
   SITUACAO_EXPIRADA: { required: [], optional: ["remoteErrorCode"] },
   DEADLINE_EXCEEDED: { required: [] },
   DOWNLOAD_RETRY: { required: ["errorCode", "delaySeconds"], optional: ["downloadHost"] },
-  DOWNLOAD_REJECTED: { required: ["errorCode"], optional: ["rejectionPath", "rejectedSha256"] },
+  DOWNLOAD_REJECTED: { required: ["errorCode"], optional: ["rejectionPath", "rejectedSha256", "schemaVersion"] },
   DOWNLOAD_EXPIRED: { required: ["errorCode"] },
   LOCAL_REJECTED: { required: ["errorCode"], optional: ["liberaEm"] },
 };
@@ -147,6 +149,7 @@ const LOCAL_REJECTIONS: ReadonlySet<string> = new Set([
 /** Espera de host não autorizado (ação humana, janela de 48 h): não conta como falha seguida. */
 const HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO";
 const RATE_LIMIT_CAUSE = "RFB_LIMITE_REQUISICOES";
+const SCHEMA_INCOMPATIVEL = "ARQUIVO_SCHEMA_INCOMPATIVEL";
 const POLLING = ["PENDENTE", "EM_PROCESSAMENTO"];
 
 const idParams = { type: "object", required: ["jobId"], properties: { jobId: uuid } } as const;
@@ -166,7 +169,7 @@ interface LeaseIn { leaseOwner: string; version: number }
 interface TransitionIn extends LeaseIn {
   outcome: Outcome; ticket?: string; etaSeconds?: number; delaySeconds?: number; retryAfterSeconds?: number;
   situacao?: "PENDENTE" | "EM_PROCESSAMENTO"; errorCode?: string; remoteErrorCode?: string;
-  rejectionPath?: string; rejectedSha256?: string; downloadHost?: string;
+  rejectionPath?: string; rejectedSha256?: string; downloadHost?: string; schemaVersion?: string;
   httpStatus?: number; motivo?: Motivo; liberaEm?: string;
 }
 interface Bucket { environment: string; credentialRef: string; feed: string }
@@ -520,6 +523,17 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
             WHERE ${holding}`;
       }
       if (updated !== 1) throw new Error("Job travado mudou dentro da transação");
+      // SPEC 02H: recusa de schema com hash e versão = drift de ingestão (uma vez por etapa, solicitação, bruto,
+      // versão e código), no mesmo commit da transição. Sem schemaVersion (worker anterior), nada muda.
+      if (plan.drift && body.rejectedSha256 !== undefined) {
+        await tx.$executeRaw`
+          INSERT INTO "RfbSchemaDrift" ("id", "environment", "baseCnpj", "feed", "etapa", "codigo", "caminho",
+            "schemaVersion", "sha256", "requestId")
+          SELECT gen_random_uuid(), s."environment", s."baseCnpj", s."feed", 'INGESTAO', ${body.errorCode!},
+            ${body.rejectionPath ?? null}, ${body.schemaVersion!}, ${body.rejectedSha256}, s."id"
+          FROM "SyncRequest" AS s WHERE s."id" = ${requestId}::uuid
+          ON CONFLICT ("etapa", "requestId", "sha256", "schemaVersion", "codigo") DO NOTHING`;
+      }
       const http = { httpStatus: body.httpStatus ?? null, motivo: body.motivo ?? null };
       if (esgotou) {
         // 4ª falha seguida: solicitação encerrada (RATE_LIMITED já passou a COTA_ESGOTADA e a reserva a REJECTED).
@@ -561,6 +575,8 @@ interface Plan {
   reservation: "ACCEPTED" | "UNCERTAIN" | "REJECTED" | null; suspendSeconds: number | null;
   /** Instante explícito de nextAttemptAt (só RFB_TOKEN_COTA_ENCERRADA); vence nextSeconds. */
   nextAt: string | null;
+  /** SPEC 02H: grava RfbSchemaDrift (DOWNLOAD_REJECTED de schema com schemaVersion). */
+  drift?: boolean;
   /** Falhas seguidas (Job.checkpoint.falhas): conta, zera ou mantém. `cause` = Job.errorCode se a 4ª encerrar. */
   falhas: { mode: "count"; cause: string } | { mode: "zero" | "keep" };
   job: { kind: "fail"; code: string } | {
@@ -671,8 +687,11 @@ function planTransition(body: TransitionIn): Plan {
       };
     }
     case "DOWNLOAD_REJECTED":
+      // SPEC 02H: schemaVersion só acompanha a recusa de schema (drift); em outro código = 400.
+      if (body.schemaVersion !== undefined && body.errorCode !== SCHEMA_INCOMPATIVEL) throw new JobRejection(400, "INVALID");
       return {
         ...none, from: ["CONCLUIDA"], state: "CONCLUIDA", errorCode: body.errorCode!,
+        drift: body.schemaVersion !== undefined,
         job: fail(body.errorCode!),
       };
     case "LOCAL_REJECTED":

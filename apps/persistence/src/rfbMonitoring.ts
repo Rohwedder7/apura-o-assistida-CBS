@@ -23,6 +23,7 @@ import type { QuotaOptions } from "./syncs.js";
 const ENVIRONMENTS = ["homologacao", "producao"] as const;
 type Environment = typeof ENVIRONMENTS[number];
 const JOB_KINDS = ["SYNC_FEED", "RFB_TOKEN_TEST"];
+const HISTORY_KINDS = ["RFB_BACKFILL", "RFB_REPROCESS"];
 const SUCCESS_TYPES = ["TOKEN_DESFECHO", "TESTE_CONCLUIDO", "CONSULTA_INGERIDA"];
 const FAILURE_TYPES = [...SUCCESS_TYPES, "CONSULTA_ESTADO", "JOB_FALHOU"];
 const TX_OPTIONS = { maxWait: 10_000, timeout: 15_000, isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead };
@@ -54,9 +55,12 @@ const lastEvent = (resultado: "SUCESSO" | "FALHA", types: string[]) => Prisma.sq
   SELECT e."ambiente", e."ocorridoEm", e."tipo", e."codigo", e."correlationId"
   FROM (VALUES ('homologacao'), ('producao')) AS a("ambiente")
   CROSS JOIN LATERAL (
-    SELECT "ambiente", "ocorridoEm", "tipo", "codigo", "correlationId" FROM "RfbEvent"
-    WHERE "ambiente" = a."ambiente" AND "resultado" = ${resultado} AND "tipo" IN (${Prisma.join(types)})
-    ORDER BY "id" DESC LIMIT 1
+    SELECT ev."ambiente", ev."ocorridoEm", ev."tipo", ev."codigo", ev."correlationId" FROM "RfbEvent" AS ev
+    WHERE ev."ambiente" = a."ambiente" AND ev."resultado" = ${resultado} AND ev."tipo" IN (${Prisma.join(types)})
+      -- SPEC 02H-S4: evento de job de backfill/reprocessamento não é consulta nem teste.
+      AND NOT EXISTS (SELECT 1 FROM "Job" AS j WHERE j."id" = ev."jobId"
+        AND j."kind" IN (${Prisma.join(HISTORY_KINDS)}))
+    ORDER BY ev."id" DESC LIMIT 1
   ) AS e`;
 
 export function registerRfbMonitoringRoutes(server: FastifyInstance, prisma: PrismaClient, quota: QuotaOptions): void {

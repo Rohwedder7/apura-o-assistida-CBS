@@ -16,8 +16,10 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
+    PlainSerializer,
     StrictInt,
     StrictStr,
     field_serializer,
@@ -207,6 +209,80 @@ class CoverageDeclarationIn(_Strict):
         return self
 
 
+# ---- SPEC 02H · histórico tipado (arquivo registro a registro, paridade conferida pela persistência) ----
+
+Valor = Annotated[Decimal | None, BeforeValidator(parse_amount), PlainSerializer(amount_text)]
+ValorObrigatorio = Annotated[Decimal, BeforeValidator(parse_amount), PlainSerializer(amount_text)]
+Pointer = Annotated[StrictStr, Field(pattern=r"^(/[A-Za-z0-9_-]{1,64}){1,16}$", max_length=160)]
+Ordinal = Annotated[StrictInt, Field(ge=1, le=2_147_483_647)]
+Instante = Annotated[StrictStr, Field(min_length=10, max_length=40)]
+Ni14 = Annotated[StrictStr, Field(pattern=r"^[0-9]{14}$")]
+VALORES_DO_FEED: dict[str, tuple[tuple[str, bool], ...]] = {
+    "DEBITOS": (("apurado", True), ("saldoDevedor", True), ("extinto", False), ("excedente", False),
+                ("inexigivel", False), ("suspenso", False), ("pgtoAntecipado", False)),
+    "CREDITOS": (("apurado", True), ("aApropriar", False), ("apropriado", False), ("utilizado", False),
+                 ("saldoCredor", True), ("excedente", False), ("inapropriavel", False), ("suspenso", False),
+                 ("prescrito", False), ("inutilizavel", False), ("restabelecido", False),
+                 ("pedidoRessarcimento", False)),
+}
+
+
+class DocumentoHistIn(_Strict):
+    ordinal: Ordinal
+    pa: StrictStr = Field(pattern=PA_PATTERN)
+    origem: StrictInt
+    documento: StrictInt
+    chave: StrictStr = Field(min_length=1, max_length=100)
+    emissao: Instante
+    registro: Instante
+    atualizacao: Instante
+    sourcePointer: Pointer
+    valores: dict[StrictStr, Valor]
+
+
+class ComposicaoHistIn(_Strict):
+    ordinal: Ordinal
+    sequencial: StrictInt = Field(ge=1, le=99_999_999)
+    pa: StrictStr = Field(pattern=PA_PATTERN)
+    vencimento: Instante
+    niContribuinte: Ni14 | None
+    niFornecedor: Ni14 | None
+    chaveDfe: Annotated[StrictStr, Field(min_length=1, max_length=100)] | None
+    principal: ValorObrigatorio
+    multa: ValorObrigatorio
+    juros: ValorObrigatorio
+    total: ValorObrigatorio
+    sourcePointer: Pointer
+
+
+class DarfHistIn(_Strict):
+    ordinal: Ordinal
+    dataArrecadacao: StrictStr = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    numeroDarf: StrictStr = Field(pattern=r"^[0-9]{17}$")
+    tipo: Literal[1, 2]
+    niAdquirente: Ni14 | None
+    niContribuinte: Ni14 | None
+    sourcePointer: Pointer
+    composicao: list[ComposicaoHistIn] = Field(min_length=1)
+
+
+class HistoricoIn(_Strict):
+    """Arquivo registro a registro (SPEC 02H). niConsumidor pode ser CPF: nunca logar nem expor."""
+
+    tiqueteSolicitacao: StrictStr = Field(min_length=1, max_length=128)
+    ni: StrictStr = Field(pattern=r"^[0-9]{8}$")
+    niInformado: StrictStr = Field(pattern=r"^([0-9]{8}|[0-9]{14})$")
+    niConsumidor: StrictStr = Field(pattern=r"^([0-9]{11}|[0-9]{14})$", repr=False)
+    geradoEm: Instante
+    registros: list[DocumentoHistIn] | list[DarfHistIn] = Field(max_length=MAX_ITEMS)
+
+    @model_validator(mode="after")
+    def _ni(self) -> "HistoricoIn":
+        if self.niInformado[:8] != self.ni:
+            raise ValueError("niInformado diverge da raiz")
+        return self
+
+
 class SourceBatchIn(_Strict):
     requestId: UUID
     environment: Environment
@@ -220,6 +296,8 @@ class SourceBatchIn(_Strict):
     rawBytes: RawBytes | None = None
     items: list[BatchItemIn] = Field(default_factory=list, max_length=MAX_ITEMS)
     coverage: CoverageDeclarationIn | None = None
+    # SPEC 02H: escrita dupla (EAV + tipado) na mesma transação; ausente = corpo idêntico ao anterior.
+    historico: HistoricoIn | None = None
 
     @model_validator(mode="after")
     def _unique_ordinals(self) -> "SourceBatchIn":
@@ -245,7 +323,23 @@ class SourceBatchIn(_Strict):
         identities = {(item.__dict__["key"], item.pa, item.metric) for item in facts}
         if len(identities) != len(facts):
             raise ValueError("DUPLICATE_FACT_KEY: mesma chave, PA e métrica repetidas no lote")
+        if self.historico is not None:
+            self._historico_do_feed(feed, self.historico)
         return self
+
+    def _historico_do_feed(self, feed: str, historico: HistoricoIn) -> None:
+        if self.coverage is None:
+            raise ValueError("Histórico exige a declaração de cobertura")
+        documentos = feed in VALORES_DO_FEED
+        for registro in historico.registros:
+            if isinstance(registro, DocumentoHistIn) != documentos:
+                raise ValueError("Forma do histórico incoerente com o feed")
+            if isinstance(registro, DocumentoHistIn):
+                colunas = VALORES_DO_FEED[feed]
+                if set(registro.valores) != {name for name, _ in colunas}:
+                    raise ValueError("Valores do histórico incoerentes com o feed")
+                if any(required and registro.valores[name] is None for name, required in colunas):
+                    raise ValueError("Valor obrigatório ausente no histórico")
 
     def payload(self) -> dict[str, Any]:
         data = self.model_dump(mode="json")
@@ -254,7 +348,7 @@ class SourceBatchIn(_Strict):
             {name: value for name, value in item.items() if name not in optional or value is not None}
             for item in data["items"]
         ]
-        omit = {"rawRef", "rawBytes", "coverage"}
+        omit = {"rawRef", "rawBytes", "coverage", "historico"}
         return {key: value for key, value in data.items() if not (key in omit and value is None)}
 
 

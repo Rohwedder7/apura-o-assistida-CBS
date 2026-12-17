@@ -5,19 +5,24 @@ import {
   Rejection, SAP_IMPORT_LOCK, SOURCE_BATCH_LOCK, writeFactsAndCoverage,
 } from "./coverage.js";
 import {
-  finishPromotedJob, leaseHolds, lockJobForPromotion, promotedBatchId, promotionLeaseSchema, type PromotionLease,
+  finishLeasedJob, finishPromotedJob, leaseHolds, type LockedJob, lockJobForPromotion, promotedBatchId,
+  promotionLeaseSchema, type PromotionLease,
 } from "./lease.js";
 import { correlationOf } from "./jobs.js";
-import { httpStatusSchema } from "./rfbEvents.js";
+import {
+  assertTicket, type Historico, type HistoricoFeed, type HistoricoIn, historicoOf, historicoSchema, writeHistorico,
+} from "./historico.js";
+import { httpStatusSchema, recordEvent } from "./rfbEvents.js";
 
 // Locks transacionais por escopo (segundo argumento = hashtext do escopo). SOURCE_BATCH_LOCK e SAP_IMPORT_LOCK vêm
 // de coverage.ts.
 const BODY_LIMIT = 256 * 1024;
 const MAX_ITEMS = 500;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
-// SPEC 02D (D13): só POST /source-batches aceita lote oficial de até 20.000 fatos, 12 MiB e transação de 30 s
-// (o cliente Python espera 45 s). As demais rotas mantêm os limites anteriores.
-const SOURCE_BATCH_BODY_LIMIT = 12 * 1024 * 1024;
+// SPEC 02D (D13): só POST /source-batches aceita lote oficial de até 20.000 fatos e transação de 30 s (o cliente
+// Python espera 45 s). SPEC 02H: corpo de 12 para 16 MiB com o histórico tipado (20.000 fatos + registros medidos no
+// teste de volume). As demais rotas mantêm os limites anteriores.
+const SOURCE_BATCH_BODY_LIMIT = 16 * 1024 * 1024;
 const SOURCE_BATCH_MAX_ITEMS = 20_000;
 const SOURCE_BATCH_TX = { maxWait: 10_000, timeout: 30_000 } as const;
 // SPEC 05I (ADR 015): procedência do lote, definida pelo servidor. O corpo não a aceita (additionalProperties: false
@@ -50,6 +55,8 @@ const sourceBatchBody = {
     coverage: coverageSchema,
     // SPEC 06G: status do GET do arquivo; só vai ao evento CONSULTA_INGERIDA (fora do sha256 e da identidade).
     httpStatus: httpStatusSchema,
+    // SPEC 02H-S1: arquivo registro a registro; paridade com os itens conferida antes de gravar (historico.ts).
+    historico: historicoSchema,
     items: {
       type: "array", maxItems: SOURCE_BATCH_MAX_ITEMS,
       items: {
@@ -82,7 +89,7 @@ type ItemIn = FactItemIn;
 interface SourceBatchIn extends Scope {
   requestId: string; origin: string; sha256: string; schemaVersion: string; generatedAt: string;
   recordCount: number; rawRef?: string; rawBytes?: number; items?: ItemIn[]; lease?: PromotionLease;
-  coverage?: CoverageIn; httpStatus?: number;
+  coverage?: CoverageIn; httpStatus?: number; historico?: HistoricoIn;
 }
 interface SapImportIn extends Scope { layoutVersion: string; sha256: string; rawRef?: string; rawBytes?: number }
 
@@ -177,6 +184,19 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
     }
     const coverage = body.coverage;
     const scope = { environment: body.environment, baseCnpj: body.baseCnpj, origin: body.origin };
+    // SPEC 02H-S1: forma e paridade do histórico antes de abrir a transação (nada é gravado se divergir). Exige a
+    // declaração de cobertura (lote oficial com fatos ou arquivo vazio).
+    let historico: Historico | null = null;
+    if (body.historico) {
+      try {
+        if (!coverage) throw new Rejection(400, "INVALID");
+        historico = historicoOf(body.origin.replace(/^RFB_/, "") as HistoricoFeed, body.historico,
+          { recordCount: body.recordCount, baseCnpj: body.baseCnpj, generatedAt: body.generatedAt }, facts);
+      } catch (error) {
+        if (error instanceof Rejection) return reply.code(error.status).send({ code: error.code });
+        throw error;
+      }
+    }
     const identity = { environment_baseCnpj_origin_sha256: { ...scope, sha256: body.sha256 } };
 
     // SPEC 06F-3: correlationId do cabeçalho (o worker repassa o do job) só para o evento de ingestão.
@@ -190,14 +210,19 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
       const result = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SOURCE_BATCH_LOCK}::int4, hashtext(${`${scope.environment}|${scope.baseCnpj}|${scope.origin}`}))`;
         const lease = body.lease;
+        // SPEC 02H-S4: lease de RFB_REPROCESS promove o bruto recusado da solicitação do payload (sem Receita).
+        let reprocess = false;
         if (lease) {
           // Fencing: linha do job travada até o commit; lease conferido depois do advisory lock (ADR 005).
           const job = await lockJobForPromotion(tx, lease.jobId);
           if (!job) throw new Rejection(409, "LEASE_LOST");
-          if (job.kind !== "SYNC_FEED" || job.syncRequestId !== body.requestId
-            || job.environment !== scope.environment || job.baseCnpj !== scope.baseCnpj) {
+          reprocess = job.kind === REPROCESS;
+          const owner = reprocess ? reprocessRequestId(job) : job.kind === "SYNC_FEED" ? job.syncRequestId : null;
+          if (owner !== body.requestId || job.environment !== scope.environment || job.baseCnpj !== scope.baseCnpj) {
             throw new Rejection(409, "SCOPE_MISMATCH");
           }
+          // Reprocessar nunca amplia a cobertura (a declaração da ingestão é sempre INDETERMINADA).
+          if (reprocess && coverage?.state === "COMPLETA") throw new Rejection(400, "INVALID");
           if (job.state === "SUCCEEDED") {
             // Replay da promoção já concluída: mesmo lote = 200 sem gravar; outro conteúdo = lease perdido.
             const published = await existing(tx);
@@ -207,13 +232,15 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
           if (!leaseHolds(job, lease)) throw new Rejection(409, "LEASE_LOST");
         }
         const syncRequest = await tx.syncRequest.findUnique({
-          where: { id: body.requestId }, select: { environment: true, baseCnpj: true, feed: true },
+          where: { id: body.requestId },
+          select: { environment: true, baseCnpj: true, feed: true, ticket: true, rejectedSha256: true },
         });
         if (!syncRequest) throw new Rejection(404, "REQUEST_NOT_FOUND");
         if (syncRequest.environment !== scope.environment || syncRequest.baseCnpj !== scope.baseCnpj
-          || `RFB_${syncRequest.feed}` !== scope.origin) {
+          || `RFB_${syncRequest.feed}` !== scope.origin || (reprocess && syncRequest.rejectedSha256 !== body.sha256)) {
           throw new Rejection(409, "SCOPE_MISMATCH");
         }
+        if (historico) assertTicket(historico, syncRequest.ticket);
         if (!lease) {
           const feedJob = await tx.job.findUnique({
             where: { syncRequestId: body.requestId }, select: { kind: true },
@@ -222,12 +249,7 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
         }
         const repeated = await existing(tx);
         if (repeated) {
-          if (lease) {
-            await finishPromotedJob(tx, lease, repeated.id, correlation, body.httpStatus ?? null);
-            await tx.syncRequest.update({
-              where: { id: body.requestId }, data: { errorCode: null, nextAttemptAt: null },
-            });
-          }
+          if (lease) await finishPromotion(tx, lease, repeated.id, reprocess, body, correlation);
           return { batch: repeated, created: false };
         }
         const taken = await tx.sourceBatch.findUnique({ where: { requestId: body.requestId }, select: { id: true } });
@@ -256,12 +278,13 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
           });
         }
         if (coverage && prepared) await writeFactsAndCoverage(tx, scope, created.id, facts, coverage, prepared);
-        if (lease) {
-          await finishPromotedJob(tx, lease, created.id, correlation, body.httpStatus ?? null);
-          await tx.syncRequest.update({
-            where: { id: body.requestId }, data: { errorCode: null, nextAttemptAt: null },
-          });
+        if (historico && prepared) {
+          await writeHistorico(tx, { environment: scope.environment, baseCnpj: scope.baseCnpj, feed: historico.feed }, {
+            batchId: created.id, knownAt: prepared.knownAt, schemaVersion: body.schemaVersion, sha256: body.sha256,
+            escritaPor: reprocess ? "REPROCESSAMENTO" : "INGESTAO",
+          }, historico, body.recordCount);
         }
+        if (lease) await finishPromotion(tx, lease, created.id, reprocess, body, correlation);
         const summary = await tx.sourceBatch.findUniqueOrThrow({ where: { id: created.id }, select: batchSummary });
         return { batch: withItemCount(summary), created: true };
       }, SOURCE_BATCH_TX);
@@ -405,6 +428,36 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
     });
     return found ?? reply.code(404).send({ code: "NOT_FOUND" });
   });
+}
+
+const REPROCESS = "RFB_REPROCESS";
+
+function reprocessRequestId(job: LockedJob): string | null {
+  const payload = job.payload;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const value = (payload as Record<string, unknown>).requestId;
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * Conclui o job do lease na transação do lote. SYNC_FEED: evento CONSULTA_INGERIDA e a solicitação perde o erro.
+ * SPEC 02H-S4 (RFB_REPROCESS): a solicitação recusada e o job original ficam como estavam (a recusa é história); o
+ * evento reusa CONSULTA_INGERIDA com o código REPROCESSADA, do job de reprocessamento (nunca do SYNC_FEED).
+ */
+async function finishPromotion(
+  tx: Prisma.TransactionClient, lease: PromotionLease, batchId: string, reprocess: boolean, body: SourceBatchIn,
+  correlation: string,
+): Promise<void> {
+  if (reprocess) {
+    await finishLeasedJob(tx, lease, { batchId });
+    await recordEvent(tx, {
+      tipo: "CONSULTA_INGERIDA", origem: "worker", codigo: "REPROCESSADA", resultado: "SUCESSO", correlationId: correlation,
+      job: { id: lease.jobId, desde: "createdAt" },
+    });
+    return;
+  }
+  await finishPromotedJob(tx, lease, batchId, correlation, body.httpStatus ?? null);
+  await tx.syncRequest.update({ where: { id: body.requestId }, data: { errorCode: null, nextAttemptAt: null } });
 }
 
 function registration(batch: { id: string; environment: string; baseCnpj: string; origin: string; sha256: string;

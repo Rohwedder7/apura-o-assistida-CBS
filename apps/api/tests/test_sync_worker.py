@@ -68,7 +68,9 @@ def job(store, registration):
 def test_worker_claims_only_sync_feed_and_timeouts_fit_half_lease():
     store, sim = FakeSyncStore(), simulator()
     assert run(worker(store, sim).run_once()) is None
-    assert store.claims == [["SYNC_FEED"]] and WORKER_KINDS == ["SYNC_FEED"]
+    # SPEC 02H-S3/S4: além da consulta, só backfill e reprocessamento (sem Receita); nunca teste de token ou SAP.
+    expected = ["SYNC_FEED", "RFB_BACKFILL", "RFB_REPROCESS"]
+    assert store.claims == [expected] and WORKER_KINDS == expected
     total = REQUEST_TIMEOUT.connect + REQUEST_TIMEOUT.read + REQUEST_TIMEOUT.write + REQUEST_TIMEOUT.pool
     assert total < LEASE_SECONDS / 2
 

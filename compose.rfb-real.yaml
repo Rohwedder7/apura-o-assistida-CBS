@@ -31,6 +31,8 @@ services:
       CBS_RFB_DOWNLOAD_MAX_BYTES: "20971520"
       CBS_RFB_TOKEN_AUTH: basic
       CBS_RFB_SCHEMA_DIR: /app/contracts/schemas/rfb/oficial
+      # SPEC 02H: escrita dupla (EAV + histórico tipado); "off" volta ao corpo anterior.
+      CBS_RFB_HISTORICO_TIPADO: ${CBS_RFB_HISTORICO_TIPADO:-on}
       CBS_RAW_DIR: /var/lib/cbs/raw
       CBS_COFRE_ADDR: https://openbao:8200
       CBS_COFRE_CA_FILE: /run/cbs-cofre/ca/ca.crt

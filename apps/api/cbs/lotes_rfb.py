@@ -3,7 +3,8 @@
 Somente dados locais já promovidos; nenhum GET chama a Receita ou escreve. Os itens são montados campo a campo
 (allowlist): nunca rawRef, rawBytes, attributes (NIs de terceiros), contentHash ou identificador da solicitação.
 `fatos-rfb` devolve a ÚLTIMA VERSÃO CONHECIDA por (itemKey, métrica) no escopo, feed e PA: um fato ausente de um
-lote mais novo continua listado. Não é saldo nem apuração, e não traz totais.
+lote mais novo continua listado. Não é saldo nem apuração, e não traz totais. SPEC 02H-S0: `conflitoVersao` marca o
+empate de `originAt` com conteúdo divergente (o valor listado não pode ser somado).
 """
 from datetime import datetime
 from typing import Annotated, Literal
@@ -18,7 +19,7 @@ from cbs.envelope import correlation_of, error_response
 from cbs.importacoes import PA_PATTERN
 from cbs.persistence import CursorNotFound, NotFound, Persistence, get_persistence
 from cbs.sincronizacoes import SUPPORTED_ENVIRONMENT, ValidationFailure, cursor_uuid
-from cbs.syncs import Feed, RfbFactOut
+from cbs.syncs import Feed, RfbFactOut, RfbLatestFactOut
 
 router = APIRouter(prefix="/api/v1/lotes-rfb")
 facts_router = APIRouter(prefix="/api/v1/fatos-rfb")
@@ -75,8 +76,12 @@ class PaginaFatosLote(BaseModel):
     proximo: int | None
 
 
+class FatoVigenteRfb(FatoRfb):
+    conflitoVersao: bool
+
+
 class PaginaFatosRfb(BaseModel):
-    itens: list[FatoRfb]
+    itens: list[FatoVigenteRfb]
     proximo: str | None
     semantica: Literal["ULTIMA_VERSAO_CONHECIDA"]
 
@@ -99,6 +104,10 @@ def fato_rfb(fact: RfbFactOut) -> FatoRfb:
         perspectiva=fact.perspective, caminhoOrigem=fact.sourcePointer, versaoFato=fact.versionSeq,
         origemEm=fact.originAt, origemFonte=fact.originSource, conhecidoEm=fact.knownAt,
     )
+
+
+def fato_vigente_rfb(fact: RfbLatestFactOut) -> FatoVigenteRfb:
+    return FatoVigenteRfb(**fato_rfb(fact).model_dump(), conflitoVersao=fact.conflitoVersao)
 
 
 def _demo_only(environment: str) -> None:
@@ -147,5 +156,5 @@ async def ultimas_versoes(
         page = await store.list_rfb_facts(environment, base_cnpj, feed, pa, after=after, limit=limite)
     except CursorNotFound:
         raise ValidationFailure("CURSOR_INVALIDO") from None
-    return PaginaFatosRfb(itens=[fato_rfb(fact) for fact in page.facts], proximo=page.nextAfter,
+    return PaginaFatosRfb(itens=[fato_vigente_rfb(fact) for fact in page.facts], proximo=page.nextAfter,
                           semantica="ULTIMA_VERSAO_CONHECIDA")

@@ -10,6 +10,7 @@ import httpx
 from cbs.batches import (
     BatchItemPage,
     BatchRegistration,
+    HistoricoIn,
     SapImportIn,
     SapImportOut,
     SapImportPage,
@@ -20,6 +21,15 @@ from cbs.batches import (
 )
 from cbs.conciliacao_runs import FindingDetailOut, FindingPage, RunOut, RunRegistration
 from cbs.coverage import Declaration
+from cbs.historico_rfb import (
+    BackfillContext,
+    BackfillJobs,
+    BackfillOutcome,
+    DriftOutcome,
+    HistoryStatus,
+    ReprocessContext,
+    ReprocessJob,
+)
 from cbs.jobs import (
     CheckpointIn,
     ClaimedJob,
@@ -173,6 +183,11 @@ class Persistence:
             code = body.get("code")
             raise Rejected(code if isinstance(code, str) and code.isascii() and len(code) <= 64 else "REJECTED",
                            safe_correlation(body.get("correlationId")))
+        if response.status_code == 400:
+            body = _error_body(response)
+            # SPEC 02H: divergência entre itens e histórico tipado é recusa estável (nada gravado).
+            if body.get("code") == "HISTORICO_DIVERGENTE":
+                raise Rejected("HISTORICO_DIVERGENTE", safe_correlation(body.get("correlationId")))
         if response.status_code in (409, 429):
             body = _error_body(response)
             correlation = safe_correlation(body.get("correlationId"))
@@ -792,6 +807,51 @@ class Persistence:
         if not isinstance(data, dict):
             raise PersistenceError("Resposta inesperada da auditoria")
         return data
+
+    # ---- SPEC 02H-S3/S4/S5 · histórico tipado: backfill, reprocessamento e pendências. Nunca chama a Receita. ----
+
+    async def rfb_history_backfill_jobs(self, environment: str, base_cnpj: str) -> BackfillJobs:
+        """Um job RFB_BACKFILL por lote oficial sem histórico (até 200 por chamada; `restantes` diz se há mais)."""
+        body = {"environment": environment, "baseCnpj": base_cnpj}
+        return BackfillJobs.model_validate(await self._call("POST", "/rfb-history/backfill-jobs", body))
+
+    async def rfb_history_reprocess_job(self, environment: str, base_cnpj: str, job_id: str | UUID,
+                                        schema_versions: dict[str, str]) -> ReprocessJob:
+        """Job RFB_REPROCESS da solicitação do SYNC_FEED `job_id` no schema vigente do feed. NotFound fora do escopo;
+        Conflict NAO_ELEGIVEL se não for recusa de schema com bruto, job FAILED e sem lote."""
+        body = {"environment": environment, "baseCnpj": base_cnpj, "jobId": str(UUID(str(job_id))),
+                "schemaVersions": dict(schema_versions)}
+        return ReprocessJob.model_validate(await self._call("POST", "/rfb-history/reprocess-jobs", body))
+
+    async def rfb_history_status(self, environment: str, base_cnpj: str) -> HistoryStatus:
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return HistoryStatus.model_validate(await self._call("GET", "/rfb-history/status", params=params))
+
+    async def rfb_history_context(self, lease: JobLease) -> BackfillContext | ReprocessContext:
+        """Contexto do job do histórico reclamado (só com o lease vigente). Conflict LEASE_LOST/SCOPE_MISMATCH."""
+        data = await self._job_call("history_context", lease.jobId, "POST",
+                                    f"/rfb-history/jobs/{lease.jobId}/context", lease.holder())
+        kind = data.get("kind") if isinstance(data, dict) else None
+        if kind == "RFB_BACKFILL":
+            return BackfillContext.model_validate(data)
+        return ReprocessContext.model_validate(data)
+
+    async def rfb_history_backfill(self, lease: JobLease, batch_id: str, historico: HistoricoIn) -> BackfillOutcome:
+        """Grava o histórico do lote com paridade (201), só conclui se já existe (200) ou registra o drift de paridade
+        e encerra o job (200 DRIFT). Conflict LEASE_LOST/SCOPE_MISMATCH sem gravar."""
+        body = {"lease": lease.promotion(), "batchId": str(UUID(batch_id)),
+                "historico": historico.model_dump(mode="json")}
+        return BackfillOutcome.model_validate(await self._job_call(
+            "history_backfill", lease.jobId, "POST", "/rfb-history/backfill", body, timeout=45.0))
+
+    async def rfb_history_drift(self, lease: JobLease, codigo: str, caminho: str | None = None) -> DriftOutcome:
+        """Desfecho terminal sem gravação: drift do histórico e job encerrado (backfill FAILED; reprocessamento
+        SUCCEEDED com {codigo, rejectionPath, schemaVersion})."""
+        body: dict[str, Any] = {**lease.holder(), "codigo": codigo}
+        if caminho is not None:
+            body["caminho"] = caminho
+        return DriftOutcome.model_validate(await self._job_call(
+            "history_drift", lease.jobId, "POST", f"/rfb-history/jobs/{lease.jobId}/drift", body))
 
     async def rfb_monitoring(self) -> dict[str, Any]:
         """SPEC 06F-4: agregados de monitoramento (somente leitura). O chamador revalida o corpo inteiro."""

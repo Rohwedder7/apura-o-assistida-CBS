@@ -4,7 +4,7 @@
 
 - **Atualizado:** 2026-12-17
 - **Commit base:** `ee89155` (anterior à 02F)
-- **Próxima ação:** commit da 02G (aguarda autorização) e atualização do `cbs-local` (migration 0018; api, worker, rfb-worker e persistence juntos); decidir o reprocessamento dos lotes em quarentena por código novo.
+- **Próxima ação:** commit da 02G e da 02H S0–S5 (aguarda autorização); atualização do `cbs-local` (migrations 0018–0020; api, worker, rfb-worker e persistence juntos) e backfill lá com paridade zero no status; depois 04E.
 
 ## Andamento
 
@@ -13,10 +13,10 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 | SPEC | Estado | Evidência | Pendências |
 | --- | --- | --- | --- |
 | [02F · versão vigente dos fatos](../specs/SPEC-02F-vigencia.md) | validada por software; regra de conflito aprovada pelo Fiscal | `snapshot.db.test.mjs` 02F (vermelho antes: 80,00 no lugar de 100,00); `test:db` 274/274; pytest 1513; web 242/242; gates de 2026-12-17 | Rótulo no navegador (U0); `fatos-rfb` sem sinal de conflito (02H) |
-| [02G · contratos oficiais de 11/12/2026](../specs/SPEC-02G-contratos-11-12.md) | validada por software | Regressões vermelhas antes (pytest 7+16, `syncs.db` 1, `oficial.db` 1); ver Diário para os totais finais | Reprocessar lotes em quarentena por código novo (sem caminho hoje); origem 55 mudou de descrição; `codigoErro` de `EXPIRADA` não observado em QAS |
-| 02H · histórico tipado | planejada | — | Inclui conflito em `fatos-rfb` |
+| [02G · contratos oficiais de 11/12/2026](../specs/SPEC-02G-contratos-11-12.md) | validada por software | Regressões vermelhas antes (pytest 7+16, `syncs.db` 1, `oficial.db` 1); ver Diário para os totais finais | Reprocessamento da quarentena entregue na 02H-S4; origem 55 mudou de descrição; `codigoErro` de `EXPIRADA` não observado em QAS |
+| [02H · histórico tipado](../specs/SPEC-02H-historico-tipado.md) | S0–S5 validadas por software | Regressões vermelhas antes; pytest 1664; `test:db` 313/313; gates de 2026-12-17; smoke em `cbs-smoke-02h3` (backfill e reprocessamento) | ADR 019 aguarda revisão; backfill no `cbs-local`; troca de leitura vai para a 04E |
 | 02I · integração | planejada | — | — |
-| 04E · motor de indicadores | planejada | — | Fórmula do saldo líquido definida pelo Fiscal (ver Indicadores) |
+| 04E · motor de indicadores | planejada | — | Fórmula do saldo líquido definida pelo Fiscal (ver Indicadores); inclui a troca da leitura (relatórios, snapshot, `fatos-rfb`, cobertura) para as tabelas tipadas da 02H |
 | [05J · relatórios refatorados](../specs/SPEC-05J-relatorios-refatorados.md) | validada por software e no navegador (CDP) | Regressão de ordenação vermelha antes; pytest 1590; web 251/251; gates de 2026-12-17; `smoke_relatorios` em `cbs-rel05j`; inspeção CDP em 390/768/1280/1366/1440/1920 em `cbs-rel05j-ui` | Só 1–2 linhas visíveis na carga em 1366×768; exportação de dado real depende da 06A; aprovação do Fiscal |
 | 05K · créditos e fornecedores | planejada | — | — |
 | 05L · débitos e caixa | planejada | — | — |
@@ -42,14 +42,14 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 | 2026-12-17 | Usuário | Webhook só com HTTPS público | — |
 | 2026-12-17 | Usuário | Tabela de relatórios a partir de 1280 px, DESIGN.md atualizado antes do código (05J) | — |
 | 2026-12-17 | Usuário | Recuperação de contexto atual, sem RAG semântica | — |
+| 2026-12-17 | Usuário | Build da 02H S0–S2 aprovado; troca da leitura para as tabelas tipadas fica na 04E | [SPEC 02H](../specs/SPEC-02H-historico-tipado.md) |
 
 ## Lacunas
 
 - Fiscal ainda não aprovou as regras da 05H/05I (a regra de conflito da 02F foi aprovada) (o contexto do relatório segue `aprovacaoFiscal: NAO_APROVADA`).
-- `GET /api/v1/fatos-rfb` ordena pela regra da ADR 008, mas não sinaliza empate divergente.
 - O cabeça do snapshot é o último lote recebido, não a origem da versão vigente de cada fato (o lote do fato vem na linha).
 - `FeedCoverage` não tem PA: a cobertura vale para o feed no escopo inteiro (05I).
-- Lotes em quarentena por código da tabela 1.5 não têm reprocessamento (bruto guardado; nova consulta não devolve o recorte antigo). Origem 55 do débito mudou de descrição entre as tabelas (02G).
+- Quarentena por código da tabela 1.5: reprocessável pelo bruto guardado desde a 02H-S4 (ADMIN, sem Receita). Origem 55 do débito mudou de descrição entre as tabelas (02G).
 - 240 min (erro × `EXPIRADA`), fuso da cota, situação sem ETA e entrega do DARF pronto: lacunas da 02G, sem mudança de comportamento.
 
 ## Indicadores
@@ -63,12 +63,14 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 
 ## Ambientes
 
-- **Migrations.** Última migration no código: `202612190001_rfb_dominio_15` (02G, só amplia CHECKs; `rollback-0018.sql`).
+- **Migrations.** Última migration no código: `202612200002_rfb_jobs_historico` (02H-S3, CHECK dos jobs do histórico; `rollback-0020.sql` antes do 0019, que vem antes do 0018). `cbs-local` ainda sem a 0018, a 0019 e a 0020.
 - **cbs-local.** Atualizado em 2026-12-17 com a 02F e a 05J (`sh scripts/cbs-real.sh up`; `/api/ready` respondeu `ready`). Backup anterior à 05J: `~/.cbs-backups/cbs-local-pre-05J-20261217-140552.dump`.
 - **Testes de banco.** Sempre no projeto descartável `cbs-test` (`compose.test.yaml`, tmpfs, porta 55432 em loopback).
 
 ## Diário
 
+- **2026-12-17 · 02H S3–S5 validadas por software.** Backfill por job com schemas anteriores vendorizados (paridade contra os fatos do lote, `knownAt = capturedAt`), reprocessamento da quarentena sem Receita (lease do job, lacuna preservada no corte anterior, evento fora do monitoramento) e leitura tipada vigente interna equivalente ao snapshot; migration 0020; ADR 019 (proposta). Resultados: vermelhos antes (11/11 `historico.db`, coleta Python); pytest 1664; persistência 393; `test:db` 313/313; gates aprovados (0 achados em 1087 caminhos); smoke em `cbs-smoke-02h3` (derrubado). Relatórios continuam no EAV.
+- **2026-12-17 · 02H S0–S2 validadas por software.** `conflitoVersao` em `fatos-rfb`; histórico tipado gravado com paridade na promoção (migration 0019, drift de ingestão, corpo 16 MiB); parser e worker com escrita dupla e flag `CBS_RFB_HISTORICO_TIPADO`. Leitura continua no EAV (troca na 04E). Resultados: pytest 1643, persistência 393, `test:db` 300/300, `smoke_rfb` aprovado em `cbs-smoke-02h` (derrubado); gates na mesma execução.
 - **2026-12-17 · 02G · schemas de débito/crédito adotados (opção A).** sha256 republicados conferidos em novo download e copiados byte a byte; MANIFEST (página 1.5); `schemaVersion` novo; união antiga+nova na fronteira e no banco (migration aditiva `202612190001`, `rollback-0018.sql`, readiness). Regressões vermelhas antes (pytest 16, `oficial.db` 1). Resultados finais: pytest 1627; `test:db` 278/278 em `cbs-test` (derrubado); `verify.py`; `gate qualidade` (pytest 1627, persistência 393, web 251) e `gate seguranca` (0 achados em 1071 caminhos) aprovados; `smoke_rfb` aprovado em `cbs-smoke-02g` reconstruído (derrubado com `down -v`).
 
 - **2026-12-17 · 02G validada por software (sem schemas).** `codigoErro` saneado também em `EXPIRADA` (cliente, worker, `SITUACAO_EXPIRADA` com `remoteErrorCode` opcional na persistência); simulador sem `situacao` no 201, `ERRO_INTERNO`/`EXPIRADA` na situação e `ARQUIVO_INDISPONIVEL` no 404 do link; pacote api-rfb, contrato de endpoints, conformidade, ADR 006, SPEC 07 (adiada) e CONEXAO-RFB revistos. Schemas de débito/crédito publicados divergem dos fixados: MANIFEST, hashes e `schemaVersion` intactos, aguardando decisão. Resultados: pytest 1605, `test:db` 275/275, gates aprovados, `smoke_rfb` aprovado em `cbs-smoke-02g` (derrubado).

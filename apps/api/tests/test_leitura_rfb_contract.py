@@ -62,9 +62,11 @@ def test_lot_facts_and_latest_facts_paths_and_params():
     assert seen[0].url.path == f"/internal/v1/source-batches/{LOT_ID}/facts"
     assert dict(seen[0].url.params) == {"environment": "demo", "baseCnpj": "99900001", "afterOrdinal": "3",
                                         "limit": "9"}
-    persistence, seen = store(lambda _r: httpx.Response(200, json={"facts": [fact()], "nextAfter": FACT_ID}))
+    persistence, seen = store(lambda _r: httpx.Response(200, json={"facts": [fact(conflitoVersao=True)],
+                                                                    "nextAfter": FACT_ID}))
     page = run(persistence.list_rfb_facts("demo", "99900001", "DEBITOS", "2026-11", after=FACT_ID, limit=2))
     assert page.nextAfter == FACT_ID
+    assert page.facts[0].conflitoVersao is True
     assert seen[0].url.path == "/internal/v1/rfb-facts"
     assert dict(seen[0].url.params) == {"environment": "demo", "baseCnpj": "99900001", "feed": "DEBITOS",
                                         "pa": "2026-11", "after": FACT_ID, "limit": "2"}
@@ -84,6 +86,14 @@ def test_not_found_and_cursor_not_found():
 
 @pytest.mark.parametrize("amount", [10.0, 10, "10.0", "1e3", "10.001"])
 def test_numeric_or_malformed_amount_is_rejected(amount):
-    persistence, _ = store(lambda _r: httpx.Response(200, json={"facts": [fact(amount=amount)], "nextAfter": None}))
+    persistence, _ = store(lambda _r: httpx.Response(200, json={"facts": [fact(amount=amount, conflitoVersao=False)],
+                                                                    "nextAfter": None}))
+    with pytest.raises(ValidationError):
+        run(persistence.list_rfb_facts("demo", "99900001", "DEBITOS", "2026-11"))
+
+
+def test_02h_latest_facts_require_conflict_flag():
+    """SPEC 02H-S0: rfb-facts sem conflitoVersao (persistência antiga) não passa no contrato."""
+    persistence, _ = store(lambda _r: httpx.Response(200, json={"facts": [fact()], "nextAfter": None}))
     with pytest.raises(ValidationError):
         run(persistence.list_rfb_facts("demo", "99900001", "DEBITOS", "2026-11"))

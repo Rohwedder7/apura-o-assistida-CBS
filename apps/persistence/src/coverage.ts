@@ -367,10 +367,14 @@ export function registerCoverageRoutes(server: FastifyInstance, prisma: PrismaCl
           },
           orderBy: { seq: "desc" }, select: declarationSelect,
         });
+        // SPEC 02H-S4: lote reprocessado depois do corte não apaga a lacuna do passado (append-only por corte).
         const gaps = await tx.syncRequest.findMany({
           where: {
-            environment: env, baseCnpj: cnpj, feed, batch: null, updatedAt: { lte: cut },
-            OR: [{ state: { in: GAP_STATES } }, { state: "CONCLUIDA", job: { state: "FAILED" } }],
+            environment: env, baseCnpj: cnpj, feed, updatedAt: { lte: cut },
+            AND: [
+              { OR: [{ batch: null }, { batch: { capturedAt: { gt: cut } } }] },
+              { OR: [{ state: { in: GAP_STATES } }, { state: "CONCLUIDA", job: { state: "FAILED" } }] },
+            ],
           },
           orderBy: [{ updatedAt: "asc" }, { id: "asc" }], take: limit + 1,
           select: { id: true, state: true, errorCode: true, updatedAt: true },

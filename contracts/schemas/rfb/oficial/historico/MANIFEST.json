@@ -1,0 +1,28 @@
+{
+  "descricao": "Schemas oficiais anteriores de débito e crédito (revisão 1.0.0 com a tabela de domínio 5.1 vigente até 11/12/2026), copiados byte a byte do commit 045ea52 (SPEC 02H-S3). Servem SÓ ao backfill do histórico tipado: cada lote é relido pelo schema da sua própria versão (SourceBatch.schemaVersion). Arquivo novo continua validado só pelo schema vigente (../MANIFEST.json). Os hashes também estão fixados em apps/api/cbs/rfb_oficial.py (HISTORICAL_SCHEMAS); divergência = SCHEMA_REVISAO_ADULTERADA.",
+  "origem": "git show 045ea52:contracts/schemas/rfb/oficial/{debito,credito}-retorno.schema.json",
+  "schemas": [
+    {
+      "schemaVersion": "rfb-1.0.0.b7e342c316e7",
+      "feed": "DEBITOS",
+      "arquivo": "debito-retorno.b7e342c316e7.schema.json",
+      "revisao": "1.0.0",
+      "url": "https://docs.receitafederal.gov.br/apuracao-cbs/schemas/debito-retorno.schema.json",
+      "consultadoEm": "2026-12-07",
+      "sha256": "b7e342c316e7c87948675633f6cb46592d3c5bf59cb10f67d37ca7b841ece704",
+      "draft": "2020-12",
+      "versaoDocumento": "1.3"
+    },
+    {
+      "schemaVersion": "rfb-1.0.0.e5520bbdb1ea",
+      "feed": "CREDITOS",
+      "arquivo": "credito-retorno.e5520bbdb1ea.schema.json",
+      "revisao": "1.0.0",
+      "url": "https://docs.receitafederal.gov.br/apuracao-cbs/schemas/credito-retorno.schema.json",
+      "consultadoEm": "2026-12-07",
+      "sha256": "e5520bbdb1ea587d5dac67c148d4165d25064a1684d463d735415bfd1fa58271",
+      "draft": "2020-12",
+      "versaoDocumento": "1.3"
+    }
+  ]
+}

@@ -170,6 +170,43 @@ describe("D4 outcomes de download (origem CONCLUIDA)", () => {
     assert.equal((await claim(app, { workerId: "w", kinds: ["SYNC_FEED"], environment: "demo", baseCnpj: sync.baseCnpj })).statusCode, 204);
   });
 
+  test("02H · recusa de schema com schemaVersion grava um drift de INGESTAO no mesmo commit; outro código recusa o campo", async () => {
+    const wrong = await downloading();
+    assertCode(await transition(wrong.jobId, wrong.lease, "DOWNLOAD_REJECTED", {
+      errorCode: "ARQUIVO_ESCOPO_DIVERGENTE", schemaVersion: "rfb-1.0.0.29bcfeed8a68",
+    }), 400, "INVALID");
+    assert.equal((await jobRow(wrong.jobId)).state, "RUNNING", "400 sem transição");
+
+    const legacy = await downloading();
+    const old = await transition(legacy.jobId, legacy.lease, "DOWNLOAD_REJECTED", {
+      errorCode: "ARQUIVO_SCHEMA_INCOMPATIVEL", rejectionPath: "/apuracao/0/debitos/3/origem", rejectedSha256: sha("bruto-legado"),
+    });
+    assert.equal(old.statusCode, 200, old.body);
+    assert.equal((await db(`SELECT count(*)::int AS n FROM "RfbSchemaDrift" WHERE "requestId" = $1`, [legacy.requestId]))[0].n, 0,
+      "sem schemaVersion (worker anterior) nada de drift");
+
+    const sync = await downloading();
+    const response = await transition(sync.jobId, sync.lease, "DOWNLOAD_REJECTED", {
+      errorCode: "ARQUIVO_SCHEMA_INCOMPATIVEL", rejectionPath: "/apuracao/0/debitos/3/documento",
+      rejectedSha256: sha("bruto-02h"), schemaVersion: "rfb-1.0.0.29bcfeed8a68",
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const drifts = await db(`SELECT "environment", "baseCnpj", "feed"::text, "etapa", "codigo", "caminho", "schemaVersion",
+      "sha256", "batchId" FROM "RfbSchemaDrift" WHERE "requestId" = $1`, [sync.requestId]);
+    assert.deepEqual(drifts, [{
+      environment: "demo", baseCnpj: sync.baseCnpj, feed: "DEBITOS", etapa: "INGESTAO", codigo: "ARQUIVO_SCHEMA_INCOMPATIVEL",
+      caminho: "/apuracao/0/debitos/3/documento", schemaVersion: "rfb-1.0.0.29bcfeed8a68", sha256: sha("bruto-02h"),
+      batchId: null,
+    }]);
+    assert.deepEqual([(await jobRow(sync.jobId)).state, (await syncRow(sync.requestId)).errorCode],
+      ["FAILED", "ARQUIVO_SCHEMA_INCOMPATIVEL"]);
+    // A mesma identidade (etapa, solicitação, bruto, versão, código) nunca se repete.
+    await assert.rejects(db(`INSERT INTO "RfbSchemaDrift" ("id", "environment", "baseCnpj", "feed", "etapa", "codigo",
+      "schemaVersion", "sha256", "requestId") SELECT gen_random_uuid(), "environment", "baseCnpj", "feed", "etapa",
+      "codigo", "schemaVersion", "sha256", "requestId" FROM "RfbSchemaDrift" WHERE "requestId" = $1`, [sync.requestId]),
+    (error) => error.code === "23505");
+  });
+
   test("N8 DOWNLOAD_EXPIRED por prazo só depois de 48 h (guarda no banco); EXPIRADA remota a qualquer momento", async () => {
     const sync = await downloading();
     assertCode(await transition(sync.jobId, sync.lease, "DOWNLOAD_EXPIRED", { errorCode: "RFB_DOWNLOAD_PRAZO_EXCEDIDO" }),

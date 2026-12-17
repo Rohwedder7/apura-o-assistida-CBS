@@ -20,7 +20,10 @@ const CAUSE = /^[A-Z0-9_]{1,32}$/;
 const EVENT_CODE = /^[A-Z0-9_]{1,64}$/;
 
 // SPEC 06D/06E: RFB_TOKEN_TEST é o teste de conexão (um pedido de token), só em ambiente real e com uma única tentativa.
-const KINDS = ["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST"] as const;
+// SPEC 02H-S3/S4: RFB_BACKFILL e RFB_REPROCESS só nascem pelas rotas /internal/v1/rfb-history (historicoJobs.ts); o
+// POST genérico recusa (400 INVALID). O claim aceita todos.
+const KINDS = ["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST", "RFB_BACKFILL", "RFB_REPROCESS"] as const;
+const ENQUEUE_KINDS = ["SYNC_FEED", "SAP_IMPORT", "RECONCILIATION", "RFB_TOKEN_TEST"] as const;
 const SINGLE_ATTEMPT_KINDS: ReadonlySet<string> = new Set(["RFB_TOKEN_TEST"]);
 // SPEC 06F-3: só os jobs da Receita geram evento (JOB_ADIADO/JOB_FALHOU); SAP e conciliação não.
 const RFB_KINDS: ReadonlySet<string> = new Set(["SYNC_FEED", "RFB_TOKEN_TEST"]);
@@ -28,6 +31,7 @@ const environment = { type: "string", enum: ["demo", "homologacao", "producao"] 
 const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
 const uuid = { type: "string", format: "uuid" } as const;
 const kind = { type: "string", enum: KINDS } as const;
+const enqueueKind = { type: "string", enum: ENQUEUE_KINDS } as const;
 const jsonObject = { type: "object" } as const;
 const sha256 = { type: "string", pattern: "^[0-9a-f]{64}$" } as const;
 const leaseSeconds = { type: "integer", minimum: 1, maximum: 900 } as const;
@@ -41,7 +45,7 @@ const enqueueBody = {
   type: "object", additionalProperties: false,
   required: ["kind", "environment", "baseCnpj", "idempotencyKey", "payload"],
   properties: {
-    kind, environment, baseCnpj,
+    kind: enqueueKind, environment, baseCnpj,
     // ASCII visível, sem espaço: a chave pode aparecer em diagnóstico sem risco de quebra de linha.
     idempotencyKey: { type: "string", pattern: "^[!-~]{1,128}$" },
     // Objeto livre: sem additionalProperties:false o removeAdditional do Fastify não toca o conteúdo.

@@ -28,17 +28,26 @@ import os
 import re
 import signal
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from cbs.batches import BatchItemIn, SourceBatchIn
+from cbs.batches import BatchItemIn, HistoricoIn, SourceBatchIn
 from cbs.coverage import ingestion_declaration
+from cbs.historico_rfb import (
+    BRUTO_AUSENTE,
+    HASH_DIVERGENTE,
+    HISTORY_KINDS,
+    TIQUETE_AUSENTE,
+    BackfillContext,
+    ReprocessContext,
+)
 from cbs.jobs import ClaimedJob, JobLease
 from cbs.observability import log_event, reset_correlation, reset_job, set_correlation, set_job
-from cbs.persistence import Conflict, Persistence, PersistenceError, QuotaExhausted
-from cbs.rawstore import RawStore, RawStoreError, build_raw_store
+from cbs.persistence import Conflict, Persistence, PersistenceError, QuotaExhausted, Rejected
+from cbs.rawstore import RawHashMismatch, RawStore, RawStoreError, build_raw_store
 from cbs.rfb import (
     CREDENTIAL_REF,
     FEED_PATHS,
@@ -61,6 +70,7 @@ from cbs.rfb_config import AMBIENTES, HOST_NOT_CONFIRMED
 from cbs.rfb_download import DownloadFailure, ObjectDownloader
 from cbs.rfb_feeds import FeedCatalog, FeedError, build_feed_catalog
 from cbs.rfb_http import http_fields
+from cbs.rfb_oficial import OfficialBatch, OfficialCatalog, build_history_catalog
 from cbs.syncs import (
     DEADLINE_SECONDS,
     DOWNLOAD_HOST,
@@ -75,9 +85,11 @@ from cbs.syncs import (
 logger = logging.getLogger("cbs.worker")
 
 LEASE_SECONDS = 60
-WORKER_KINDS = ["SYNC_FEED"]
+# SPEC 02H-S3/S4: os dois workers também executam backfill e reprocessamento do seu ambiente (demo no `worker`,
+# homologacao/producao no `rfb-worker`); sem rfb-worker, o job de ambiente real fica QUEUED.
+WORKER_KINDS = ["SYNC_FEED", *HISTORY_KINDS]
 # SPEC 06D: o rfb-worker (modo real) também executa o teste de conexão.
-REAL_WORKER_KINDS = ["SYNC_FEED", "RFB_TOKEN_TEST"]
+REAL_WORKER_KINDS = ["SYNC_FEED", "RFB_TOKEN_TEST", *HISTORY_KINDS]
 CONFIRMATION_SECONDS = 15 * 60
 HOST_WAIT_SECONDS = 900
 CONFIG_UNAVAILABLE = "RFB_CONFIG_INDISPONIVEL"
@@ -98,6 +110,17 @@ COVERAGE_ATTEMPTS = 3
 FACT_REJECTIONS = {"DUPLICATE_FACT_KEY": "ARQUIVO_FATO_DUPLICADO", "ORIGIN_IN_FUTURE": "ARQUIVO_DATA_FUTURA"}
 # SPEC 02D (D13): o registro de até 20.000 fatos pode levar até 45 s; o lease é estendido antes de gravar.
 PROMOTION_LEASE_SECONDS = 120
+# SPEC 02H: escrita dupla (EAV + histórico tipado) ligada por padrão; CBS_RFB_HISTORICO_TIPADO=off volta ao corpo
+# anterior. Qualquer outro valor impede o boot (sem adivinhar).
+HISTORICO_FLAG = "CBS_RFB_HISTORICO_TIPADO"
+SCHEMA_INCOMPATIVEL = "ARQUIVO_SCHEMA_INCOMPATIVEL"
+
+
+def historico_tipado_ligado(env: Mapping[str, str] | None = None) -> bool:
+    value = (os.environ if env is None else env).get(HISTORICO_FLAG, "on").strip().lower()
+    if value not in ("on", "off"):
+        raise ValueError(f"{HISTORICO_FLAG} aceita on ou off")
+    return value == "on"
 
 
 @dataclass(frozen=True)
@@ -113,7 +136,8 @@ class SyncWorker:
         self, store: Persistence, rfb: RfbClient | None, worker_id: str, lease_seconds: int = LEASE_SECONDS,
         jitter: Jitter = system_jitter, downloader: ObjectDownloader | None = None,
         catalog: FeedCatalog | None = None, raw_store: RawStore | None = None, environment: str | None = None,
-        kinds: list[str] | None = None, real: RealRfb | None = None,
+        kinds: list[str] | None = None, real: RealRfb | None = None, historico_tipado: bool = True,
+        history_catalog: OfficialCatalog | None = None,
     ):
         if real is None and rfb is None:
             raise ValueError("O worker precisa do cliente simulado ou do resolvedor por job do modo real")
@@ -131,6 +155,9 @@ class SyncWorker:
         self.environment = environment
         self.kinds = list(kinds or WORKER_KINDS)
         self.real = real
+        self.historico_tipado = historico_tipado
+        # SPEC 02H-S3: schemas vigentes + anteriores (só o backfill), carregado no primeiro job que precisar.
+        self.history_catalog = history_catalog
         # Simulado (e testes legados): cliente e downloader fixos, iguais para todo job.
         self._fixed = None if rfb is None else JobRfb(rfb, downloader)
         # SPEC 06F: o real alterna os dois ambientes reais (ou só o pedido); o simulado mantém o seu.
@@ -187,6 +214,9 @@ class SyncWorker:
     async def _run_claimed(self, job: ClaimedJob) -> str:
         lease = job.lease()
         try:
+            if job.kind in HISTORY_KINDS:
+                # SPEC 02H-S3/S4: antes de _resolve: sem configuração, token ou HTTP à Receita.
+                return await self._history(job, lease)
             rfb = await self._resolve(job)
             if rfb is None:
                 # Zero requisições à Receita; o job volta à fila com backoff (retentável).
@@ -507,24 +537,17 @@ class SyncWorker:
                     delaySeconds=self._download_delay(self._download_tries(job.checkpoint), self.jitter()), **fetched,
                 ))
             else:
-                # Evidência da recusa: caminho JSON seguro e hash do bruto guardado (nunca o conteúdo).
+                # Evidência da recusa: caminho JSON seguro e hash do bruto guardado (nunca o conteúdo). SPEC 02H: a recusa
+                # de schema leva a versão do schema vigente (drift de ingestão gravado pela persistência).
+                drift = {"schemaVersion": self.catalog.schema_version(view.feed)} if error.code == SCHEMA_INCOMPATIVEL else {}
                 await self._record(lease, TransitionIn(
                     outcome="DOWNLOAD_REJECTED", errorCode=error.code, rejectionPath=error.path,
-                    rejectedSha256=hashlib.sha256(data).hexdigest(), **fetched,
+                    rejectedSha256=hashlib.sha256(data).hexdigest(), **drift, **fetched,
                 ))
             return self._log("arquivo_rejeitado", job.id, error.code)
 
-        items = [
-            BatchItemIn(
-                ordinal=fact.ordinal, key=fact.item_key, amount=fact.amount, pa=fact.pa, metric=fact.metric,
-                originAt=fact.origin_at, originSource=fact.origin_source, origem=fact.origem,
-                documento=fact.documento, documentKey=fact.document_key, tipo=fact.tipo,
-                numeroDarf=fact.numero_darf, sequencial=fact.sequencial, perspective=fact.perspective,
-                sourcePointer=fact.source_pointer, valueSource=fact.value_source,
-                attributes=dict(fact.attributes),
-            )
-            for fact in parsed.facts
-        ]
+        items = self._items(parsed)
+        historico = self._historico(parsed)
         # Lote grande: estende o lease antes da gravação (a transação da persistência pode levar até 30 s).
         await self.store.heartbeat_job(lease, PROMOTION_LEASE_SECONDS)
         for attempt in range(COVERAGE_ATTEMPTS):
@@ -534,7 +557,7 @@ class SyncWorker:
                 requestId=view.requestId, environment=job.environment, baseCnpj=job.baseCnpj,
                 origin=f"RFB_{view.feed}", sha256=parsed.sha256, schemaVersion=parsed.schema_version,
                 generatedAt=parsed.generated_at, recordCount=parsed.record_count, rawRef=stored.ref,
-                rawBytes=stored.size, items=items, coverage=ingestion_declaration(current),
+                rawBytes=stored.size, items=items, coverage=ingestion_declaration(current), historico=historico,
             )
             try:
                 # SPEC 06G: o status do GET do arquivo vai ao evento CONSULTA_INGERIDA (fora do hash do lote).
@@ -556,7 +579,143 @@ class SyncWorker:
                     ))
                     return self._log("arquivo_rejeitado", job.id, code)
                 raise
+            except Rejected as error:
+                if error.code != "HISTORICO_DIVERGENTE":
+                    raise
+                # SPEC 02H: itens e histórico do mesmo arquivo divergiram (defeito local): nada gravado, não retentável.
+                await self._record(lease, TransitionIn(
+                    outcome="DOWNLOAD_REJECTED", errorCode="ARQUIVO_HISTORICO_DIVERGENTE", rejectedSha256=parsed.sha256,
+                    **fetched,
+                ))
+                return self._log("arquivo_rejeitado", job.id, "ARQUIVO_HISTORICO_DIVERGENTE")
             return self._log("baixada", job.id, lote=registration.id)
+        raise AssertionError("inalcançável")  # pragma: no cover
+
+    @staticmethod
+    def _items(parsed: OfficialBatch) -> list[BatchItemIn]:
+        return [
+            BatchItemIn(
+                ordinal=fact.ordinal, key=fact.item_key, amount=fact.amount, pa=fact.pa, metric=fact.metric,
+                originAt=fact.origin_at, originSource=fact.origin_source, origem=fact.origem,
+                documento=fact.documento, documentKey=fact.document_key, tipo=fact.tipo,
+                numeroDarf=fact.numero_darf, sequencial=fact.sequencial, perspective=fact.perspective,
+                sourcePointer=fact.source_pointer, valueSource=fact.value_source,
+                attributes=dict(fact.attributes),
+            )
+            for fact in parsed.facts
+        ]
+
+    def _historico(self, parsed: OfficialBatch) -> HistoricoIn | None:
+        return (HistoricoIn.model_validate(parsed.historico)
+                if self.historico_tipado and parsed.historico is not None else None)
+
+    # ---- SPEC 02H-S3/S4 · backfill e reprocessamento: bruto guardado, nenhuma chamada à Receita ----
+
+    async def _history(self, job: ClaimedJob, lease: JobLease) -> str:
+        if self.raw_store is None or self.catalog is None:
+            # Worker sem volume do bruto ou catálogo: volta à fila (retentável), nada gravado.
+            await self.store.fail_job(lease, "HISTORICO_INDISPONIVEL", True)
+            return self._log("historico_indisponivel", job.id, "HISTORICO_INDISPONIVEL")
+        context = await self.store.rfb_history_context(lease)
+        if isinstance(context, BackfillContext):
+            return await self._backfill(job, lease, context, self.raw_store)
+        return await self._reprocess(job, lease, context, self.raw_store, self.catalog)
+
+    async def _history_drift(self, job: ClaimedJob, lease: JobLease, code: str, path: str | None = None) -> str:
+        await self.store.rfb_history_drift(lease, code, path)
+        return self._log("historico_drift", job.id, code)
+
+    @staticmethod
+    def _read_raw(raw_store: RawStore, reference: str, expected: str) -> bytes | str:
+        """Bruto conferido pelo hash do nome e pelo sha256 esperado; falha = código do drift (nunca o conteúdo)."""
+        try:
+            data = raw_store.read(reference)
+        except RawHashMismatch:
+            return HASH_DIVERGENTE
+        except RawStoreError:
+            return BRUTO_AUSENTE
+        return data if hashlib.sha256(data).hexdigest() == expected else HASH_DIVERGENTE
+
+    def _backfill_catalog(self) -> OfficialCatalog:
+        if self.history_catalog is None:
+            self.history_catalog = build_history_catalog()
+        return self.history_catalog
+
+    async def _backfill(self, job: ClaimedJob, lease: JobLease, context: BackfillContext, raw_store: RawStore) -> str:
+        """S3: relê o bruto do lote pelo rawRef, confere o sha256 do lote e valida pelo schema DA VERSÃO DO LOTE com o
+        tíquete e a raiz originais. A persistência confere a paridade com os fatos do lote e grava (BACKFILL)."""
+        if context.rawRef is None:
+            return await self._history_drift(job, lease, BRUTO_AUSENTE)
+        raw = self._read_raw(raw_store, context.rawRef, context.sha256)
+        if isinstance(raw, str):
+            return await self._history_drift(job, lease, raw)
+        if context.ticket is None:
+            return await self._history_drift(job, lease, TIQUETE_AUSENTE)
+        try:
+            parsed = self._backfill_catalog().parse_version(context.schemaVersion, context.feed, raw, context.ticket,
+                                                            job.baseCnpj)
+        except FeedError as error:
+            return await self._history_drift(job, lease, error.code, error.path)
+        await self.store.heartbeat_job(lease, PROMOTION_LEASE_SECONDS)
+        outcome = await self.store.rfb_history_backfill(lease, context.batchId,
+                                                        HistoricoIn.model_validate(parsed.historico))
+        if outcome.resultado == "DRIFT":
+            return self._log("historico_drift", job.id, outcome.codigo, lote=context.batchId)
+        action = "historico_gravado" if outcome.resultado == "GRAVADO" else "historico_existente"
+        return self._log(action, job.id, lote=context.batchId)
+
+    async def _reprocess(self, job: ClaimedJob, lease: JobLease, context: ReprocessContext, raw_store: RawStore,
+                         catalog: FeedCatalog) -> str:
+        """S4: relê o bruto recusado pelo hash (sem nova consulta), valida pelo schema VIGENTE e promove pela rota do
+        lote com o lease deste job. A declaração da ingestão é sempre INDETERMINADA (nunca amplia a cobertura)."""
+        if context.rejectedSha256 is None or context.schemaVersion is None:
+            await self.store.fail_job(lease, "ESTADO_INCONSISTENTE", False)
+            return self._log("inconsistente", job.id)
+        if catalog.schema_version(context.feed) != context.schemaVersion:
+            # O pedido fixou outro schema vigente (worker e API em versões diferentes): nada gravado; volta à fila
+            # com backoff até o worker da mesma versão assumir (limitado por maxAttempts).
+            await self.store.fail_job(lease, "SCHEMA_VERSAO_DIVERGENTE", True)
+            return self._log("schema_divergente", job.id, "SCHEMA_VERSAO_DIVERGENTE")
+        try:
+            reference = RawStore.ref(job.environment, job.baseCnpj, context.feed, context.rejectedSha256)
+        except RawStoreError:
+            return await self._history_drift(job, lease, BRUTO_AUSENTE)
+        raw = self._read_raw(raw_store, reference, context.rejectedSha256)
+        if isinstance(raw, str):
+            return await self._history_drift(job, lease, raw)
+        if context.ticket is None:
+            return await self._history_drift(job, lease, TIQUETE_AUSENTE)
+        try:
+            parsed = catalog.parse(context.feed, raw, context.ticket, job.baseCnpj)
+        except FeedError as error:
+            return await self._history_drift(job, lease, error.code, error.path)
+        items = self._items(parsed)
+        historico = self._historico(parsed)
+        await self.store.heartbeat_job(lease, PROMOTION_LEASE_SECONDS)
+        for attempt in range(COVERAGE_ATTEMPTS):
+            current = await self.store.current_coverage(job.environment, job.baseCnpj, context.feed)
+            batch = SourceBatchIn(
+                requestId=context.requestId, environment=job.environment, baseCnpj=job.baseCnpj,
+                origin=f"RFB_{context.feed}", sha256=parsed.sha256, schemaVersion=parsed.schema_version,
+                generatedAt=parsed.generated_at, recordCount=parsed.record_count, rawRef=reference,
+                rawBytes=len(raw), items=items, coverage=ingestion_declaration(current), historico=historico,
+            )
+            try:
+                registration = await self.store.register_source_batch(batch, lease)
+            except Conflict as error:
+                if error.code == "COVERAGE_STALE" and attempt < COVERAGE_ATTEMPTS - 1:
+                    continue
+                if error.code in ("COVERAGE_STALE", "CLOCK_REGRESSION"):
+                    await self.store.fail_job(lease, error.code, True)
+                    return self._log("reprocessamento_adiado", job.id, error.code)
+                if error.code in FACT_REJECTIONS:
+                    return await self._history_drift(job, lease, FACT_REJECTIONS[error.code])
+                raise
+            except Rejected as error:
+                if error.code != "HISTORICO_DIVERGENTE":
+                    raise
+                return await self._history_drift(job, lease, "ARQUIVO_HISTORICO_DIVERGENTE")
+            return self._log("reprocessada", job.id, lote=registration.id)
         raise AssertionError("inalcançável")  # pragma: no cover
 
 
@@ -602,6 +761,7 @@ def build_worker(store: Persistence, components: RfbComponents, identity: str) -
     return SyncWorker(
         store, components.client, identity, downloader=components.downloader, catalog=build_feed_catalog(),
         raw_store=build_raw_store(), environment=components.environment, kinds=kinds, real=components.real,
+        historico_tipado=historico_tipado_ligado(),
     )
 
 

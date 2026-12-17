@@ -90,6 +90,8 @@ services:
       CBS_RFB_MODE: simulado
       CBS_RFB_SIMULATOR: /app/fixtures/rfb-simulador.demo.json
       CBS_RFB_SCHEMA_DIR: /app/contracts/schemas/rfb/oficial
+      # SPEC 02H: escrita dupla (EAV + histórico tipado); "off" volta ao corpo anterior.
+      CBS_RFB_HISTORICO_TIPADO: ${CBS_RFB_HISTORICO_TIPADO:-on}
       CBS_RAW_DIR: /var/lib/cbs/raw
       CBS_WORKER_IDLE_SECONDS: ${CBS_WORKER_IDLE_SECONDS:-5}
     volumes:

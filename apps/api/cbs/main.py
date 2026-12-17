@@ -21,6 +21,7 @@ from cbs import (
     cobertura,
     companies,
     conciliacao,
+    historico_rfb_api,
     importacoes,
     lotes_rfb,
     lotes_sap,
@@ -76,6 +77,7 @@ app.include_router(rfb_configuracao.router)
 app.include_router(rfb_eventos.router)
 app.include_router(rfb_auditoria.router)
 app.include_router(rfb_monitoramento.router)
+app.include_router(historico_rfb_api.router)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MESSAGES = {

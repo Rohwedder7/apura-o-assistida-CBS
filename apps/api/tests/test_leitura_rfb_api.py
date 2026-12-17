@@ -14,7 +14,15 @@ from cbs import auth
 from cbs.batches import SourceBatchOut, SourceBatchPage
 from cbs.main import app
 from cbs.persistence import CursorNotFound, NotFound, get_persistence
-from cbs.syncs import RfbFactOut, RfbFactPage, RfbLotFactPage, SyncListItem, SyncListPage, ingestion_state
+from cbs.syncs import (
+    RfbFactOut,
+    RfbFactPage,
+    RfbLatestFactOut,
+    RfbLotFactPage,
+    SyncListItem,
+    SyncListPage,
+    ingestion_state,
+)
 
 BASE = "99900001"
 JOB_A = "00000000-0000-4000-8000-00000000000a"
@@ -102,7 +110,10 @@ class ReadOnlyStore(AuthFakeStore):
             raise CursorNotFound()
         sint = fact(itemKey="K1", valueSource=None, origem=None, documento=None, documentKey=None, sourcePointer=None,
                     originSource="GERADO_EM", amount="12.50")
-        return RfbFactPage(facts=[sint, fact()], nextAfter=None)
+        # SPEC 02H-S0: a última versão traz o sinal de empate divergente (mesma janela do snapshot).
+        latest = [RfbLatestFactOut.model_validate({**row.model_dump(), "conflitoVersao": conflict})
+                  for row, conflict in ((sint, False), (fact(), True))]
+        return RfbFactPage(facts=latest, nextAfter=None)
 
 
 @pytest.fixture
@@ -311,6 +322,10 @@ def test_latest_facts_semantics(client, store):
     assert body["semantica"] == "ULTIMA_VERSAO_CONHECIDA"
     assert set(body) == {"itens", "proximo", "semantica"}
     sint = body["itens"][0]
+    assert [item["conflitoVersao"] for item in body["itens"]] == [False, True]
+    assert set(sint) == {"loteId", "ordinal", "feed", "pa", "metrica", "valor", "valueSource", "identidade",
+                         "perspectiva", "caminhoOrigem", "versaoFato", "origemEm", "origemFonte", "conhecidoEm",
+                         "conflitoVersao"}
     assert sint["identidade"] == {"itemKey": "K1", "origem": None, "documento": None, "chave": None, "tipo": None,
                                   "numeroDarf": None, "sequencial": None}
     assert sint["valueSource"] is None and sint["valor"] == "12.50"
