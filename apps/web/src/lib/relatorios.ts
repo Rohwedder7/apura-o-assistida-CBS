@@ -350,6 +350,7 @@ const MOTIVO_LABEL: Record<string, string> = {
   SAP_ITEM_REPETIDO: "O mesmo item aparece repetido no SAP; não é somado",
   SAP_ATRIBUTOS_DIVERGENTES: "Linhas do SAP com número ou parceiro diferentes para a mesma chave",
   MULTIPLOS_FATOS_RFB: "Mais de um registro da Receita para a mesma chave",
+  CONFLITO_VERSAO: "Versões divergentes da Receita com a mesma data de atualização; fica fora dos totais",
   ORIGEM_SEM_REGRA: "Origem do documento sem regra de comparação aprovada",
   COBERTURA_RECEITA_INCOMPLETA: "A coleta da Receita está incompleta para esta natureza",
   COBERTURA_SAP_INCOMPLETA: "O SAP não foi importado ou está incompleto para esta natureza",

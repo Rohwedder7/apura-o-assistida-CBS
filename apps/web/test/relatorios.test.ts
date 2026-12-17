@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   AMBIENTE_REL_LABEL, ambientesSchema, applyFiltersState, buildRelSearch, changeAmbienteState, escoposPath, changeVisaoState, classificacaoOficial, closeDocState, compositionCloses,
   coverageMetric, DEFAULT_REL, describeRelFilters, detalhePath, documentosPath, documentosSchema, isIndicatorOf,
-  listKey, openDocState, parseRelSearch, resumoPath, resumoSchema, selectIndicatorState, situacaoLabel, valueText,
+  listKey, motivoLabel, openDocState, parseRelSearch, resumoPath, resumoSchema, selectIndicatorState, situacaoLabel, valueText,
   coberturaReceitaAviso, detalheSchema, filtersFormKey, firstInvalidField, parceiroOrigemTexto, parceiroMotivoLabel,
   procedenciaReceita, shortSha, toggleDocState, toggleIndicatorState, toggleSituacaoState,
 } from "../src/lib/relatorios.ts";
@@ -259,4 +259,10 @@ test("06E: ambiente na URL, nos caminhos e na troca (filtros e detalhe zerados)"
   assert.deepEqual(trocado, { visao: "debitos", raiz: "12345678", pa: DEFAULT_REL.pa, pagina: 1, ambiente: "demo" });
   assert.equal(AMBIENTE_REL_LABEL.homologacao, "Produção Restrita (QAS)");
   assert.ok(ambientesSchema.safeParse({ ambientes: [{ environment: "demo", rotulo: "Demonstração", fonte: "Simulador" }] }).success);
+});
+
+test("02F · motivo de conflito de versão tem rótulo próprio e diz que fica fora dos totais", () => {
+  assert.match(motivoLabel("CONFLITO_VERSAO"), /versões divergentes/i);
+  assert.match(motivoLabel("CONFLITO_VERSAO"), /fora dos totais/);
+  assert.equal(motivoLabel("OUTRO"), "Motivo não reconhecido");
 });

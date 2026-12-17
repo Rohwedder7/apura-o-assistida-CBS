@@ -5,6 +5,8 @@
   ("Receita Federal") e o lote de cada fato. A cobertura vem da declaração persistida vigente: COMPLETA continua
   COMPLETA; qualquer outro estado vira INCOMPLETA com os motivos gravados; sem declaração = INCOMPLETA
   `SEM_DECLARACAO`. `FeedCoverage` não tem PA: a cobertura vale para o feed no escopo todo (limitação registrada).
+  SPEC 02F: o snapshot já elege a versão vigente pela regra da ADR 008 (maior originAt); documento com fato em
+  `conflitoVersao` não traz valor algum e sai AMBIGUO/CONFLITO_VERSAO.
 - SAP: `FonteSapSintetica` lê `sap-<pa>.json` (`sap-rel-1`) do cenário sintético; ausente = nenhum lote (None).
 - `CenarioSintetico` (`fixtures/relatorios/cenario.json`) só declara o corte do lado SAP por PA.
 - `FonteReceitaSintetica` passa os arquivos oficiais do cenário pelo parser; fica restrita a testes de contrato e ao
@@ -275,6 +277,9 @@ class FonteReceitaBanco:
                 linhas = await self._fatos(ambiente, base_cnpj, pa, feed, cabeca.corteConhecimento) if head.temFatosNoPa else []
                 if any(linha.feed != feed or linha.pa != pa for linha in linhas):
                     raise FonteIndisponivel()
+                # SPEC 02F: um fato em conflito de versão invalida o documento inteiro (nenhum valor dele é usado).
+                conflitos = frozenset(linha.documentKey for linha in linhas if linha.conflitoVersao)
+                linhas = [linha for linha in linhas if linha.documentKey not in conflitos]
                 feeds[feed] = FeedReceita(
                     feed=feed, sha256=head.sha256, schema_version=head.schemaVersion, generated_at=head.generatedAt,
                     facts=tuple(_fato_oficial(linha) for linha in linhas),
@@ -284,6 +289,7 @@ class FonteReceitaBanco:
                         generated_at=head.generatedAt, procedencia=head.procedencia),
                     lotes={f"{linha.itemKey}|{linha.metric}": LoteRef(linha.loteId, linha.loteSha256,
                                                                       linha.loteCapturedAt) for linha in linhas},
+                    conflitos=conflitos,
                 )
         except FonteIndisponivel:
             raise

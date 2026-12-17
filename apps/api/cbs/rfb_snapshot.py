@@ -49,6 +49,8 @@ class SnapshotFato(_Estrito):
     loteCapturedAt: AwareDatetime
     loteGeneratedAt: AwareDatetime
     procedencia: Procedencia
+    # SPEC 02F (ADR 008): empate de originAt com conteúdo divergente na versão vigente; o valor não pode ser usado.
+    conflitoVersao: bool
 
     def valor(self) -> Decimal:
         return Decimal(self.amount)

@@ -420,3 +420,11 @@ Frontend U3 por decisão do usuário ([SPEC-05G](../specs/SPEC-05G-painel-analis
 - **cbs-local.** O orquestrador o atualizou em 2026-12-16 com backup em `~/.cbs-backups`, depois da 06F-2 e da 06F-3 (migrations até `202612170001`). 06F-4 e 06F-5 (sem migration) ainda não aplicadas lá.
 - **Próxima ação.** Aplicar 06F-4/06F-5 e a 06G (migration `202612180001`) no `cbs-local` (orquestrador: backup, `sh scripts/cbs-real.sh up`, `status`); inspeção no navegador da 06F-2 e da 06F-4 (390/768/1440, console, rede, a11y, troca de ambiente em outra aba) quando houver Chrome para o MCP `chrome-devtools`.
 - **Pendências.** Confirmação oficial da cota por credencial somando ambientes; host do arquivo da Produção Restrita (usuário); riscos da 06F-2 no ADR 018 (`usable` sem empresa, segredo compartilhado QAS/PRD, corrida revogar × gravar, `rollback-0015`); itens de UI registrados na correção da 06F-2 (aviso fora da vista em 390 px, `h2` focado sem indicador, foco de "Cancelar" em `/configuracoes/chaves`).
+
+## SPEC 02F · versão vigente dos fatos RFB (2026-12-17)
+
+Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATORIOS.md](EVOLUCAO-RELATORIOS.md).
+
+- [SPEC-02F](../specs/SPEC-02F-vigencia.md): `rfb-snapshot` e `rfb-facts` elegem por `originAt DESC, versionSeq ASC` (ADR 008; nota na ADR 015 D2). Empate divergente = `conflitoVersao` no snapshot; o FastAPI marca o documento `ambiguo`/`CONFLITO_VERSAO`, fora dos totais. Sem migration.
+- Resultados desta execução: regressão vermelha antes (80,00 no lugar de 100,00); `test:db` 274/274 em `cbs-test`; pytest 1513; web 242/242; gates aprovados.
+- **Próxima ação.** Commit e atualização do `cbs-local` pelo orquestrador; planejar a 02G.

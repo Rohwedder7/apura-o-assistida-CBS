@@ -5,10 +5,13 @@ import { pa } from "./coverage.js";
 /**
  * SPEC 05I (ADR 015) · leitura da Receita persistida para os relatórios. Somente leitura, sem Receita.
  *
- * - `rfb-snapshot`: fatos de documento (forma oficial, débitos ou créditos) vigentes no corte de conhecimento:
- *   maior versionSeq por (itemKey, metric) no escopo, feed e PA com knownAt <= corte (padrão: relógio do banco). A
- *   tabela é append-only e versionSeq é monótono sob o advisory lock do escopo, então o resultado reproduz "o que se
- *   sabia". Cada fato traz a procedência e o lote (join com SourceBatch) e só `emissao`/`registro` de `attributes`.
+ * - `rfb-snapshot`: fatos de documento (forma oficial, débitos ou créditos) vigentes no corte de conhecimento.
+ *   SPEC 02F (ADR 008, a mesma regra de `cbs.coverage.select_visible`): entre as versões de (itemKey, metric) no
+ *   escopo, feed e PA com knownAt <= corte (padrão: relógio do banco), vence a de maior originAt; empate de originAt
+ *   elege a menor versionSeq, e se os contentHash empatados divergem o fato sai com `conflitoVersao = true` (o
+ *   consumidor não pode usar o valor). Arquivo antigo que chega tarde nunca vence. A tabela é append-only, então o
+ *   resultado reproduz "o que se sabia". Cada fato traz a procedência e o lote (join com SourceBatch) e só
+ *   `emissao`/`registro` de `attributes`.
  * - `rfb-snapshot/head`: por feed, o lote-cabeça (maior versão capturada até o corte), a declaração de cobertura
  *   vigente no corte e se há fato do PA. Feed sem lote fica ausente. Devolve o corte usado (microssegundos), que o
  *   cliente repassa ao snapshot para ler tudo no mesmo instante.
@@ -37,7 +40,7 @@ interface SnapshotRow {
   versionSeq: number;
   originAt: Date; originSource: string; knownAt: Date; emissao: string | null; registro: string | null;
   loteId: string; loteSha256: string; loteVersao: number; schemaVersion: string; loteCapturedAt: Date;
-  loteGeneratedAt: Date; procedencia: string;
+  loteGeneratedAt: Date; procedencia: string; conflitoVersao: boolean;
 }
 
 interface HeadRow {
@@ -86,15 +89,17 @@ export function registerRfbSnapshotRoutes(server: FastifyInstance, prisma: Prism
         v."origem", v."documento", v."documentKey", v."ordinal", v."sourcePointer", v."versionSeq", v."originAt", v."originSource",
         v."knownAt", v."emissao", v."registro", b."id"::text AS "loteId", b."sha256" AS "loteSha256",
         b."version" AS "loteVersao", b."schemaVersion", b."capturedAt" AS "loteCapturedAt",
-        b."generatedAt" AS "loteGeneratedAt", b."procedencia"
+        b."generatedAt" AS "loteGeneratedAt", b."procedencia", v."conflitoVersao"
       FROM (
         SELECT DISTINCT ON (f."itemKey", f."metric") f."id", f."feed", f."pa", f."metric", f."amount", f."valueSource",
           f."itemKey", f."origem", f."documento", f."documentKey", f."ordinal", f."sourcePointer", f."versionSeq", f."originAt",
           f."originSource", f."knownAt", f."batchId", f."attributes" ->> 'emissao' AS "emissao",
-          f."attributes" ->> 'registro' AS "registro"
+          f."attributes" ->> 'registro' AS "registro",
+          (min(f."contentHash") OVER empate <> max(f."contentHash") OVER empate) AS "conflitoVersao"
         FROM "RfbFactVersion" AS f
         WHERE ${scoped} AND f."knownAt" <= ${corte.sql} ${keyset}
-        ORDER BY f."itemKey", f."metric", f."versionSeq" DESC
+        WINDOW empate AS (PARTITION BY f."itemKey", f."metric", f."originAt")
+        ORDER BY f."itemKey", f."metric", f."originAt" DESC, f."versionSeq" ASC
       ) AS v
       JOIN "SourceBatch" AS b ON b."id" = v."batchId" AND b."environment" = ${env} AND b."baseCnpj" = ${root}
       ORDER BY v."itemKey", v."metric"

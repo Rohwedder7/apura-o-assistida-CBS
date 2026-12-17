@@ -142,7 +142,8 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
         SELECT DISTINCT ON (f."itemKey", f."metric") ${FACT_COLUMNS}
         FROM "RfbFactVersion" AS f
         WHERE ${scoped} ${keyset}
-        ORDER BY f."itemKey", f."metric", f."versionSeq" DESC
+        -- SPEC 02F (ADR 008): maior originAt vence; empate de originAt elege a menor versionSeq.
+        ORDER BY f."itemKey", f."metric", f."originAt" DESC, f."versionSeq" ASC
       ) AS latest
       ORDER BY latest."itemKey", latest."metric"
       LIMIT ${limit + 1}`;

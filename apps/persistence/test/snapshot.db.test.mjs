@@ -189,6 +189,77 @@ describe("05I · rfb-snapshot", () => {
     assert.equal(head.feeds.DEBITOS.temFatosNoPa, true);
   });
 
+  test("02F · arquivo antigo que chega tarde não vence (maior originAt; ADR 008)", async () => {
+    const root = fresh();
+    const query = `environment=demo&baseCnpj=${root}&pa=2026-08&feed=DEBITOS`;
+    const recente = await promote(root, [doc(1, "SINT-VIG-0001", { amount: "100.00", originAt: "2026-09-05T10:00:00.000Z" })]);
+    const antigo = await promote(root, [doc(1, "SINT-VIG-0001", { amount: "80.00", originAt: "2026-09-04T10:00:00.000Z" })]);
+    const facts = await snapshotAll(query);
+    assert.deepEqual(facts.map((f) => [f.documentKey, f.amount, f.versionSeq, f.loteId, f.conflitoVersao]),
+      [["SINT-VIG-0001", "100.00", 1, recente.id, false]]);
+    // No corte do primeiro lote só ele era conhecido; no corte do segundo o mais novo continua vigente.
+    const noPrimeiro = await snapshotAll(`${query}&corteConhecimento=${recente.capturedAt}`);
+    assert.deepEqual(noPrimeiro.map((f) => f.amount), ["100.00"]);
+    const noSegundo = await snapshotAll(`${query}&corteConhecimento=${antigo.capturedAt}`);
+    assert.deepEqual(noSegundo.map((f) => f.amount), ["100.00"]);
+    const ultimas = await get(`/internal/v1/rfb-facts?environment=demo&baseCnpj=${root}&feed=DEBITOS&pa=2026-08`);
+    assert.deepEqual(ultimas.json().facts.map((f) => [f.amount, f.versionSeq]), [["100.00", 1]]);
+  });
+
+  test("02F · versão mais nova vence; corte anterior mostra o que se sabia", async () => {
+    const root = fresh();
+    const query = `environment=demo&baseCnpj=${root}&pa=2026-08&feed=DEBITOS`;
+    const v1 = await promote(root, [doc(1, "SINT-VIG-0101", { amount: "80.00", originAt: "2026-09-04T10:00:00.000Z" })]);
+    await promote(root, [doc(1, "SINT-VIG-0101", { amount: "100.00", originAt: "2026-09-05T10:00:00.000Z" })]);
+    assert.deepEqual((await snapshotAll(query)).map((f) => [f.amount, f.versionSeq]), [["100.00", 2]]);
+    assert.deepEqual((await snapshotAll(`${query}&corteConhecimento=${v1.capturedAt}`)).map((f) => [f.amount, f.versionSeq]),
+      [["80.00", 1]]);
+  });
+
+  test("02F · empate de originAt: mesmo conteúdo = uma linha (menor versionSeq); divergente = conflito", async () => {
+    const root = fresh();
+    const query = `environment=demo&baseCnpj=${root}&pa=2026-08&feed=DEBITOS`;
+    const at = "2026-09-05T10:00:00.000Z";
+    const primeiro = await promote(root, [doc(1, "SINT-VIG-0201", { amount: "50.00", originAt: at }),
+      doc(2, "SINT-VIG-0202", { amount: "70.00", originAt: at })]);
+    await promote(root, [doc(1, "SINT-VIG-0201", { amount: "50.00", originAt: at })]);
+    const segundo = await promote(root, [doc(1, "SINT-VIG-0202", { amount: "71.00", originAt: at })]);
+    const facts = await snapshotAll(query);
+    assert.deepEqual(facts.map((f) => [f.documentKey, f.amount, f.versionSeq, f.loteId, f.conflitoVersao]), [
+      ["SINT-VIG-0201", "50.00", 1, primeiro.id, false],
+      ["SINT-VIG-0202", "70.00", 1, primeiro.id, true],
+    ]);
+    noForbiddenKeys(facts, "snapshot 02F");
+    // Antes do lote divergente não havia conflito.
+    const antes = await snapshotAll(`${query}&corteConhecimento=${primeiro.capturedAt}`);
+    assert.deepEqual(antes.map((f) => [f.documentKey, f.conflitoVersao]),
+      [["SINT-VIG-0201", false], ["SINT-VIG-0202", false]]);
+    const depois = await snapshotAll(`${query}&corteConhecimento=${segundo.capturedAt}`);
+    assert.deepEqual(depois.map((f) => f.conflitoVersao), [false, true]);
+    // Conflito antigo superado por versão mais nova deixa de ser conflito.
+    await promote(root, [doc(1, "SINT-VIG-0202", { amount: "72.00", originAt: "2026-09-06T10:00:00.000Z" })]);
+    const resolvido = await snapshotAll(query);
+    assert.deepEqual(resolvido.map((f) => [f.documentKey, f.amount, f.conflitoVersao]),
+      [["SINT-VIG-0201", "50.00", false], ["SINT-VIG-0202", "72.00", false]]);
+  });
+
+  test("02F · outro ambiente ou raiz não interfere na versão vigente", async () => {
+    const a = fresh();
+    const b = fresh();
+    const at = "2026-09-05T10:00:00.000Z";
+    await promote(a, [doc(1, "SINT-VIG-0301", { amount: "100.00", originAt: at })]);
+    await promote(a, [doc(1, "SINT-VIG-0301", { amount: "999.00", originAt: "2026-09-07T10:00:00.000Z" })],
+      { environment: "homologacao" });
+    await promote(a, [doc(1, "SINT-VIG-0301", { amount: "55.00", originAt: at })], { environment: "homologacao" });
+    await promote(b, [doc(1, "SINT-VIG-0301", { amount: "11.00", originAt: at })]);
+    const demo = await snapshotAll(`environment=demo&baseCnpj=${a}&pa=2026-08&feed=DEBITOS`);
+    assert.deepEqual(demo.map((f) => [f.amount, f.conflitoVersao]), [["100.00", false]]);
+    const homolog = await snapshotAll(`environment=homologacao&baseCnpj=${a}&pa=2026-08&feed=DEBITOS`);
+    assert.deepEqual(homolog.map((f) => [f.amount, f.conflitoVersao]), [["999.00", false]]);
+    const outra = await snapshotAll(`environment=demo&baseCnpj=${b}&pa=2026-08&feed=DEBITOS`);
+    assert.deepEqual(outra.map((f) => [f.amount, f.conflitoVersao]), [["11.00", false]]);
+  });
+
   test("keyset sem repetir nem perder; 20.000 fatos lidos em menos de 2 s", { timeout: 180_000 }, async () => {
     const root = fresh();
     const items = Array.from({ length: 20_000 }, (_, index) => doc(index + 1, `SINT-REL-${String(index).padStart(6, "0")}`,

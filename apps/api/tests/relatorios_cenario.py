@@ -78,7 +78,7 @@ class BancoFake:
                 "originSource": f.origin_source, "knownAt": capturado, "emissao": f.attributes.get("emissao"),
                 "registro": f.attributes.get("registro"), "loteId": lote_id, "loteSha256": sha, "loteVersao": 1,
                 "schemaVersion": schema, "loteCapturedAt": capturado, "loteGeneratedAt": gerado,
-                "procedencia": "RECEITA_FEDERAL",
+                "procedencia": "RECEITA_FEDERAL", "conflitoVersao": False,
             } for indice, f in enumerate(sorted(facts, key=lambda x: (x.item_key, x.metric)), start=1)]
 
     def _falhar(self):

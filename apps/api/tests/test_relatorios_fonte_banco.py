@@ -50,7 +50,7 @@ def fato(n: int, feed: str = "DEBITOS", lote: str = LOTE_D1, amount: str = "10.0
         "ordinal": n, "sourcePointer": f"/apuracao/0/{feed.lower()}/{n}/cbs/apurado", "versionSeq": 1, "originAt": CAPT,
         "originSource": "ATUALIZADO_EM", "knownAt": CAPT, "emissao": "2026-08-10T09:00:00Z", "registro": None,
         "loteId": lote, "loteSha256": "b" * 64, "loteVersao": 1, "schemaVersion": "of1.0.0.abc", "loteCapturedAt": CAPT,
-        "loteGeneratedAt": CAPT, "procedencia": "RECEITA_FEDERAL",
+        "loteGeneratedAt": CAPT, "procedencia": "RECEITA_FEDERAL", "conflitoVersao": False,
     }
 
 
@@ -236,6 +236,46 @@ async def test_cliente_real_monta_consulta_com_escopo_e_nunca_le_attributes():
 async def test_fato_com_attributes_crus_e_recusado_pelo_contrato():
     with pytest.raises(ValueError):
         SnapshotPagina.model_validate({"facts": [{**fato(1), "attributes": {"niAdquirente": NI}}], "nextAfter": None})
+
+
+@sincrono
+async def test_02f_conflito_de_versao_tira_o_documento_inteiro_dos_fatos_e_o_marca():
+    # Documento 2 com duas métricas; só uma em conflito: nenhum valor do documento pode ser usado.
+    store = FakeStore(facts={"DEBITOS": [fato(1), {**fato(2, amount="20.50"), "conflitoVersao": True},
+                                         {**fato(2, metric="DEBITO_SALDO", amount="5.00"),
+                                          "id": "00000000-0000-4000-8000-000000000099"}, fato(3)]})
+    carregada = await fonte(store).carregar(BASE, PA)
+    assert carregada is not None
+    debitos = carregada.feeds["DEBITOS"]
+    assert debitos is not None
+    assert [f.document_key for f in debitos.facts] == ["SINT-REL-0001", "SINT-REL-0003"]
+    assert debitos.conflitos == frozenset({"SINT-REL-0002"})
+    assert not [chave for chave in debitos.lotes if "SINT-REL-0002" in chave]
+    assert carregada.feeds["CREDITOS"].conflitos == frozenset()
+
+
+@sincrono
+async def test_02f_fato_sem_campo_de_conflito_e_recusado_pelo_contrato():
+    linha = fato(1)
+    del linha["conflitoVersao"]
+    with pytest.raises(ValueError):
+        SnapshotPagina.model_validate({"facts": [linha], "nextAfter": None})
+
+
+@sincrono
+async def test_02f_snapshot_falha_depois_do_cabeca_vira_indisponivel_sem_total_parcial():
+    store = FakeStore(page=1)
+
+    async def falha_no_meio(environment, base_cnpj, pa, feed, after=None, limit=1000, cutoff=None):
+        if after is not None:
+            raise PersistenceError("indisponível")
+        return await FakeStore.rfb_snapshot(store, environment, base_cnpj, pa, feed, after, limit, cutoff)
+
+    store.rfb_snapshot = falha_no_meio
+    cache = CacheReceita()
+    with pytest.raises(FonteIndisponivel):
+        await FonteReceitaBanco(store, cache=cache).carregar(BASE, PA)
+    assert len(cache) == 0, "nada parcial fica em cache"
 
 
 @sincrono

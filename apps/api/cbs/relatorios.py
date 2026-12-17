@@ -116,6 +116,9 @@ class FeedReceita:
     # SPEC 05I: presentes quando a fonte é o banco; `lotes` indexado por "itemKey|métrica".
     evidencia: EvidenciaLote | None = None
     lotes: Mapping[str, LoteRef] = field(default_factory=dict)
+    # SPEC 02F (ADR 008): chaves de documento com conflito de versão (empate de originAt com conteúdo divergente).
+    # Os fatos desses documentos não chegam em `facts`; o documento sai AMBIGUO/CONFLITO_VERSAO, sem valor.
+    conflitos: frozenset[str] = frozenset()
 
 
 # ---- documento ----
@@ -274,7 +277,10 @@ def _pendencia(receita_ok: bool, lado: str, **valores: Decimal | None) -> Situac
 
 
 def _apuracao(operacao: str, registros: tuple[Registro, ...], linhas: list[LinhaSap],
-              cobertura: tuple[bool, bool]) -> Situacao:
+              cobertura: tuple[bool, bool], conflito: bool = False) -> Situacao:
+    if conflito:
+        # SPEC 02F: versão vigente indefinida na Receita; nenhum lado entra em total (sem valor, nunca zero).
+        return Situacao(Status.AMBIGUO.value.lower(), "CONFLITO_VERSAO")
     metrica = METRICA_APURADO[operacao]
     unico = registros[0].facts[metrica].amount if len(registros) == 1 and metrica in registros[0].facts else None
     ids = [linha.itemId for linha in linhas]
@@ -363,16 +369,18 @@ def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str,
         feed = receita.get(FEED[operacao])
         grupos = _registros(feed.facts if feed is not None else ())
         lotes = feed.lotes if feed is not None else {}
-        chaves = set(grupos) | {k for (op, k) in linhas_por_doc if op == operacao}
+        conflitos = feed.conflitos if feed is not None else frozenset()
+        chaves = set(grupos) | set(conflitos) | {k for (op, k) in linhas_por_doc if op == operacao}
         cobertura = relatorio.completa(operacao)
         for chave in chaves:
-            registros = tuple(_registro(origem, modelo, facts, lotes)
-                              for (origem, modelo), facts in sorted(grupos.get(chave, {}).items()))
+            registros = () if chave in conflitos else tuple(
+                _registro(origem, modelo, facts, lotes)
+                for (origem, modelo), facts in sorted(grupos.get(chave, {}).items()))
             ordenadas = tuple(sorted(linhas_por_doc.get((operacao, chave), []),
                                      key=lambda par: (par[1].itemId, par[1].valorCbs, par[0])))
             linhas = [linha for _, linha in ordenadas]
             parceiro, parceiro_motivo = _parceiro(operacao, chave, base_cnpj, registros, linhas)
-            apuracao = _apuracao(operacao, registros, linhas, cobertura)
+            apuracao = _apuracao(operacao, registros, linhas, cobertura, chave in conflitos)
             apropriacao = (_apropriacao(apuracao, registros, linhas, lote, corte, cobertura)
                            if operacao == "entrada" else None)
             docs.append(Documento(

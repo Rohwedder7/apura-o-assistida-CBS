@@ -319,6 +319,56 @@ def test_banco_indisponivel_e_503(client):
     envelope(client.call("GET", f"{BASE}/escopos", params={"environment": "demo"}), 503, "SERVICE_UNAVAILABLE")
 
 
+def _indicadores(http, visao):
+    return {item["id"]: item for item in ok(get(http, "/resumo", visao=visao))["indicadores"]}
+
+
+def test_02f_conflito_de_versao_e_ambiguo_fora_dos_totais_e_sem_valor(client):
+    (alvo,) = ok(get(client, "/documentos", visao="conciliacao", nota="101"))["itens"]
+    antes = {**_indicadores(client, "creditos"), **_indicadores(client, "conciliacao")}
+    fatos = client.store.banco.fatos[("00123456", "CREDITOS")]
+    marcados = [f for f in fatos if f["documentKey"] == alvo["chave"] and f["metric"] == "CREDITO_APURADO"]
+    assert len(marcados) == 1
+    marcados[0]["conflitoVersao"] = True
+
+    depois = {**_indicadores(client, "creditos"), **_indicadores(client, "conciliacao")}
+    for ident, metrica in (("credito_apurado", "CREDITO_APURADO"), ("credito_apropriado", "CREDITO_APROPRIADO")):
+        contribuicao = Decimal(alvo["estagios"][metrica]["valor"])
+        assert Decimal(depois[ident]["valor"]) == Decimal(antes[ident]["valor"]) - contribuicao, ident
+        assert depois[ident]["documentos"] == antes[ident]["documentos"] - 1, ident
+        assert depois[ident]["semValor"] == antes[ident]["semValor"] + 1, ident
+    for ident, lado in (("entrada_sap_cbs", "sap"), ("entrada_delta", "delta")):
+        assert Decimal(depois[ident]["valor"]) == Decimal(antes[ident]["valor"]) - Decimal(alvo["apuracao"][lado])
+
+    (item,) = ok(get(client, "/documentos", visao="conciliacao", nota="101"))["itens"]
+    assert item["docId"] == alvo["docId"]
+    assert item["apuracao"] == {"status": "ambiguo", "motivo": "CONFLITO_VERSAO", "ladoObservado": None,
+                                "receita": None, "sap": None, "delta": None}
+    assert item["apropriacao"]["status"] == "ambiguo" and item["apropriacao"]["motivo"] == "CONFLITO_VERSAO"
+    assert item["estagios"] == {}
+    ambiguos = ok(get(client, "/documentos", visao="conciliacao", situacao="ambiguo"))["itens"]
+    assert alvo["docId"] in {i["docId"] for i in ambiguos}
+    detalhe = ok(get(client, f"/documentos/{alvo['docId']}"))
+    assert detalhe["estagiosReceita"] == [] and detalhe["registrosReceita"] == []
+    # O total continua fechando com a composição paginada.
+    for ident in ("credito_apurado", "credito_apropriado", "entrada_sap_cbs"):
+        visao = "creditos" if ident.startswith("credito") else "conciliacao"
+        primeira, itens = todas_as_paginas(client, visao, ident)
+        assert primeira["valorComposicao"] == depois[ident]["valor"]
+        assert alvo["docId"] not in {i["docId"] for i in itens}
+
+
+def test_02f_snapshot_indisponivel_depois_do_cabeca_e_503(client):
+    from cbs.persistence import PersistenceError
+
+    async def falha(*_args, **_kwargs):
+        raise PersistenceError("indisponível")
+
+    client.store.banco.rfb_snapshot = falha
+    envelope(get(client, "/resumo", visao="creditos"), 503, "SERVICE_UNAVAILABLE")
+    envelope(get(client, "/documentos", visao="conciliacao"), 503, "SERVICE_UNAVAILABLE")
+
+
 def test_logs_sem_cnpj_chave_ou_valor(client, caplog):
     import logging
 

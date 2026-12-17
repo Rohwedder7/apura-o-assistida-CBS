@@ -18,6 +18,7 @@ Leia a coluna **Depende de** antes de iniciar. Todas as dependências listadas s
 | [02C · Reconstruir histórico e declarar cobertura](SPEC-02C-cobertura.md) | 02B | Uma consulta local por matriz, PA e métrica informa cobertura e respectiva evidência. |
 | [02D · Adotar o formato oficial dos arquivos e a autenticação real](SPEC-02D-contrato-oficial.md) | 02B, 02C | Parser dos quatro arquivos no formato publicado pela Receita, schemas oficiais fixados por hash e provedor de token real desligado por padrão. |
 | [02E · Ler sincronizações, lotes e fatos da Receita já gravados](SPEC-02E-leitura-rfb.md) | 02D | Quatro leituras locais (sincronizações, lotes RFB, fatos do lote e última versão conhecida), só demo, sem escrita nem chamada à Receita. |
+| [02F · Eleger a versão vigente dos fatos da Receita pela data de atualização](SPEC-02F-vigencia.md) | 02E, 05I | Relatórios e última versão elegem o fato pelo maior `originAt` (ADR 008); empate divergente sai ambíguo, fora dos totais. |
 | [03A · Ler, mapear e pré-validar CSV e Excel](SPEC-03A-leitura-sap.md) | 01B | Envio de arquivo com prévia e diagnóstico por aba, linha e coluna. |
 | [03B · Confirmar, corrigir e substituir lote SAP](SPEC-03B-promocao-sap.md) | 03A | Lote SAP confirmado com totais, abrangência e origem de cada fato. |
 | [04A · Conciliar débito de saída até o documento](SPEC-04A-motor-debitos.md) | 02C, 03B | Primeiro run auditável de comparação documental. |
