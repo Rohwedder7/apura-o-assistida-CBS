@@ -127,7 +127,8 @@ const OUTCOME_FIELDS: Record<Outcome, { required: OptionalField[]; optional?: Op
   POLLED: { required: ["situacao", "delaySeconds"], optional: ["etaSeconds"] },
   SITUACAO_CONCLUIDA: { required: [] },
   SITUACAO_ERRO: { required: ["errorCode"], optional: ["remoteErrorCode"] },
-  SITUACAO_EXPIRADA: { required: [] },
+  // SPEC 02G: a situação 1.4 envia codigoErro também em EXPIRADA (saneado pelo FastAPI, opcional).
+  SITUACAO_EXPIRADA: { required: [], optional: ["remoteErrorCode"] },
   DEADLINE_EXCEEDED: { required: [] },
   DOWNLOAD_RETRY: { required: ["errorCode", "delaySeconds"], optional: ["downloadHost"] },
   DOWNLOAD_REJECTED: { required: ["errorCode"], optional: ["rejectionPath", "rejectedSha256"] },

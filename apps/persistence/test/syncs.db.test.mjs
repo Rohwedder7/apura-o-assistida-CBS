@@ -70,7 +70,7 @@ async function db(sql, params = []) {
 }
 
 const syncRow = async (requestId) => (await db(
-  `SELECT "state", "ticket", "etaSeconds", "errorCode", "remoteOpenedAt", "updatedAt",
+  `SELECT "state", "ticket", "etaSeconds", "errorCode", "remoteErrorCode", "remoteOpenedAt", "updatedAt",
      extract(epoch from ("nextAttemptAt" - now()))::float8 AS "nextIn"
    FROM "SyncRequest" WHERE "id" = $1`, [requestId]))[0];
 
@@ -408,6 +408,27 @@ describe("transições (máquina de estados em SQL)", () => {
     const x = await transition(expirada.jobId, expirada.lease, "SITUACAO_EXPIRADA");
     assert.deepEqual([x.statusCode, x.json().state, x.json().errorCode], [200, "EXPIRADA", "RFB_SITUACAO_EXPIRADA"]);
     assert.deepEqual([(await jobRow(expirada.jobId)).state, (await jobRow(expirada.jobId)).errorCode],
+      ["FAILED", "RFB_SITUACAO_EXPIRADA"]);
+    assert.equal((await syncRow(expirada.requestId)).remoteErrorCode, null);
+  });
+
+  test("SPEC 02G: SITUACAO_EXPIRADA grava o remoteErrorCode saneado; formato inválido é recusado sem efeito", async () => {
+    const recusada = await polling();
+    for (const remoteErrorCode of ["expirada", "1234567", "TEXTO LIVRE"]) {
+      const bad = await transition(recusada.jobId, recusada.lease, "SITUACAO_EXPIRADA", { remoteErrorCode });
+      assert.equal(bad.statusCode, 400, bad.body);
+    }
+    assert.deepEqual([(await syncRow(recusada.requestId)).state, (await syncRow(recusada.requestId)).remoteErrorCode],
+      ["PENDENTE", null]);
+    assert.equal((await jobRow(recusada.jobId)).state, "RUNNING");
+    const comCodigo = await polling();
+    const x = await transition(comCodigo.jobId, comCodigo.lease, "SITUACAO_EXPIRADA", { remoteErrorCode: "EXPIRADA" });
+    assert.equal(x.statusCode, 200, x.body);
+    assert.deepEqual([x.json().state, x.json().errorCode, x.json().remoteErrorCode],
+      ["EXPIRADA", "RFB_SITUACAO_EXPIRADA", "EXPIRADA"]);
+    const row = await syncRow(comCodigo.requestId);
+    assert.deepEqual([row.state, row.errorCode, row.remoteErrorCode], ["EXPIRADA", "RFB_SITUACAO_EXPIRADA", "EXPIRADA"]);
+    assert.deepEqual([(await jobRow(comCodigo.jobId)).state, (await jobRow(comCodigo.jobId)).errorCode],
       ["FAILED", "RFB_SITUACAO_EXPIRADA"]);
   });
 

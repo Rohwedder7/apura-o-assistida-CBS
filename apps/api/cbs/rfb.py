@@ -8,7 +8,9 @@ passo; a origem https://api.receitafederal.gov.br é constante e a URL montada �
 token é por (ambiente, caminho do token, referência). Os transportes são injetáveis só por código (stub de teste). O corpo da Receita nunca é devolvido, gravado ou logado:
 só códigos estáveis saem daqui, mais o `codigoErro` remoto quando casa com o padrão de D6 (mensagemErro é descartada).
 
-Nomes de campo assumidos (PENDENTE de confirmação no manual vigente): tiqueteSolicitacao, tEASegundos, situacao.
+Nomes de campo conforme os contratos oficiais (SPEC 02D/02G): o 201 traz tiqueteSolicitacao e tEASegundos; a situação
+traz situacao (tEASegundos é aceito quando vier, mas a página 1.4 não o lista), mais codigoErro/mensagemErro em ERRO
+e EXPIRADA (só o codigoErro saneado é guardado).
 """
 import asyncio
 import base64
@@ -457,7 +459,8 @@ class RfbClient:
         if not isinstance(body, dict) or body.get("situacao") not in SITUACOES:
             # Situação desconhecida: evidência fica no job (retentável), nada é promovido.
             raise RfbStatusError("RFB_RESPOSTA_INVALIDA", http_status=status, motivo="RESPOSTA_INVALIDA")
-        remote = remote_code_of(body) if body["situacao"] == "ERRO" else None
+        # SPEC 02G: a situação 1.4 envia codigoErro em ERRO e em EXPIRADA; nas demais ele é ignorado.
+        remote = remote_code_of(body) if body["situacao"] in ("ERRO", "EXPIRADA") else None
         return Status(situacao=body["situacao"], eta_seconds=_eta(body.get("tEASegundos")), remote_code=remote,
                       http_status=status)
 

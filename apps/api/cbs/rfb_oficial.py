@@ -34,17 +34,19 @@ from referencing import Registry
 from referencing.exceptions import NoSuchResource
 
 OFFICIAL_REVISION = "1.0.0"
-CONSULTED_AT = "2026-12-07"
+CONSULTED_AT = "2026-12-17"
 SCHEMA_FILES: dict[str, str] = {
     "DEBITOS": "debito-retorno.schema.json",
     "CREDITOS": "credito-retorno.schema.json",
     "PAGAMENTOS": "pagamento-retorno.schema.json",
     "RECOLHIMENTOS": "recolhimento-retorno.schema.json",
 }
-# Fixados no código: o manifesto sozinho não basta para aceitar outra revisão.
+# Fixados no código: o manifesto sozinho não basta para aceitar outra revisão. SPEC 02G: débito e crédito
+# republicados em 11/12/2026 (tabela de domínio 5.1) com a mesma revisão 1.0.0; o prefixo do hash no schemaVersion
+# distingue os lotes validados pelo schema anterior (b7e342c316e7 / e5520bbdb1ea).
 SCHEMA_SHA256: dict[str, str] = {
-    "DEBITOS": "b7e342c316e7c87948675633f6cb46592d3c5bf59cb10f67d37ca7b841ece704",
-    "CREDITOS": "e5520bbdb1ea587d5dac67c148d4165d25064a1684d463d735415bfd1fa58271",
+    "DEBITOS": "29bcfeed8a6855ec4a6a50872c1d4adb1db27496ec3bf7c4b9ccce37755fe9e0",
+    "CREDITOS": "1cf0d457858464007f53099713c4414945aeb828aaf7a0d8ef6dc59f8f06e419",
     "PAGAMENTOS": "7988a96e7b64805dbe2e7a1fdce51e8d47a3834b03bc0b65117f3f5d9362769f",
     "RECOLHIMENTOS": "09466e7610913dcdb23d0c93eff7ea116578377e3f397d57db71a225c7805866",
 }

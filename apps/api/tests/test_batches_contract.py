@@ -261,3 +261,22 @@ def test_key_of_100_chars_fits_of1_identity():
     key = "K" * 100
     body = official(key=f"of1:0:55:{key}", **FACT, **{**DOC, "documentKey": key}).payload()
     assert len(body["items"][0]["key"]) == 109
+
+
+# ---- SPEC 02G · domínio da tabela 5.1 (páginas 1.5): a fronteira aceita a união de antigos e novos ----
+
+@pytest.mark.parametrize("origem, documento", [
+    (56, 98), (23, 83), (33, 55),          # valores novos da tabela 1.5
+    (21, 64), (55, 94), (54, 97),          # valores retirados: fatos já gravados continuam válidos
+])
+def test_02g_official_fact_accepts_union_of_old_and_new_domain(origem, documento):
+    body = official(key=f"of1:{origem}:{documento}:SINTETICA-NFE-0001", **FACT,
+                    **{**DOC, "origem": origem, "documento": documento}).payload()
+    assert (body["items"][0]["origem"], body["items"][0]["documento"]) == (origem, documento)
+
+
+@pytest.mark.parametrize("origem, documento", [(57, 55), (35, 55), (0, 99), (0, 84)])
+def test_02g_official_fact_outside_union_is_refused(origem, documento):
+    with pytest.raises(ValidationError):
+        official(key=f"of1:{origem}:{documento}:SINTETICA-NFE-0001", **FACT,
+                 **{**DOC, "origem": origem, "documento": documento})

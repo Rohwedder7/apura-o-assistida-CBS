@@ -1,34 +1,38 @@
 # Geração de DARF como contribuinte (PCONT)
 
-**Revisão da fonte:** 1.0 · 13/11/2026. **Consulta:** 06/12/2026. **Aplicação na harness:** 07 opcional.
+**Revisão da fonte:** 1.2 · 11/12/2026. **Consulta:** 17/12/2026 (antes: 1.0, 06/12/2026). **Aplicação na harness:** [07](../../SPEC-07-darf-opcional.md), adiada.
 
 [Documento oficial](https://docs.receitafederal.gov.br/apuracao-cbs/gerar-darf-contrib.html) · [Índice do pacote](00-indice.md)
 
 ## Contrato da Receita
 
-`POST https://api.receitafederal.gov.br/apuracao-cbs/v2/pcont/{cnpj}`, Bearer, JSON, processamento síncrono. A tabela do path e a instrução de chamada indicam CNPJ de 14 dígitos. O corpo é um objeto com pa em MM/AAAA, opcaoPagamento e valorDarfParcial para a opção parcial. A opção total é exemplificada sem valor. A consulta incremental de pagamentos e esta operação têm roteiros e efeitos diferentes.
+`POST https://api.receitafederal.gov.br/apuracao-cbs/v2/pcont/{cnpj}` (Produção) ou `…/prr-apuracao-cbs/v2/pcont/{cnpj}` (Produção Restrita), Bearer, JSON. **Desde a 1.1 (07/12/2026) a operação é assíncrona**: 201 com `tiqueteSolicitacao` e `tEASegundos`, acompanhamento pela [situação](06-situacao.md) e arquivo de retorno por download via `urlAssinada`. O caminho recebe a **raiz** do CNPJ (8 dígitos); um dos exemplos ainda mostra 14. A cota de 4 por dia não se aplica.
+
+Corpo: `urlRetorno` (`""` sem webhook), `pa` (`MM/AAAA`), `opcaoPagamento` (`PAGAMENTO_TOTAL` ou `PAGAMENTO_PARCIAL`) e `valorDarfParcial` (número 18,2) na parcial.
 
 ## Exemplo sintético de entrada
 
 ```json
-{"pa":"11/2026","opcaoPagamento":"PAGAMENTO_TOTAL"}
+{"urlRetorno":"","pa":"11/2026","opcaoPagamento":"PAGAMENTO_TOTAL"}
 ```
 
 Exemplo para um transporte simulado.
 
 ## Resultado e tratamento
 
-No sucesso guardar principal, multa, juros e total em colunas próprias. A lista de códigos publicados menciona DF-e e adquirente também nesta página de PCONT; confirmar com o provedor a ocorrência efetiva por PA. Não inferir vínculo documental a partir desses nomes. No sucesso, conferir `cdRetorno=DARF_GERADO`, dados da guia e informações de pagamento. Em erro, a documentação enumera DFE_NAO_ENCONTRADO, VALOR_PARCIAL_SUPERIOR_DFE, CNPJ_NAO_ADQUIRENTE e DADOS_DE_ENTRADA_INVALIDOS. Este último inclui a lista de campos inválidos. Preservar o retorno literal para diagnóstico com acesso controlado.
+Erros na abertura: 400 `REQUISICAO_INVALIDA`, 401 `NAO_AUTORIZADO`, 500 `ERRO_INTERNO`. Erros de processamento na situação: `DEBITOS_NAO_ENCONTRADOS`, `PA_SEM_SALDO_DEVEDOR`, `VALOR_PARCIAL_SUPERIOR_TOTAL`, `PCONT_RECUSADO`, `PCONT_EXPIRADO`. O arquivo de retorno traz `tiqueteSolicitacao`, `cdRetorno=DARF_GERADO`, `darf` e `informacoesPagamento` com principal, multa, juros e total em colunas próprias.
 
-## Incompatibilidade reproduzida
+## Incompatibilidades registradas
 
-O exemplo de sucesso e a tabela usam `informacoesPagamento.dataMaximaPagamento`. O schema v1.0.0 exige `informacoesPagamento.dataVencimento` e proíbe campos adicionais no objeto. O teste de validação rejeita o exemplo oficial de sucesso e aceita o exemplo de erro. Registrar a variante recebida e interromper a classificação automática de sucesso até identificar o contrato efetivo. Um erro de validação local depois da chamada pode coexistir com uma emissão remota já realizada.
+- O exemplo e a tabela usam `informacoesPagamento.dataMaximaPagamento`; o [schema](17-schema-darf-pcont.md) exige `dataVencimento` e fecha o objeto.
+- Os códigos de erro do schema (`DFE_NAO_ENCONTRADO`, `VALOR_PARCIAL_SUPERIOR_DFE`, `CNPJ_NAO_ADQUIRENTE`, `DADOS_DE_ENTRADA_INVALIDOS`) são os do RAD; os códigos PCONT publicados na situação não estão no schema.
+- **Forma de entrega do DARF pronto não confirmada** (lacuna da 02G).
 
 ## Decisão para a aplicação
 
-Habilitar emissão apenas na extensão financeira aprovada. Manter a intenção e seu identificador persistidos antes do POST, separar solicitante e aprovador e proteger PIX, código de barras e link do PDF. Timeout ou retorno inconsistente põe a intenção em verificação manual. A geração da guia não é evidência de arrecadação. Fechar o ciclo com a consulta financeira aplicável.
+Adiada por decisão do usuário (17/12/2026): sem emissão e sem tela de histórico. A consulta incremental de pagamentos e esta operação têm efeitos diferentes; a geração da guia não prova arrecadação.
 
-## Aceite para o Build
+## Aceite para o Build (quando a SPEC 07 for retomada)
 
 - No simulador, parcial exige valor e total usa apenas competência e opção. Testar resposta com multa e juros e validar que o total exibido usa o valor recebido.
 - Simular timeout depois do envio e demonstrar que nova tentativa não emite segunda guia.

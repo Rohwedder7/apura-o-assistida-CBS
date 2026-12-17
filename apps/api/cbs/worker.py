@@ -402,7 +402,9 @@ class SyncWorker:
             await self._record(lease, TransitionIn(outcome="SITUACAO_ERRO", errorCode="RFB_SITUACAO_ERRO",
                                                    remoteErrorCode=status.remote_code, **http))
             return self._log("situacao_terminal", job.id, "RFB_SITUACAO_ERRO")
-        await self._record(lease, TransitionIn(outcome="SITUACAO_EXPIRADA", **http))
+        # SPEC 02G: EXPIRADA também traz codigoErro (já saneado pelo cliente; None se fora do padrão de D6).
+        await self._record(lease, TransitionIn(outcome="SITUACAO_EXPIRADA", remoteErrorCode=status.remote_code,
+                                               **http))
         return self._log("situacao_terminal", job.id, "RFB_SITUACAO_EXPIRADA")
 
     @staticmethod

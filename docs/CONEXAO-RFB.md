@@ -20,7 +20,7 @@ O token vem de `https://api.receitafederal.gov.br/token` nos dois (confirmado pe
 | Limite | Valor |
 | --- | --- |
 | Tokens por credencial | 2 por hora (o teste de conexão gasta 1; a consulta reusa o token vigente do worker) |
-| Aberturas por credencial e fonte | 4 por dia (fuso America/Sao_Paulo, pendente de confirmação oficial) |
+| Aberturas por credencial e fonte | 4 por dia, por credencial e API, reinício à meia-noite (00:00) segundo o guia comum 1.2; o fuso não é publicado e a aplicação usa America/Sao_Paulo. A geração de DARF fica fora dessa cota |
 | Validade da confirmação | 15 minutos; vencida, nada é enviado (`CONFIRMACAO_EXPIRADA`) |
 | Abertura incerta (timeout) | Nunca repetida automaticamente; confira antes de pedir de novo |
 | Arquivo | Só baixado se o host estiver autorizado na configuração da Receita; prazo de 48 h depois da conclusão; até 20 MiB |

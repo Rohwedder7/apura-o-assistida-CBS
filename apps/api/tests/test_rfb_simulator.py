@@ -121,6 +121,43 @@ def test_unknown_root_uses_default_scenario():
     assert sim.posts_by_scenario == {"ciclo": 1}
 
 
+def raw(sim: RfbSimulator, method: str, path: str, body: bytes | None = None) -> httpx.Response:
+    async def go():
+        async with httpx.AsyncClient(transport=sim.transport()) as http:
+            return await http.request(method, f"https://{SIMULATED_HOST}/apuracao-cbs/v2/{path}", content=body,
+                                      headers={"Authorization": f"Bearer {TOKEN}"})
+
+    return run(go())
+
+
+def test_open_201_has_only_ticket_and_eta():
+    """SPEC 02G: o 201 oficial traz só tiqueteSolicitacao e tEASegundos (sem situacao)."""
+    response = raw(simulator(), "POST", "debitos/99900001", b'{"urlRetorno":""}')
+    assert response.status_code == 201
+    assert set(response.json()) == {"tiqueteSolicitacao", "tEASegundos"}
+
+
+@pytest.mark.parametrize("root, situacao, codigo", [("99900008", "ERRO", "ERRO_INTERNO"),
+                                                    ("99900009", "EXPIRADA", "EXPIRADA")])
+def test_terminal_status_carries_official_error_code(root, situacao, codigo):
+    """SPEC 02G: situação 1.4 envia codigoErro em ERRO (ERRO_INTERNO) e EXPIRADA (EXPIRADA)."""
+    sim = simulator()
+    ticket = open_(sim, root).ticket
+    bodies = [raw(sim, "GET", f"situacao/{ticket}").json() for _ in range(4)]
+    final = bodies[-1]
+    assert final["situacao"] == situacao and final["codigoErro"] == codigo and "mensagemErro" in final
+    assert all("codigoErro" not in body for body in bodies if body["situacao"] not in ("ERRO", "EXPIRADA"))
+    status = run(client(sim).status(ticket, TOKEN))
+    assert status == Status(situacao=situacao, eta_seconds=0, remote_code=codigo)
+
+
+def test_download_unknown_ticket_is_404_with_official_code():
+    """SPEC 02G: 404 do download traz codigoErro ARQUIVO_INDISPONIVEL."""
+    response = raw(simulator(), "GET", "download/sim-ciclo-" + "0" * 24)
+    assert response.status_code == 404
+    assert response.json()["codigoErro"] == "ARQUIVO_INDISPONIVEL"
+
+
 def test_unknown_ticket_is_404():
     with pytest.raises(RfbStatusError) as raised:
         run(client(simulator()).status("tq-inexistente", TOKEN))

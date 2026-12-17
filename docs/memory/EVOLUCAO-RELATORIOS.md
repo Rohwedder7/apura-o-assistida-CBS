@@ -4,7 +4,7 @@
 
 - **Atualizado:** 2026-12-17
 - **Commit base:** `ee89155` (anterior à 02F)
-- **Próxima ação:** commit da 05J (aguarda autorização) e Build da 02G (plano pronto). `cbs-local` já atualizado.
+- **Próxima ação:** commit da 02G (aguarda autorização) e atualização do `cbs-local` (migration 0018; api, worker, rfb-worker e persistence juntos); decidir o reprocessamento dos lotes em quarentena por código novo.
 
 ## Andamento
 
@@ -13,7 +13,7 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 | SPEC | Estado | Evidência | Pendências |
 | --- | --- | --- | --- |
 | [02F · versão vigente dos fatos](../specs/SPEC-02F-vigencia.md) | validada por software; regra de conflito aprovada pelo Fiscal | `snapshot.db.test.mjs` 02F (vermelho antes: 80,00 no lugar de 100,00); `test:db` 274/274; pytest 1513; web 242/242; gates de 2026-12-17 | Rótulo no navegador (U0); `fatos-rfb` sem sinal de conflito (02H) |
-| 02G · contratos oficiais de 11/12/2026 | planejada | — | Páginas 1.5, situação 1.4, guia 1.2, download 1.1, URL prr |
+| [02G · contratos oficiais de 11/12/2026](../specs/SPEC-02G-contratos-11-12.md) | validada por software | Regressões vermelhas antes (pytest 7+16, `syncs.db` 1, `oficial.db` 1); ver Diário para os totais finais | Reprocessar lotes em quarentena por código novo (sem caminho hoje); origem 55 mudou de descrição; `codigoErro` de `EXPIRADA` não observado em QAS |
 | 02H · histórico tipado | planejada | — | Inclui conflito em `fatos-rfb` |
 | 02I · integração | planejada | — | — |
 | 04E · motor de indicadores | planejada | — | Fórmula do saldo líquido definida pelo Fiscal (ver Indicadores) |
@@ -35,6 +35,8 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 | 2026-12-17 | Usuário | 06A antes de qualquer dado real em dashboards e exportação | — |
 | 2026-12-17 | Fiscal | Documento com versões em conflito sai inteiro dos totais | [SPEC 02F](../specs/SPEC-02F-vigencia.md) |
 | 2026-12-17 | Fiscal | Commit da 02F (sem push) e início da 02G | — |
+| 2026-12-17 | Usuário | Build da 02G aprovado; schema diferente = parar e informar | [SPEC 02G](../specs/SPEC-02G-contratos-11-12.md) |
+| 2026-12-17 | Usuário | Opção A: adotar os schemas de débito/crédito republicados; histórico aceito pela união das tabelas | [ADR 013](../decisions/013-contrato-oficial-rfb.md) divergência 5 |
 | 2026-12-17 | Fiscal | Saldo líquido = saldo devedor − saldo credor não utilizado (opção A) | Indicador `saldo_liquido` |
 | 2026-12-17 | Usuário | DARF fora por enquanto (sem emissão nem histórico) | [SPEC 07](../specs/SPEC-07-darf-opcional.md) |
 | 2026-12-17 | Usuário | Webhook só com HTTPS público | — |
@@ -47,6 +49,8 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 - `GET /api/v1/fatos-rfb` ordena pela regra da ADR 008, mas não sinaliza empate divergente.
 - O cabeça do snapshot é o último lote recebido, não a origem da versão vigente de cada fato (o lote do fato vem na linha).
 - `FeedCoverage` não tem PA: a cobertura vale para o feed no escopo inteiro (05I).
+- Lotes em quarentena por código da tabela 1.5 não têm reprocessamento (bruto guardado; nova consulta não devolve o recorte antigo). Origem 55 do débito mudou de descrição entre as tabelas (02G).
+- 240 min (erro × `EXPIRADA`), fuso da cota, situação sem ETA e entrega do DARF pronto: lacunas da 02G, sem mudança de comportamento.
 
 ## Indicadores
 
@@ -59,11 +63,15 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 
 ## Ambientes
 
-- **Migrations.** A 02F não tem migration. Última migration no código: `202612180001_rfb_http` (06G).
+- **Migrations.** Última migration no código: `202612190001_rfb_dominio_15` (02G, só amplia CHECKs; `rollback-0018.sql`).
 - **cbs-local.** Atualizado em 2026-12-17 com a 02F e a 05J (`sh scripts/cbs-real.sh up`; `/api/ready` respondeu `ready`). Backup anterior à 05J: `~/.cbs-backups/cbs-local-pre-05J-20261217-140552.dump`.
 - **Testes de banco.** Sempre no projeto descartável `cbs-test` (`compose.test.yaml`, tmpfs, porta 55432 em loopback).
 
 ## Diário
+
+- **2026-12-17 · 02G · schemas de débito/crédito adotados (opção A).** sha256 republicados conferidos em novo download e copiados byte a byte; MANIFEST (página 1.5); `schemaVersion` novo; união antiga+nova na fronteira e no banco (migration aditiva `202612190001`, `rollback-0018.sql`, readiness). Regressões vermelhas antes (pytest 16, `oficial.db` 1). Resultados finais: pytest 1627; `test:db` 278/278 em `cbs-test` (derrubado); `verify.py`; `gate qualidade` (pytest 1627, persistência 393, web 251) e `gate seguranca` (0 achados em 1071 caminhos) aprovados; `smoke_rfb` aprovado em `cbs-smoke-02g` reconstruído (derrubado com `down -v`).
+
+- **2026-12-17 · 02G validada por software (sem schemas).** `codigoErro` saneado também em `EXPIRADA` (cliente, worker, `SITUACAO_EXPIRADA` com `remoteErrorCode` opcional na persistência); simulador sem `situacao` no 201, `ERRO_INTERNO`/`EXPIRADA` na situação e `ARQUIVO_INDISPONIVEL` no 404 do link; pacote api-rfb, contrato de endpoints, conformidade, ADR 006, SPEC 07 (adiada) e CONEXAO-RFB revistos. Schemas de débito/crédito publicados divergem dos fixados: MANIFEST, hashes e `schemaVersion` intactos, aguardando decisão. Resultados: pytest 1605, `test:db` 275/275, gates aprovados, `smoke_rfb` aprovado em `cbs-smoke-02g` (derrubado).
 
 - **2026-12-17 · 05J validada por software.** `/relatorios` refeita: filtros com chips e "Mais filtros", faixa compacta com drawer de cobertura, 4 indicadores + "Todos os indicadores", tabela densa ≥1280 px (TanStack, ordenação no servidor, rodapé = indicador), drawer de detalhe, colunas por visão no navegador e exportação CSV/XLSX só na demonstração. Contrato aditivo: `ordenar`/`direcao`, `totais`, filtros origem/modelo/série/valor/datas, `opcoes`, `exportacao`. Resultados: pytest 1590, web 251/251, gates aprovados, smoke em `cbs-rel05j` aprovado. Navegador não inspecionado (sem Chrome).
 - **2026-12-17 · 05J inspecionada no navegador (CDP, Chromium headless).** Sem rolagem horizontal nas 6 larguras; tabela padrão cabe em 1280 (1127/1127) e 1366 (1213/1213); colunas e cabeçalho/rodapé fixos e opacos; drawer, Esc, Voltar e retorno de foco conferidos; console sem exceção. Um ciclo de correção (coluna fixa, larguras, compactação de indicadores e rodapé, foco). Gates reexecutados e aprovados.

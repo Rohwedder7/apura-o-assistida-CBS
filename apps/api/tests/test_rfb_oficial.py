@@ -83,7 +83,8 @@ def test_local_schemas_match_hashes_fixed_in_code_and_manifest():
         assert hashlib.sha256(body).hexdigest() == SCHEMA_SHA256[entry["feed"]] == entry["sha256"]
         assert entry["revisao"] == "1.0.0"
         assert entry["url"].startswith("https://docs.receitafederal.gov.br/apuracao-cbs/schemas/")
-        assert entry["consultadoEm"] == "2026-12-07"
+        assert entry["consultadoEm"] == "2026-12-17"
+        assert entry["pagina"]["versaoDocumento"] == "1.5"
 
 
 def test_schema_version_carries_revision_and_hash(catalog):
@@ -258,6 +259,40 @@ def test_saldo_credor_zero_with_optionals_omitted_is_valid(catalog):
     credit_cbs(document)["apropriacao"] = {"utilizacao": {"naoUtilizado": {"saldoCredor": 0}}}
     facts = [fact for fact in parse(catalog, "CREDITOS", encode(document)).facts if fact.ordinal <= 12]
     assert {fact.metric: fact.value_source for fact in facts}["CREDITO_APROPRIADO"] == "OMITIDO_ZERO"
+
+
+# ---- SPEC 02G · schemas publicados em 11/12/2026 (tabela de domínio 5.1, páginas 1.5) ----
+
+@pytest.mark.parametrize("feed, origem, documento", [
+    ("DEBITOS", 23, 83), ("DEBITOS", 56, 98), ("DEBITOS", 34, 55), ("CREDITOS", 23, 83), ("CREDITOS", 52, 98),
+])
+def test_02g_new_domain_values_are_accepted_by_current_schema(catalog, feed, origem, documento):
+    document = fixture(feed)
+    record = document["apuracao"][0][NAMES[feed]][0]
+    record["origem"], record["documento"] = origem, documento
+    batch = parse(catalog, feed, encode(document))
+    first = [fact for fact in batch.facts if fact.source_pointer.startswith(f"/apuracao/0/{NAMES[feed]}/0/")]
+    assert first and all((fact.origem, fact.documento) == (origem, documento) for fact in first)
+    assert first[0].item_key.startswith(f"of1:{origem}:{documento}:")
+
+
+@pytest.mark.parametrize("feed, field, value", [
+    ("DEBITOS", "documento", 64), ("DEBITOS", "documento", 94), ("CREDITOS", "documento", 64),
+    ("CREDITOS", "origem", 21), ("CREDITOS", "origem", 30), ("CREDITOS", "origem", 55),
+])
+def test_02g_retired_domain_values_are_rejected_on_entry(catalog, feed, field, value):
+    document = fixture(feed)
+    document["apuracao"][0][NAMES[feed]][0][field] = value
+    error = rejected(catalog, feed, document)
+    assert error.code == "ARQUIVO_SCHEMA_INCOMPATIVEL" and error.quarantine
+    assert error.path == f"/apuracao/0/{NAMES[feed]}/0/{field}"
+
+
+def test_02g_schema_version_distinguishes_the_new_debit_and_credit_schemas(catalog):
+    assert catalog.schema_version("DEBITOS") == "rfb-1.0.0.29bcfeed8a68"
+    assert catalog.schema_version("CREDITOS") == "rfb-1.0.0.1cf0d4578584"
+    assert catalog.schema_version("PAGAMENTOS") == "rfb-1.0.0.7988a96e7b64"
+    assert catalog.schema_version("RECOLHIMENTOS") == "rfb-1.0.0.09466e761091"
 
 
 def test_origin_outside_enum_fails(catalog):

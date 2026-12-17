@@ -48,8 +48,10 @@ export const metric = { type: "string", enum: ALL_METRICS } as const;
 const ATTRIBUTE_KEYS = [
   "emissao", "registro", "dataArrecadacao", "vencimento", "chaveDFE", "niAdquirente", "niContribuinte", "niFornecedor",
 ] as const;
-const ORIGENS = [0, 20, 21, 22, 30, 31, 32, 50, 51, 52, 53, 54, 55];
-const DOCUMENTOS = [55, 57, 62, 63, 64, 65, 66, 67, 91, 92, 93, 94, 97];
+// SPEC 02G: união da tabela 5.1 anterior com a das páginas 1.5 (11/12/2026), igual ao CHECK da migration
+// 202612190001 e a cbs/batches.py. O arquivo novo é validado só pelo schema vigente no FastAPI; a união preserva o histórico.
+const ORIGENS = [0, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55, 56];
+const DOCUMENTOS = [55, 57, 62, 63, 64, 65, 66, 67, 83, 91, 92, 93, 94, 97, 98];
 const attributeValue = { type: "string", minLength: 1, maxLength: 100 } as const;
 export const factItemProperties = {
   pa, metric,

@@ -1,36 +1,41 @@
 # Geração de DARF como adquirente (RAD)
 
-**Revisão da fonte:** 1.0 · 13/11/2026. **Consulta:** 06/12/2026. **Aplicação na harness:** 07 opcional.
+**Revisão da fonte:** 1.2 · 11/12/2026. **Consulta:** 17/12/2026 (antes: 1.0, 06/12/2026). **Aplicação na harness:** [07](../../SPEC-07-darf-opcional.md), adiada.
 
 [Documento oficial](https://docs.receitafederal.gov.br/apuracao-cbs/gerar-darf-ad.html) · [Índice do pacote](00-indice.md)
 
 ## Contrato da Receita
 
-`POST https://api.receitafederal.gov.br/apuracao-cbs/v2/rad/{cnpj}`, Bearer, JSON, processamento síncrono. A tabela do path e a instrução de chamada indicam CNPJ de 14 dígitos. O corpo é uma lista com uma entrada por DF-e. Informar chaveDFE e opcaoPagamento. Na opção PAGAMENTO_PARCIAL, valorDarfParcial é obrigatório. Para PAGAMENTO_TOTAL, o manual indica que o valor parcial é ignorado.
+`POST https://api.receitafederal.gov.br/apuracao-cbs/v2/rad/{cnpj}` (Produção) ou `…/prr-apuracao-cbs/v2/rad/{cnpj}` (Produção Restrita), Bearer, JSON. **Desde a 1.1 (07/12/2026) a operação é assíncrona**: segue o [guia comum](01-fluxo-assincrono.md) (201 com `tiqueteSolicitacao` e `tEASegundos`, situação, link e download do arquivo de retorno via `urlAssinada`). O caminho recebe o CNPJ-base de 8 dígitos. A cota de 4 por dia não se aplica.
+
+Corpo: um objeto com `urlRetorno` (`""` sem webhook), `chaveDFE` (lista de 1 a 99 chaves de 44 posições), `opcaoPagamento` (`PAGAMENTO_TOTAL` ou `PAGAMENTO_PARCIAL`) e, na parcial, `valorDarfParcial` como lista na mesma ordem e do mesmo tamanho de `chaveDFE`. A soma dos principais do DARF deve ser de pelo menos R$ 10,00; abaixo disso a situação devolve `DADOS_PAGAMENTO_RAD_INVALIDOS`.
 
 ## Exemplo sintético de entrada
 
 ```json
-[{"chaveDFE":"CHAVE-SINTETICA-PARA-SIMULADOR","opcaoPagamento":"PAGAMENTO_PARCIAL","valorDarfParcial":75.25}]
+{"urlRetorno":"","chaveDFE":["CHAVE-SINTETICA-PARA-SIMULADOR"],"opcaoPagamento":"PAGAMENTO_PARCIAL","valorDarfParcial":[75.25]}
 ```
 
 Exemplo para um transporte simulado.
 
 ## Resultado e tratamento
 
-A data e os valores principal/total acompanham PIX, barras e PDF. A página exibe uma resposta-objeto inclusive ao descrever entrada em lote. Homologar a correlação DF-e/guia e o comportamento para sucesso parcial do lote. Há exemplo de URL com apenas oito dígitos, divergente da instrução de 14; este exemplo não sustenta fallback automático. No sucesso, conferir `cdRetorno=DARF_GERADO`, dados da guia e informações de pagamento. Em erro, a documentação enumera DFE_NAO_ENCONTRADO, VALOR_PARCIAL_SUPERIOR_DFE, CNPJ_NAO_ADQUIRENTE e DADOS_DE_ENTRADA_INVALIDOS. Este último inclui a lista de campos inválidos. Preservar o retorno literal para diagnóstico com acesso controlado.
+Erros na abertura: 400 `REQUISICAO_INVALIDA` ou `DADOS_DE_ENTRADA_INVALIDOS` (quantidades divergentes, chave duplicada, com `dadosInvalidos` como objeto), 401 `NAO_AUTORIZADO`, 500 `ERRO_INTERNO`. Erros de processamento chegam na [situação](06-situacao.md): `DFE_NAO_ENCONTRADO`, `DFE_SEM_VALOR_PARA_PAGAMENTO`, `CNPJ_NAO_ADQUIRENTE`, `VALOR_PARCIAL_SUPERIOR_DFE`. O arquivo de retorno traz `tiqueteSolicitacao`, `cdRetorno=DARF_GERADO`, `darf` (PIX, código de barras, link do PDF) e `informacoesPagamento`.
 
-## Incompatibilidade reproduzida
+## Incompatibilidades registradas
 
-O exemplo de sucesso e a tabela usam `informacoesPagamento.dataMaximaPagamento`. O schema v1.0.0 exige `informacoesPagamento.dataVencimento` e proíbe campos adicionais no objeto. O teste de validação rejeita o exemplo oficial de sucesso e aceita o exemplo de erro. Registrar a variante recebida e interromper a classificação automática de sucesso até identificar o contrato efetivo. Um erro de validação local depois da chamada pode coexistir com uma emissão remota já realizada.
+- O exemplo e a tabela usam `informacoesPagamento.dataMaximaPagamento`; o [schema](16-schema-darf-rad.md) exige `dataVencimento` e fecha o objeto.
+- No schema RAD, `darf` e `informacoesPagamento` são opcionais no sucesso (só `tiqueteSolicitacao` e `cdRetorno` são exigidos); a página diz que estão presentes quando `DARF_GERADO`.
+- `dadosInvalidos` é objeto nos exemplos e lista de texto no schema; os códigos de erro do schema não incluem `DFE_SEM_VALOR_PARA_PAGAMENTO` nem `DADOS_PAGAMENTO_RAD_INVALIDOS`.
+- **Forma de entrega do DARF pronto não confirmada** (lacuna da 02G): mesmo `/download/{tiquete}`? `linkDarfPDF` é URL assinada?
 
 ## Decisão para a aplicação
 
-Habilitar emissão apenas na extensão financeira aprovada. Manter a intenção e seu identificador persistidos antes do POST, separar solicitante e aprovador e proteger PIX, código de barras e link do PDF. Timeout ou retorno inconsistente põe a intenção em verificação manual. A geração da guia não é evidência de arrecadação. Fechar o ciclo com a consulta financeira aplicável.
+Adiada por decisão do usuário (17/12/2026): sem emissão e sem tela de histórico. Se retomada: intenção persistida antes do POST, solicitante e aprovador separados, PIX, código de barras e link do PDF protegidos, timeout = verificação manual sem nova emissão. A geração da guia não prova arrecadação.
 
-## Aceite para o Build
+## Aceite para o Build (quando a SPEC 07 for retomada)
 
-- Testar total e parcial, adquirente incompatível, documento ausente e valor superior ao documento. Documentar como serão vinculadas respostas quando houver vários DF-e.
+- Testar total e parcial, adquirente incompatível, documento ausente, valor superior ao documento e soma abaixo de R$ 10,00.
 - Simular timeout depois do envio e demonstrar que nova tentativa não emite segunda guia.
 - Percorrer upload SAP, conciliação, reprocessamento e exportação sem qualquer chamada de geração.
 

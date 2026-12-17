@@ -1,5 +1,6 @@
 {
   "documentedProductionBase": "https://api.receitafederal.gov.br/apuracao-cbs/v2",
+  "documentedRestrictedProductionBase": "https://api.receitafederal.gov.br/prr-apuracao-cbs/v2",
   "oauthProfile": "client_credentials",
   "asyncOpen": {
     "method": "POST",
@@ -7,6 +8,7 @@
     "bodyForPolling": {
       "urlRetorno": ""
     },
+    "webhook": "urlRetorno só HTTPS (recursos 1.4); não usado",
     "paths": {
       "DEBITOS": "/debitos/{cnpj}",
       "CREDITOS": "/creditos/{cnpj}",
@@ -14,8 +16,11 @@
       "RECOLHIMENTOS": "/recolhimentos/{cnpj}"
     },
     "expectedStatus": 201,
-    "callsPerCredentialPerFeedPerDay": 4,
-    "dailyResetTimezone": "PENDENTE (FAQ não identifica o fuso)",
+    "callsPerCredentialPerApiPerDay": 4,
+    "dailyReset": "meia-noite (00:00), guia comum 1.2 seção 7",
+    "dailyResetTimezone": "não publicado; a aplicação supõe America/Sao_Paulo (ADR 006 D2)",
+    "quotaAppliesToDarf": false,
+    "localLimit": "2 na demonstração, 4 no modo real",
     "response201": {
       "tiqueteSolicitacao": "string",
       "tEASegundos": "inteiro; -1 = estimativa indisponível"
@@ -30,14 +35,30 @@
       "CONCLUIDA",
       "ERRO",
       "EXPIRADA"
-    ]
+    ],
+    "errorFields": {
+      "when": [
+        "ERRO",
+        "EXPIRADA"
+      ],
+      "fields": [
+        "codigoErro",
+        "mensagemErro"
+      ],
+      "fonte": "situação 1.4 (11/12/2026)",
+      "persistido": "codigoErro saneado (D6) em ERRO e EXPIRADA desde a SPEC 02G; mensagemErro descartada"
+    },
+    "etaField": "tEASegundos não consta da página 1.4; aceito quando vier, ausente = desconhecido",
+    "processingLimitMinutes": 240
   },
   "getDownloadLink": {
     "method": "GET",
     "path": "/download/{tiqueteSolicitacao}",
     "urlField": "urlAssinada",
     "expiresAtField": "urlAssinadaExpiraEm",
-    "accept": "application/json"
+    "accept": "application/json",
+    "availabilityHours": 48,
+    "notFound": "404 ARQUIVO_INDISPONIVEL (inexistente ou indisponível); reconsultar a situação"
   },
   "downloadArtifact": {
     "method": "GET",
@@ -51,20 +72,34 @@
   "documentedDeferredWrites": [
     {
       "method": "POST",
-      "path": "/rad/{cnpj}"
+      "path": "/rad/{cnpj}",
+      "cnpjFormat": "^[0-9]{8}$",
+      "mode": "assíncrono desde 07/12/2026 (tíquete, situação, download)",
+      "status": "adiada (SPEC 07)"
     },
     {
       "method": "POST",
-      "path": "/pcont/{cnpj}"
+      "path": "/pcont/{cnpj}",
+      "cnpjFormat": "^[0-9]{8}$",
+      "mode": "assíncrono desde 07/12/2026 (tíquete, situação, download)",
+      "status": "adiada (SPEC 07)"
     }
   ],
   "fonte": {
     "pacote": "docs/specs/referencias/api-rfb/00-indice.md",
-    "consulta": "2026-12-06",
+    "consulta": "2026-12-17",
     "schemasOficiais": "contracts/schemas/rfb/oficial/MANIFEST.json",
-    "adr": "docs/decisions/013-contrato-oficial-rfb.md"
+    "adr": "docs/decisions/013-contrato-oficial-rfb.md",
+    "versoes": {
+      "recursos": "1.5",
+      "situacao": "1.4",
+      "guiaComum": "1.2",
+      "download": "1.1",
+      "darf": "1.2"
+    },
+    "spec": "docs/specs/SPEC-02G-contratos-11-12.md"
   },
-  "baseUrlPolicy": "CBS_RFB_BASE_URL obrigatória no modo real, sem default; HTTPS, porta 443, host em CBS_RFB_API_HOSTS (ADR 013 D3)",
+  "configPolicy": "Desde a SPEC 06F (ADR 018): origem fixa https://api.receitafederal.gov.br; ambiente, caminhos da API e do token e hosts de download vêm da configuração no banco (RfbConfigVersion), sem variável de ambiente",
   "token": {
     "method": "POST",
     "documentedProductionUrl": "https://api.receitafederal.gov.br/token",
@@ -101,7 +136,8 @@
       "404": "RFB_TIQUETE_DESCONHECIDO",
       "429": "RFB_LIMITE_REQUISICOES (nova consulta em min(Retry-After, 300) s)",
       "5xx": "RFB_INDISPONIVEL",
-      "situacaoDesconhecida": "RFB_RESPOSTA_INVALIDA, nada promovido"
+      "situacaoDesconhecida": "RFB_RESPOSTA_INVALIDA, nada promovido",
+      "situacaoErroOuExpirada": "codigoErro saneado em remoteErrorCode (SITUACAO_ERRO e SITUACAO_EXPIRADA)"
     },
     "downloadLink": {
       "401": "RFB_NAO_AUTORIZADO (NAO_AUTORIZADO)",
@@ -118,7 +154,9 @@
   },
   "divergencias": [
     "pagamentos: o exemplo e a tabela da página trazem vencimento RAD como date; o schema exige date-time (ADR 013, divergência 1)",
-    "DARF RAD (página 08): o caminho exige CNPJ de 14 dígitos, mas um exemplo de URL traz 8",
-    "DARF RAD/PCONT (páginas 08/09): exemplos usam dataMaximaPagamento; schemas fechados exigem dataVencimento"
+    "DARF PCONT (página 09, 1.2): o caminho recebe 8 dígitos, mas um exemplo de URL traz 14",
+    "DARF RAD/PCONT (páginas 08/09): exemplos usam dataMaximaPagamento; schemas fechados exigem dataVencimento",
+    "240 min: guia comum diz situação de erro; a página de situação 1.4 exemplifica EXPIRADA (SPEC 02G, lacuna 1)",
+    "debito/credito-retorno.schema.json republicados com a mesma revisão 1.0.0 (tabela de domínio 5.1, páginas 1.5); adotados na SPEC 02G, banco e fronteira aceitam a união antiga+nova; a descrição da origem 55 mudou"
   ]
 }

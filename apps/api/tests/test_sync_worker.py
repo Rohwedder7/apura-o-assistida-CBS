@@ -654,6 +654,35 @@ def test_situacao_erro_persists_remote_code():
         "ERRO", "RFB_SITUACAO_ERRO", "FALHA_PROCESSAMENTO")
 
 
+@pytest.mark.parametrize("raw, kept", [("EXPIRADA", "EXPIRADA"), ("fora do padrão", None), (None, None)])
+def test_situacao_expirada_persists_sanitized_remote_code(raw, kept):
+    """SPEC 02G: EXPIRADA repassa o codigoErro saneado; sem código (ou fora do padrão) a transição segue sem ele."""
+    store = FakeSyncStore()
+    reg = create(store)
+    body = {"situacao": "EXPIRADA", "tEASegundos": -1, "mensagemErro": "texto sintetico"}
+    if raw is not None:
+        body["codigoErro"] = raw
+    sent: list = []
+    original = store.transition_sync
+
+    async def spy(lease, transition):
+        sent.append(transition)
+        return await original(lease, transition)
+
+    store.transition_sync = spy
+    w = SyncWorker(store, scripted({"open": opened, "status": lambda _r: httpx.Response(200, json=body)}),
+                   "w1", jitter=lambda: 0.0)
+    run(w.run_once())
+    store.advance(30)
+    run(w.run_once())
+    request = state(store, reg)
+    assert (request["state"], request["errorCode"], request["remoteErrorCode"]) == (
+        "EXPIRADA", "RFB_SITUACAO_EXPIRADA", kept)
+    final = sent[-1]
+    assert final.outcome == "SITUACAO_EXPIRADA" and final.remoteErrorCode == kept
+    assert "texto sintetico" not in final.model_dump_json()
+
+
 class FailingTokens:
     def __init__(self, error):
         self.error = error

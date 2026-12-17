@@ -34,7 +34,7 @@ Achados que moldam a decisão: nenhum código criava `SyncRequest`; `Job.syncReq
 | PENDENTE, EM_PROCESSAMENTO | POLLED {situacao, etaSeconds?, delaySeconds} | situação informada | — | QUEUED, `polls + 1` |
 | PENDENTE, EM_PROCESSAMENTO | SITUACAO_CONCLUIDA | CONCLUIDA | — | QUEUED emendado pela ADR 007: `step = AGUARDA_DOWNLOAD`, elegível imediatamente |
 | PENDENTE, EM_PROCESSAMENTO | SITUACAO_ERRO {errorCode} | ERRO | — | FAILED |
-| PENDENTE, EM_PROCESSAMENTO | SITUACAO_EXPIRADA | EXPIRADA (`RFB_SITUACAO_EXPIRADA`) | — | FAILED |
+| PENDENTE, EM_PROCESSAMENTO | SITUACAO_EXPIRADA {remoteErrorCode?} | EXPIRADA (`RFB_SITUACAO_EXPIRADA`); `remoteErrorCode` saneado desde a SPEC 02G | — | FAILED |
 | PENDENTE, EM_PROCESSAMENTO | DEADLINE_EXCEEDED (só após 240 min) | ERRO (`RFB_PROCESSAMENTO_EXCEDIDO`) | — | FAILED |
 
 No open-intent sem espaço ou com bucket suspenso: `409 QUOTA_EXHAUSTED` com `nextEligibleAt` e, no mesmo commit, `COTA_ESGOTADA` e job devolvido à fila para o início do próximo dia do fuso + 60 s (ou para o fim da suspensão), com o lease solto e sem POST. Tíquete repetido para a mesma credencial = `409 TICKET_CONFLICT` (o worker registra `ABERTURA_INCERTA`).
@@ -64,8 +64,9 @@ Uma consulta (`SYNC_FEED`) é encerrada na **4ª falha seguida**, sem retomada a
 
 ## Riscos residuais
 
-- Nomes dos campos da Receita (`tiqueteSolicitacao`, `tEASegundos`, `situacao`) são suposição fixada nas fixtures sintéticas; PENDENTE do manual Receita Integra vigente.
-- Fuso e hora de reinício da cota, semântica do limite de 4/dia e a política de 2 coletas/dia não foram confirmados com a Receita.
+- Nomes dos campos da Receita (`tiqueteSolicitacao`, `tEASegundos`, `situacao`, `codigoErro`) conferidos nas páginas oficiais de 11/12/2026 (SPEC 02G); a situação 1.4 envia `codigoErro` também em `EXPIRADA` e não lista `tEASegundos`.
+- O guia comum 1.2 confirma 4 por dia, por credencial e por API, reinício à meia-noite (00:00) e DARF fora da cota; o fuso não é publicado (`America/Sao_Paulo` segue suposição) e a política local de 2 coletas/dia na demonstração é decisão do projeto.
+- 240 min: o guia diz "situação de erro" e a página de situação exemplifica `EXPIRADA`; `DEADLINE_EXCEEDED` encerra sem GET final (SPEC 02G, lacuna 1).
 - Lease vencido com tentativas esgotadas vira `JOB_ABANDONED` (01B). Desde 2026-12-17 a solicitação em `ABRINDO` passa a `ABERTURA_INCERTA` (reserva `UNCERTAIN`) na mesma transação; a investigação continua manual.
 - O token da Receita vive só na memória do `rfb-worker` (nunca é persistido): recriar o container descarta o token e o próximo passo pede outro, gastando o orçamento de 2/h.
 - O estacionamento de 47 h e `DOWNLOAD_NAO_IMPLEMENTADO` foram substituídos pela ADR 007. A migration 0005 acorda jobs legados já estacionados.

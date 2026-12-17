@@ -27,6 +27,7 @@ const CONFIG_MIGRATION = "202612150001_config_receita";
 const CRED_ENV_MIGRATION = "202612160001_rfb_credencial_ambiente";
 const EVENT_MIGRATION = "202612170001_rfb_eventos";
 const HTTP_MIGRATION = "202612180001_rfb_http";
+const DOMINIO_MIGRATION = "202612190001_rfb_dominio_15";
 const LEGACY_MIGRATIONS = ["202612030001_init", "202612040001_auth_empresas"];
 let legacyDir;
 let through0002Dir;
@@ -273,7 +274,7 @@ describe("migration 202612040003 (fila de jobs)", () => {
       assert.deepEqual(applied.rows.map((row) => row.migration_name), [
         ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
         SAP_MIGRATION, PROMO_MIGRATION, RECON_MIGRATION, TOKEN_MIGRATION, OFFICIAL_MIGRATION, PROCEDENCIA_MIGRATION,
-        COFRE_MIGRATION, CONFIG_MIGRATION, CRED_ENV_MIGRATION, EVENT_MIGRATION, HTTP_MIGRATION,
+        COFRE_MIGRATION, CONFIG_MIGRATION, CRED_ENV_MIGRATION, EVENT_MIGRATION, HTTP_MIGRATION, DOMINIO_MIGRATION,
       ]);
       // Mudança intencional da 02A (ADR 006): a 0003 não toca SyncRequest, mas o deploy completo inclui a 0004, que
       // acrescenta etaSeconds, errorCode e remoteOpenedAt; a 0005 (02B, ADR 007) acrescenta concludedAt. A relação com
@@ -373,6 +374,7 @@ describe("migration 202612040004 (cota e estados da sincronização, SPEC 02A)",
     assert.equal(deployAll(url).status, 0);
     await withClient(pg, url, async (client) => {
       // Ordem inversa: a 0009 (04A-2a), a 0008 (03B), a 0007 (03A), a 0006 (02C) e a 0005 (02B) saem antes da 0004.
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -537,6 +539,7 @@ describe("migration 202612050001 (download da Receita, SPEC 02B)", () => {
     const url = await createDatabase(pg, "cbs_download_rollback");
     assert.equal(deployAll(url).status, 0);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -616,6 +619,7 @@ describe("migration 202612050002 (fatos versionados e cobertura, SPEC 02C)", () 
     const before = await withClient(pg, url, snapshot);
     await withClient(pg, url, async (client) => {
       // Ordem inversa: a 0009, a 0008 e a 0007 saem antes da 0006.
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -687,6 +691,7 @@ describe("migration 202612050003 (rascunho SAP, SPEC 03A)", () => {
     await withClient(pg, url, seedLegacySap);
     const before = await withClient(pg, url, sapSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -753,6 +758,7 @@ describe("migration 202612050004 (promoção SAP, SPEC 03B)", () => {
     await withClient(pg, url, seedLegacySap);
     const before = await withClient(pg, url, sapSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -829,6 +835,7 @@ describe("migration 202612050005 (run de conciliação, SPEC 04A-2a)", () => {
       await prisma.$disconnect();
     }
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -873,6 +880,7 @@ describe("migration 202612070001 (token e codigoErro, SPEC 02D-1)", () => {
       assert.equal(nulls.rows[0].n, 0);
       await client.query(`INSERT INTO "RfbTokenReservation" ("id","environment","credentialRef","holder")
         VALUES (gen_random_uuid(), 'homologacao', 'cred-sintetica-01', 'worker-a')`);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -966,6 +974,7 @@ describe("migration 202612070002 (fatos oficiais, SPEC 02D-3)", () => {
     await withClient(pg, url, seedSint2Facts);
     const evidence = await evidenceJson(url);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -1043,6 +1052,7 @@ describe("migration 202612090001 (procedência do lote, SPEC 05I)", () => {
     await withClient(pg, url, seedSint2Facts);
     const before = await withClient(pg, url, batchSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -1078,6 +1088,7 @@ describe("migration 202612090001 (procedência do lote, SPEC 05I)", () => {
     const before = await withClient(pg, url, batchSnapshot);
     const rollback = readFileSync(path.join(FIXTURES_DIR, "rollback-0013.sql"), "utf8");
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0015.sql"), "utf8"));
@@ -1273,6 +1284,7 @@ describe("migration 202612170001 (eventos da Receita, SPEC 06F-3)", () => {
       await assert.rejects(client.query(`INSERT INTO "RfbEvent" ("correlationId", "origem", "tipo", "ambiente",
         "codigo", "resultado", "versaoConfig") VALUES ('c', 'api', 'CONFIG_ALTERADA', 'producao', 'A', 'FALHA', 0)`),
       (error) => error.code === "23514");
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0016.sql"), "utf8"));
       assert.deepEqual(await columns(client, "RfbEvent"), []);
@@ -1321,6 +1333,7 @@ describe("migration 202612180001 (código HTTP e motivo, SPEC 06G)", () => {
       }
       await assert.rejects(client.query(`UPDATE "RfbEvent" SET "httpStatus" = 200`), (error) => error.code === "55000");
       await assert.rejects(client.query(`DELETE FROM "RfbEvent"`), (error) => error.code === "55000");
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0017.sql"), "utf8"));
       const names = (await columns(client, "RfbEvent"));
       assert.ok(!names.includes("httpStatus") && !names.includes("motivo"));
@@ -1335,5 +1348,80 @@ describe("migration 202612180001 (código HTTP e motivo, SPEC 06G)", () => {
     assert.equal(await readiness(url), 200);
     assert.equal(drift(url).status, 0);
     rmSync(through0016, { recursive: true, force: true });
+  });
+});
+
+// SPEC 02G · CHECKs de origem/documento com a união da tabela 5.1 (aditiva, sem tocar em linhas, rollback manual).
+describe("migration 202612190001 (domínio 5.1 das páginas 1.5, SPEC 02G)", () => {
+  test("base na 0017 com fato antigo: 0018 só amplia os CHECKs, preserva o fato, readiness 503->200, rollback e reaplicação", async () => {
+    const url = await createDatabase(pg, "cbs_dominio15");
+    const through0017 = copyMigrations([
+      ...LEGACY_MIGRATIONS, NEW_MIGRATION, JOB_MIGRATION, QUOTA_MIGRATION, DOWNLOAD_MIGRATION, COVERAGE_MIGRATION,
+      SAP_MIGRATION, PROMO_MIGRATION, RECON_MIGRATION, TOKEN_MIGRATION, OFFICIAL_MIGRATION, PROCEDENCIA_MIGRATION,
+      COFRE_MIGRATION, CONFIG_MIGRATION, CRED_ENV_MIGRATION, EVENT_MIGRATION, HTTP_MIGRATION,
+    ]);
+    deployLegacy(url, through0017);
+    await withClient(pg, url, seedSint2Facts);
+    const fact = async (client, ordinal, origem, documento) => {
+      const itemKey = `of1:${origem}:${documento}:SINTETICA-NFE-02G-${ordinal}`;
+      await client.query(`INSERT INTO "SourceBatchItem" ("id", "batchId", "ordinal", "itemKey", "amount")
+        VALUES (gen_random_uuid(), $1, $2, $3, 70)`, [SINT2_BATCH, ordinal, itemKey]);
+      await client.query(`INSERT INTO "RfbFactVersion" ("id", "environment", "baseCnpj", "feed", "itemKey", "pa", "metric",
+          "amount", "originAt", "originSource", "knownAt", "contentHash", "versionSeq", "batchId", "ordinal", "origem",
+          "documento", "documentKey", "sourcePointer", "valueSource", "attributes")
+        VALUES (gen_random_uuid(), 'demo', 'SIMCICLO', 'DEBITOS', $1, '2026-06', 'DEBITO_APURADO', 70, now(),
+          'ATUALIZADO_EM', now(), $2, 1, $3, $4, $5, $6, $7, '/apuracao/0/debitos/0/cbs/apurado', 'INFORMADO', '{}')`,
+      [itemKey, sha(`dominio-${ordinal}`), SINT2_BATCH, ordinal, origem, documento, `SINTETICA-NFE-02G-${ordinal}`]);
+    };
+    await withClient(pg, url, async (client) => {
+      // Fato antigo com origem 21 e documento 64 (retirados na 1.5); código novo ainda recusado pelo CHECK antigo.
+      await fact(client, 21, 21, 64);
+      await assert.rejects(fact(client, 22, 56, 98), /RfbFactVersion_(origem|documento)_check/);
+    });
+    const before = await withClient(pg, url, factSnapshot);
+    const evidence = await evidenceJson(url);
+    assert.equal(await readiness(url), 503, "sem a 0018 a persistência fica indisponível");
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    assert.equal(await readiness(url), 200);
+    assert.equal(drift(url).status, 0, drift(url).output);
+    assert.deepEqual(await withClient(pg, url, factSnapshot), before, "nenhuma linha alterada");
+    assert.equal(await evidenceJson(url), evidence);
+    await withClient(pg, url, async (client) => {
+      await fact(client, 23, 56, 98);
+      await assert.rejects(fact(client, 24, 35, 55), /dominio15_origem_check/);
+      await assert.rejects(fact(client, 25, 0, 84), /dominio15_documento_check/);
+      // Com fato de código novo o rollback aborta sem tocar no esquema.
+      await assert.rejects(client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8")),
+        /rollback-0018 abortado/);
+      await client.query("ROLLBACK");
+      const names = (await client.query(`SELECT conname FROM pg_constraint WHERE conname LIKE 'RfbFactVersion_dominio15_%'`))
+        .rows.length;
+      assert.equal(names, 2);
+    });
+    assert.equal(await readiness(url), 200);
+    rmSync(through0017, { recursive: true, force: true });
+  });
+
+  test("rollback-0018 sem fato de código novo volta aos CHECKs antigos, preserva os fatos e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_dominio15_rb");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, seedSint2Facts);
+    const before = await withClient(pg, url, factSnapshot);
+    await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0018.sql"), "utf8"));
+      const names = (await client.query(`SELECT conname FROM pg_constraint WHERE conname IN
+        ('RfbFactVersion_origem_check', 'RfbFactVersion_documento_check')`)).rows.length;
+      assert.equal(names, 2);
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [DOMINIO_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+    });
+    assert.equal(await readiness(url), 503);
+    assert.deepEqual(await withClient(pg, url, factSnapshot), before);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+    assert.equal(drift(url).status, 0);
   });
 });

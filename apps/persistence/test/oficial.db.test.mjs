@@ -156,6 +156,41 @@ describe("02D-3 · fatos oficiais", () => {
     await assert.rejects(insert({ origem: 99, itemKey: "of1:99:55:SINTETICA-NFE-0001" }), /origem_check/);
   });
 
+  test("02G · origem e documento novos (tabela 1.5) são aceitos e gravados; antigos continuam válidos", async () => {
+    const fact = (ordinal, origem, documento, metric) => docFact(ordinal, {
+      origem, documento, metric, key: `of1:${origem}:${documento}:SINTETICA-NFE-02G-${ordinal}`,
+      documentKey: `SINTETICA-NFE-02G-${ordinal}`,
+    });
+    const debitos = fresh();
+    const novo = await promote(debitos, "DEBITOS", [fact(1, 56, 98, "DEBITO_APURADO"), fact(2, 23, 83, "DEBITO_APURADO"),
+      fact(3, 34, 55, "DEBITO_APURADO")]);
+    assert.equal(novo.statusCode, 201, novo.body);
+    const rows = await db(`SELECT "origem", "documento", "itemKey" FROM "RfbFactVersion" WHERE "baseCnpj" = $1
+      ORDER BY "ordinal"`, [debitos]);
+    assert.deepEqual(rows.map((row) => [row.origem, row.documento]), [[56, 98], [23, 83], [34, 55]]);
+    assert.equal(rows[0].itemKey, "of1:56:98:SINTETICA-NFE-02G-1");
+    // Histórico: crédito com origem/documento retirados na 1.5 continua aceito na fronteira e no banco.
+    const creditos = fresh();
+    const antigo = await promote(creditos, "CREDITOS", [fact(1, 21, 64, "CREDITO_APURADO"), fact(2, 55, 94, "CREDITO_APURADO")]);
+    assert.equal(antigo.statusCode, 201, antigo.body);
+    // Fora da união continua recusado sem gravar nada.
+    const fora = fresh();
+    assert.equal((await promote(fora, "DEBITOS", [fact(1, 57, 55, "DEBITO_APURADO")])).statusCode, 400);
+    assert.equal((await promote(fora, "DEBITOS", [fact(1, 0, 99, "DEBITO_APURADO")])).statusCode, 400);
+    const [{ n }] = await db(`SELECT count(*)::int AS n FROM "SourceBatch" WHERE "baseCnpj" = $1`, [fora]);
+    assert.equal(n, 0);
+    // O CHECK do banco recusa o que está fora da união (a aceitação já foi provada pela promoção acima).
+    const [row] = await db(`SELECT * FROM "RfbFactVersion" WHERE "baseCnpj" = $1 AND "ordinal" = 1`, [debitos]);
+    const insert = (origem, documento) => db(`INSERT INTO "RfbFactVersion" ("id","environment","baseCnpj","feed","itemKey",
+      "pa","metric","amount","originAt","originSource","knownAt","contentHash","versionSeq","batchId","ordinal","origem",
+      "documento","documentKey","sourcePointer","valueSource","attributes")
+      VALUES (gen_random_uuid(),'demo',$1,'DEBITOS',$2,'2026-06','DEBITO_SALDO',1,now(),'ATUALIZADO_EM',now(),$3,9,$4,1,
+      $5,$6,'K','/a','INFORMADO','{}')`, [debitos, `of1:${origem}:${documento}:K`, row.contentHash, row.batchId, origem,
+      documento]);
+    await assert.rejects(insert(35, 55), /origem_check/);
+    await assert.rejects(insert(0, 84), /documento_check/);
+  });
+
   test("volume: 20.000 fatos numa transação; 20.001 recusados", { timeout: 120_000 }, async () => {
     const base = fresh();
     const items = Array.from({ length: 20_000 }, (_, index) => finFact(index + 1, {

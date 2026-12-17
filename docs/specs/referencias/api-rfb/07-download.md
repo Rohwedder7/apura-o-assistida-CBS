@@ -1,31 +1,31 @@
 # Obtenção do link e download do arquivo
 
-**Revisão da fonte:** 1.0 · 13/10/2026. **Consulta:** 06/12/2026. **Aplicação na harness:** 02B.
+**Revisão da fonte:** 1.1 · 11/12/2026. **Consulta:** 17/12/2026 (antes: 1.0, 06/12/2026). **Aplicação na harness:** 02B e [02G](../../SPEC-02G-contratos-11-12.md).
 
 [Documento oficial](https://docs.receitafederal.gov.br/apuracao-cbs/download.html) · [Índice do pacote](00-indice.md)
 
 ## Contrato da Receita
 
-Primeiro fazer `GET https://api.receitafederal.gov.br/apuracao-cbs/v2/download/{tiqueteSolicitacao}` com Bearer e Accept application/json. Em 200, ler `urlAssinada` e, se presente, `urlAssinadaExpiraEm`. O segundo GET é direto na URL temporária, sem Bearer e sem cabeçalhos adicionais do cliente RFB. O objeto contém JSON UTF-8.
+Primeiro `GET https://api.receitafederal.gov.br/apuracao-cbs/v2/download/{tiqueteSolicitacao}` (Produção Restrita: `…/prr-apuracao-cbs/v2/download/{tiqueteSolicitacao}`) com Bearer e `Accept: application/json`. Em 200, ler `urlAssinada` e, quando presente, `urlAssinadaExpiraEm`. O segundo GET é direto na URL temporária, sem Bearer e sem cabeçalhos adicionais. O objeto é JSON UTF-8. O arquivo fica disponível por 48 horas após a conclusão; depois, 404.
 
 ## Decisão por resposta
 
-| Resposta do endpoint de link | Conduta proposta |
+| Resposta do endpoint de link | Conduta implementada |
 | --- | --- |
 | 200 | Verificar a expiração, transferir em streaming e validar o conteúdo antes de publicar. |
-| 401 / NAO_AUTORIZADO | Verificar token, consumidor e vínculo do tíquete. Renovar somente quando houver fundamento. |
-| 404 / ARQUIVO_INDISPONIVEL | Pode ocorrer antes da conclusão ou para tíquete inexistente. Reconsultar situação e confrontar a janela. |
-| 500 / ERRO_INTERNO | Reagendar GET com limite, mantendo o mesmo tíquete e a disponibilidade de 48 h em vista. |
+| 401 / `NAO_AUTORIZADO` | `RFB_NAO_AUTORIZADO`, nova tentativa com limite. |
+| 404 / `ARQUIVO_INDISPONIVEL` | Solicitação inexistente ou arquivo indisponível. Reconsultar a situação: `EXPIRADA` encerra (`RFB_SITUACAO_EXPIRADA`); outra que não `CONCLUIDA` = `RFB_SITUACAO_INCONSISTENTE`; `CONCLUIDA` reagenda. O 404 é o HTTP registrado (06G). |
+| 500 / `ERRO_INTERNO` | `RFB_LINK_INDISPONIVEL`, reagendar com o mesmo tíquete dentro das 48 h. |
 
 ## Persistência e segurança
 
-Usar dois clientes HTTP isolados, com validação TLS. Validar destino de armazenamento aprovado e redirecionamentos antes de seguir. Bloquear envio de cookies, token e cabeçalhos internos ao host do objeto. Excluir query string de observabilidade. Calcular SHA-256 durante a cópia para a área temporária; conferir schema, tíquete e NI antes de confirmar o lote em transação. No React, exibir identificador interno do arquivo e última atualização.
+Dois clientes HTTP isolados, com validação TLS. Destino de armazenamento autorizado na configuração da Receita e redirecionamentos recusados. Nenhum cookie, token ou cabeçalho interno vai ao host do objeto. URL assinada fora de log e de observabilidade. SHA-256 calculado durante a cópia; schema, tíquete e NI conferidos antes de confirmar o lote em transação.
 
 ## Aceite para o Build
 
-- Verificar no simulador que o serviço de objeto nunca recebe Authorization.
-- Interromper um download e verificar que nenhum lote parcial fica disponível. Dentro da janela, retomar pelo mesmo tíquete.
-- Sem urlAssinadaExpiraEm, manter a janela oficial como limite operacional e tratar recusa do armazenamento explicitamente.
+- No simulador, o serviço de objeto nunca recebe Authorization; o 404 do link traz `ARQUIVO_INDISPONIVEL`.
+- Download interrompido não deixa lote parcial; dentro da janela, retomar pelo mesmo tíquete.
+- Sem `urlAssinadaExpiraEm`, a janela oficial de 48 h é o limite operacional.
 
 ## Leituras necessárias
 

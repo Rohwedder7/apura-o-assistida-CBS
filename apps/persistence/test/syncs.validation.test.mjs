@@ -161,6 +161,14 @@ describe("POST /internal/v1/syncs/:jobId/transition", () => {
       { ...lease(), outcome: "DOWNLOAD_EXPIRED", errorCode: "ARQUIVO_TRUNCADO" },
       { ...lease(), outcome: "DOWNLOAD_RETRY", errorCode: "ARQUIVO_TRUNCADO", delaySeconds: "60" },
       { ...lease(), outcome: "DOWNLOAD_REJECTED", errorCode: "https://objetos.simulado.invalid/x?assinatura=1" },
+      // SPEC 02G: SITUACAO_EXPIRADA aceita remoteErrorCode opcional, só no padrão de D6.
+      { ...lease(), outcome: "SITUACAO_EXPIRADA", remoteErrorCode: "expirada" },
+      { ...lease(), outcome: "SITUACAO_EXPIRADA", remoteErrorCode: MARKER },
+      { ...lease(), outcome: "SITUACAO_EXPIRADA", remoteErrorCode: "1234567" },
+      { ...lease(), outcome: "SITUACAO_EXPIRADA", remoteErrorCode: 12 },
+      { ...lease(), outcome: "SITUACAO_EXPIRADA", remoteErrorCode: "EXPIRADA", mensagemErro: MARKER },
+      { ...lease(), outcome: "SITUACAO_CONCLUIDA", remoteErrorCode: "EXPIRADA" },
+      { ...lease(), outcome: "POLLED", ...valid.POLLED, remoteErrorCode: "EXPIRADA" },
     ]) {
       invalid(await call("POST", url, body));
     }

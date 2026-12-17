@@ -226,6 +226,29 @@ def test_status_erro_keeps_sanitized_remote_code():
     assert MARKER not in repr(status)
 
 
+@pytest.mark.parametrize("raw, kept", [
+    ("EXPIRADA", "EXPIRADA"), (1234, "1234"), ("expirada minúscula", None), ("X" * 65, None), (None, None),
+])
+def test_status_expirada_keeps_sanitized_remote_code(raw, kept):
+    """SPEC 02G: a situação 1.4 envia codigoErro também em EXPIRADA; mesmo saneamento de D6, mensagemErro descartada."""
+    body = {"situacao": "EXPIRADA", "tEASegundos": -1, "mensagemErro": MARKER}
+    if raw is not None:
+        body["codigoErro"] = raw
+    client = client_with(lambda _r: httpx.Response(200, json=body))
+    status = run(client.status("tq-1", SimulatedTokenProvider.BEARER))
+    assert status == Status(situacao="EXPIRADA", eta_seconds=None, remote_code=kept)
+    assert MARKER not in repr(status)
+
+
+@pytest.mark.parametrize("situacao", ["PENDENTE", "EM_PROCESSAMENTO", "CONCLUIDA"])
+def test_status_non_error_situations_never_carry_remote_code(situacao):
+    """SPEC 02G: codigoErro só é lido em ERRO e EXPIRADA; nas demais é ignorado mesmo se vier."""
+    client = client_with(lambda _r: httpx.Response(200, json={
+        "situacao": situacao, "tEASegundos": 0, "codigoErro": "INESPERADO", "mensagemErro": MARKER}))
+    status = run(client.status("tq-1", SimulatedTokenProvider.BEARER))
+    assert status.remote_code is None and MARKER not in repr(status)
+
+
 def test_download_link_sends_accept_json_and_maps_each_status():
     seen: list[httpx.Request] = []
 

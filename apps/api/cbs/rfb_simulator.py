@@ -46,6 +46,9 @@ ERROR_BODIES = {
 STATUS_PATH = re.compile(r"^/apuracao-cbs/v2/situacao/sim-([a-z0-9]{1,24})-([0-9a-f]{24})$")
 RELATORIOS_FEEDS = ("DEBITOS", "CREDITOS")
 RELATORIOS_VAZIO_GERADO_EM = "2026-09-05T11:00:00Z"
+# SPEC 02G: códigos oficiais da situação (1.4) e do download.
+TERMINAL_ERRORS = {"ERRO": "ERRO_INTERNO", "EXPIRADA": "EXPIRADA"}
+NOT_FOUND_DOWNLOAD = {"codigoErro": "ARQUIVO_INDISPONIVEL", "mensagemErro": "Mensagem sintética do simulador."}
 DOWNLOAD_PATH = re.compile(r"^/apuracao-cbs/v2/download/(sim-[a-z0-9]{1,24}-[0-9a-f]{24})$")
 
 
@@ -126,18 +129,16 @@ class RfbSimulator:
         if opening.get("semTiquete"):
             return httpx.Response(201, json={"tEASegundos": opening.get("tEASegundos", -1)})
         digest = hashlib.sha256(f"{self.seed}|{feed}|{root}|{sequence}".encode()).hexdigest()[:24]
-        situacoes = self.scenarios[name].get("situacoes", ["PENDENTE"])
         ticket = f"sim-{name}-{digest}"
         self._tickets[ticket] = (feed, root)
-        return httpx.Response(201, json={
-            "tiqueteSolicitacao": ticket, "tEASegundos": opening.get("tEASegundos", -1),
-            "situacao": situacoes[0],
-        })
+        # SPEC 02G: o 201 oficial traz só tiqueteSolicitacao e tEASegundos; o ciclo começa no 1º GET da situação.
+        return httpx.Response(201, json={"tiqueteSolicitacao": ticket, "tEASegundos": opening.get("tEASegundos", -1)})
 
     def _download_link(self, request: httpx.Request) -> httpx.Response:
         match = DOWNLOAD_PATH.fullmatch(request.url.path)
         if not match or match.group(1) not in self._tickets:
-            return httpx.Response(404)
+            # SPEC 02G: 404 oficial do download = ARQUIVO_INDISPONIVEL (o cliente reconsulta a situação).
+            return httpx.Response(404, json=NOT_FOUND_DOWNLOAD)
         ticket = match.group(1)
         token = hashlib.sha256(f"{self.seed}|object|{ticket}".encode()).hexdigest()
         self._objects[token] = ticket
@@ -160,8 +161,9 @@ class RfbSimulator:
         situacao = situacoes[index]
         terminal = situacao in ("CONCLUIDA", "ERRO", "EXPIRADA")
         body: dict[str, Any] = {"situacao": situacao, "tEASegundos": 0 if terminal else -1}
-        if situacao == "ERRO":
-            body.update(codigoErro="PROCESSAMENTO_FALHOU", mensagemErro="Mensagem sintética do simulador.")
+        if situacao in TERMINAL_ERRORS:
+            # SPEC 02G: situação 1.4 envia codigoErro em ERRO (ERRO_INTERNO) e EXPIRADA (EXPIRADA).
+            body.update(codigoErro=TERMINAL_ERRORS[situacao], mensagemErro="Mensagem sintética do simulador.")
         return httpx.Response(200, json=body)
 
     def object_transport(self) -> httpx.MockTransport:
