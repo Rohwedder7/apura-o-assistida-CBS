@@ -13,7 +13,7 @@
 ## Fora da 02H
 
 - Troca da leitura (relatórios, snapshot, `fatos-rfb`, cobertura) para as tabelas novas: fica na **04E**.
-- Botão ou tela na web, leitura pública do histórico tipado, remoção do EAV, saldo líquido, DARF (SPEC 07) e expurgo. O backfill e o reprocessamento têm só rotas ADMIN em `/api/v1/historico-rfb`, sem tela.
+- Botão ou tela na web, leitura pública do histórico tipado, remoção do EAV, saldo líquido, DARF (SPEC 07) e expurgo. O backfill e o reprocessamento têm só rotas ADMIN em `/api/v1/historico-rfb`, sem tela (o painel de recarga veio depois, em [Painel web do histórico](#painel-web-do-histórico-u1-posterior-à-s5)).
 
 ## Fatias
 
@@ -129,6 +129,11 @@ Aditiva: seis tabelas novas, nenhuma linha antiga tocada. Regras comuns: `timest
 - Lote reprocessado com `CBS_RFB_HISTORICO_TIPADO=off` entra sem histórico e fica pendente de backfill (observado no smoke).
 - `TIQUETE_AUSENTE`: solicitação sem tíquete gravado não é relida (o parser exige o tíquete original).
 - Monitoramento: o filtro exclui eventos de jobs `RFB_BACKFILL`/`RFB_REPROCESS` (evento de job inexistente continua contando, como antes).
+
+## Painel web do histórico (U1, posterior à S5)
+
+- Em `/receita` (só ADMIN, capacidade `rfbHistory.manage`; o servidor continua recusando com 403), abaixo das consultas da empresa: painel "Histórico dos arquivos da Receita" por ambiente (Demonstração, QAS ou PRD; começa no ativo) e matriz da empresa selecionada. Mostra só contagens e IDs do `GET /status` (sem histórico, com histórico por forma de escrita, tarefas de recarga, conferência com a importação, pendências por etapa e código) e a ação "Recarregar histórico" (`POST /backfill`, confirmação digitada da raiz, desabilitada com motivo em texto enquanto envia, sem pendência ou com recarga na fila/rodando; relê a situação a cada 15 s durante a recarga). O texto diz que a Receita não é contatada e que arquivo ausente ou adulterado fica em Pendências. Lib `apps/web/src/lib/historico-rfb.ts` com `z.strictObject` igual a `HistoryStatus`/`BackfillOut`.
+- **Lacuna (reprocessamento).** O `GET /status` não lista as consultas elegíveis ao `POST /reprocessamentos` (só o total de desvios por etapa e código, sem `jobId`). O painel não oferece "Reprocessar" e mostra o aviso de capacidade pendente. Para ter o botão: expor no status, só para ADMIN, a lista curta (até 100) de `jobId` das solicitações SYNC_FEED FAILED com `ARQUIVO_SCHEMA_INCOMPATIVEL`, `rejectedSha256` e sem lote, com feed e data (sem tíquete, NI ou sha), em fatia própria com teste de contrato.
 
 ## Passagem para a próxima etapa
 

@@ -11,5 +11,6 @@ export const PENDING = {
   edicaoUsuario: { title: "Edição de usuário", text: "Editar, desativar e redefinir senha: indisponível (SPEC 06A)." },
   edicaoEmpresa: { title: "Edição de empresa", text: "Editar ou excluir empresa: indisponível." },
   auditoria: { title: "Auditoria e SSO", text: "Trilha de auditoria e login corporativo: indisponíveis (SPEC 06A)." },
+  reprocessamento: { title: "Reprocessamento", text: "Reprocessar um arquivo recusado por layout ainda não está nesta tela: a situação do histórico não informa quais consultas podem ser reprocessadas (SPEC 02H)." },
 } as const;
 export type PendingId = keyof typeof PENDING;

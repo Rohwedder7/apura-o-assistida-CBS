@@ -17,6 +17,7 @@ import { toggleLabel } from "@/lib/receita-auditoria";
 import { Link } from "@/lib/router";
 import { type Resource, useResource } from "@/lib/use-resource";
 import { AuditTrail } from "./auditoria";
+import { HistoricoPanel } from "./historico";
 
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
 const PHASE_TONE: Record<Phase, BadgeTone> = { andamento: "info", sucesso: "success", falha: "danger", incerta: "warning", aguardando: "warning" };
@@ -172,6 +173,8 @@ function CompanyArea({ company, modoReal, ambiente, versao, aberturas, hostConfi
         {items.map((item, index) => <QueryItem key={item.jobId} item={item} companyId={company.id} ambiente={ambiente} root={root} hostConfigurado={hostConfigurado} first={index === 0} />)}
       </ul>}
     </Panel>
+    {/* SPEC 02H: histórico tipado da mesma matriz (só ADMIN); não contata a Receita. */}
+    <HistoricoPanel raiz={root} empresa={company.legalName} ativo={ambiente} />
     {frozen && <ConfirmRootDialog open={dialog} title={`Abrir consulta na Receita · ${frozenInfo.nome}`} root={root}
       confirmLabel={`Abrir consulta de ${REAL_FEED_LABEL[frozen.feed].toLowerCase()}`} busy={busy} blocked={isVersionConflict(dialogError)}
       onClose={() => setDialog(false)} onConfirm={(typed) => void confirm(typed)}

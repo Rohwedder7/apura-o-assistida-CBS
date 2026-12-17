@@ -4,7 +4,9 @@ A Receita vem de um banco fake (`BancoFake`) carregado como o worker gravaria; o
 """
 import csv
 import io
+import json
 import shutil
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -83,6 +85,19 @@ def envelope(response, status, code):
     data = response.json()
     assert set(data) == ENVELOPE and data["code"] == code
     return data
+
+
+def sem_eco(response, valores):
+    """Nenhum valor recebido volta no corpo de erro. O correlationId é o UUID gerado (o mesmo do cabeçalho) e fica
+    fora da busca de substring: seus dígitos hexadecimais podem conter, por acaso, valores como "1e3" ou "1234"."""
+    data = response.json()
+    correlation = data["correlationId"]
+    assert response.headers["X-Correlation-Id"] == correlation
+    assert str(uuid.UUID(correlation)) == correlation
+    restante = json.dumps({k: v for k, v in data.items() if k != "correlationId"}, ensure_ascii=False)
+    for valor in valores:
+        assert valor not in restante, valor
+        assert valor not in response.text.replace(correlation, ""), valor
 
 
 def todas_as_paginas(http, visao, indicador, **filtros):
@@ -196,9 +211,7 @@ def test_entrada_invalida_nao_e_ecoada(client, params):
     path = "/documentos" if "indicador" in params or "tamanho" in params or "pagina" in params else "/resumo"
     response = get(client, path, **params)
     envelope(response, 422, "INVALID")
-    for value in params.values():
-        if isinstance(value, str) and len(value) > 3:
-            assert value not in response.text
+    sem_eco(response, [value for value in params.values() if isinstance(value, str) and len(value) > 3])
 
 
 def test_escopo_sem_dados_e_documento_inexistente(client):
@@ -529,9 +542,7 @@ def test_05j_entrada_invalida_e_422_sem_eco(client, params):
     for rota in rotas:
         resposta = get(client, rota, **({"formato": "csv"} if rota == "/exportacao" else {}), **params)
         envelope(resposta, 422, "INVALID")
-        for valor in params.values():
-            if valor not in ("creditos", "debitos") and len(valor) > 2:
-                assert valor not in resposta.text
+        sem_eco(resposta, [v for v in params.values() if v not in ("creditos", "debitos") and len(v) > 2])
 
 
 def test_05j_rodape_igual_ao_kpi_e_soma_de_todas_as_paginas(client):

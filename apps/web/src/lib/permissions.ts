@@ -5,6 +5,7 @@
 export type Role = "ADMIN" | "OPERADOR";
 export const CAPABILITIES = [
   "fiscal.view", "companies.view", "companies.create", "apiKeys.manage", "users.manage", "system.view", "rfbConfig.manage",
+  "rfbHistory.manage",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -17,6 +18,8 @@ export const CAPABILITY_LABEL: Record<Capability, string> = {
   "system.view": "Consultar o estado do sistema",
   // SPEC 06F-2: ambiente ativo, endereços e hosts de download da Receita (o servidor também recusa OPERADOR com 403).
   "rfbConfig.manage": "Configurar a conexão com a Receita",
+  // SPEC 02H: recarga do histórico tipado a partir dos arquivos já guardados (o servidor também recusa OPERADOR com 403).
+  "rfbHistory.manage": "Recarregar o histórico dos arquivos da Receita",
 };
 
 const GRANTS: Record<Role, ReadonlySet<Capability>> = {
