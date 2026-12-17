@@ -1,7 +1,5 @@
 import type { ReactNode, Ref } from "react";
-import { ArrowLeft } from "lucide-react";
 import { ErrorState, LoadingState, NotFoundState } from "@/components/states";
-import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/card";
 import type { ApiError } from "@/lib/api";
 import { formatInstant } from "@/lib/coverage";
@@ -9,9 +7,10 @@ import { formatPa } from "@/lib/demo";
 import { formatCnpj } from "@/lib/format";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
 import {
-  type Detalhe, motivoLabel, ORIGEM_DADO_LABEL, parceiroMotivoLabel, parceiroOrigemTexto, type RelState, shortSha, type SituacaoDoc, valueText,
+  APROVACAO_LABEL, type Detalhe, motivoLabel, ORIGEM_DADO_LABEL, parceiroMotivoLabel, parceiroOrigemTexto, type RelState, shortSha, type SituacaoDoc, valueText,
 } from "@/lib/relatorios";
-import { SituacaoBadge } from "./documents";
+import { Drawer } from "./detail-drawer";
+import { SituacaoBadge } from "./situacao";
 
 export const DETAIL_HEADING = "detalhe-documento-heading";
 const GRUPO_LABEL: Record<string, string> = {
@@ -60,6 +59,11 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
           : <>Não informado{data.parceiroMotivo && <span className="text-muted-foreground"> ({parceiroMotivoLabel(data.parceiroMotivo)})</span>}</>}</dd></div>
     </dl>
     <div className="grid gap-4 md:grid-cols-2">
+      <Comparison title="Apuração" item={data.apuracao} receitaLabel="Receita (apurado)" />
+      {data.apropriacao ? <Comparison title="Apropriação" item={data.apropriacao} receitaLabel="Apropriado pela Receita" />
+        : <p className="m-0 text-[13px] text-muted-foreground">Apropriação só existe em entradas (crédito).</p>}
+    </div>
+    <div className="grid gap-4 md:grid-cols-2">
       <section aria-labelledby="linhas-sap-heading" className="grid content-start gap-2">
         <h3 id="linhas-sap-heading" className="m-0 text-sm font-semibold">Linhas SAP · <span className="tabular">{data.linhasSap.length}</span></h3>
         {data.linhasSap.length === 0 ? <p className="m-0 text-[13px] text-muted-foreground">Nenhuma linha no SAP para esta chave.</p>
@@ -86,11 +90,6 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
             </ul>}
       </section>
     </div>
-    <div className="grid gap-4 md:grid-cols-2">
-      <Comparison title="Apuração" item={data.apuracao} receitaLabel="Receita (apurado)" />
-      {data.apropriacao ? <Comparison title="Apropriação" item={data.apropriacao} receitaLabel="Apropriado pela Receita" />
-        : <p className="m-0 text-[13px] text-muted-foreground">Apropriação só existe em entradas (crédito).</p>}
-    </div>
     <details className="group">
       <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium text-brand">Evidência de origem</summary>
       <dl className="m-0 mt-2 grid gap-x-6 gap-y-2 text-[13px] sm:grid-cols-[11rem_minmax(0,1fr)]">
@@ -111,34 +110,32 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
           <code className="mt-0.5 block font-mono break-all">{data.evidencia.sap.sha256}</code></> : data.contexto.environment === "demo" ? "SAP não importado para este escopo" : "SAP não disponível neste ambiente"}</dd>
         <dt className="text-muted-foreground">Linhas no lote</dt>
         <dd className="m-0">{data.linhasSap.length ? data.linhasSap.map((linha) => linha.referencia).join(", ") : "Nenhuma"}</dd>
-        <dt className="text-muted-foreground">Aprovação fiscal</dt><dd className="m-0">Não aprovada</dd>
+        <dt className="text-muted-foreground">Aprovação fiscal</dt><dd className="m-0">{APROVACAO_LABEL[data.contexto.aprovacaoFiscal] ?? "Não reconhecida"}</dd>
       </dl>
     </details>
   </div>;
 }
 
-export function DocumentDetail({ state, detalhe, error, loading, headingRef, headingId, onClose, onRetry }: {
+/**
+ * Detalhe do documento em drawer (SPEC 05J): `?doc=` na URL abre; Esc, "Fechar", clique fora e Voltar do navegador
+ * fecham; filtros, ordenação, página e rolagem da lista ficam como estavam e o foco volta ao gatilho da linha.
+ */
+export function DocumentDrawer({ state, detalhe, error, loading, headingRef, headingId, animate, onClose, onRetry }: {
   state: RelState; detalhe?: Detalhe; error?: ApiError; loading: boolean; headingRef: Ref<HTMLHeadingElement>; headingId: string;
-  onClose(): void; onRetry(): void;
+  animate: boolean; onClose(): void; onRetry(): void;
 }) {
-  const back = <Button variant="outline" size="sm" onClick={onClose}><ArrowLeft size={14} aria-hidden />Voltar à lista</Button>;
   let body: ReactNode;
   if (error?.status === 404) {
-    body = <NotFoundState embedded title="Documento não encontrado" action={back}>
-      Não há documento com este identificador na matriz <span className="font-mono">{state.raiz}</span> e no PA <span className="tabular">{formatPa(state.pa)}</span>.
+    body = <NotFoundState embedded title="Documento não encontrado" action={<span />}>
+      Não há documento com este identificador na matriz <span className="font-mono">{state.raiz}</span> e no PA <span className="tabular">{formatPa(state.pa)}</span>. Feche o painel para voltar à lista.
     </NotFoundState>;
   } else if (error) body = <ErrorState embedded title="Não foi possível carregar o detalhe" error={error} onRetry={onRetry} />;
   else if (!detalhe || loading) body = <LoadingState label="Carregando o detalhe do documento" lines={6} className="p-gutter" />;
-  else if (detalhe.contexto.baseCnpj !== state.raiz || detalhe.contexto.pa !== state.pa) body = <NotFoundState embedded title="Documento de outro escopo" action={back}>Nenhum valor é exibido fora do escopo selecionado.</NotFoundState>;
+  else if (detalhe.contexto.baseCnpj !== state.raiz || detalhe.contexto.pa !== state.pa) body = <NotFoundState embedded title="Documento de outro escopo" action={<span />}>Nenhum valor é exibido fora do escopo selecionado.</NotFoundState>;
   else body = <Content data={detalhe} state={state} />;
   const nota = detalhe?.numero?.valor;
-  return <aside aria-labelledby={headingId} aria-busy={loading || undefined} className="min-w-0 rounded-surface border border-regua bg-folha">
-    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-regua px-gutter py-3">
-      <h2 id={headingId} ref={headingRef} tabIndex={-1} className="m-0 text-base font-semibold outline-none">
-        Detalhes{nota && !loading ? <> da nota <span className="tabular">{nota}</span></> : " do documento"}
-      </h2>
-      {back}
-    </header>
+  return <Drawer open={Boolean(state.doc)} onDismiss={onClose} headingId={headingId} headingRef={headingRef} animate={animate} busy={loading}
+    title={<>Detalhes{nota && !loading ? <> da nota <span className="tabular">{nota}</span></> : " do documento"}</>}>
     {body}
-  </aside>;
+  </Drawer>;
 }

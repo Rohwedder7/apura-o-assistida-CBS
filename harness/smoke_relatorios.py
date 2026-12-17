@@ -5,9 +5,17 @@ Uso: python3 harness/smoke_relatorios.py [http://127.0.0.1:18090] --compose-proj
 Pela borda nginx e com dados sintéticos: carga pelo fluxo real (scripts/carregar_demo_relatorios.py: simulador ->
 worker -> /source-batches); /api/v1/relatorios/* lê do banco (SPEC 06E: procedência exibida "Simulador (demonstração)" no ambiente
 demo, lote por feed, cobertura persistida); totais do cenário iguais aos da 05H; escopo sem dados = 404; /relatorios serve a SPA; no banco, todo
-SourceBatch tem procedencia RECEITA_FEDERAL. Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
+SourceBatch tem procedencia RECEITA_FEDERAL. SPEC 05J: ordenação no servidor estável entre páginas, rodapé = indicador,
+exportação CSV/XLSX com o mesmo conjunto (BOM, `;`, no-store, nosniff, nome sem CNPJ) e ambiente real bloqueado (403).
+Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
 """
 import argparse
+import csv
+import io
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
 import importlib.util
 import subprocess
 import sys
@@ -48,6 +56,55 @@ def psql(project: str, sql: str) -> str:
     return resultado.stdout.strip()
 
 
+def baixar(cliente, params: dict) -> tuple[int, dict, bytes]:
+    """GET da exportação com a sessão do cliente; devolve status, cabeçalhos e bytes (nunca impressos)."""
+    url = f"{cliente.base}/api/v1/relatorios/exportacao?{urllib.parse.urlencode(params)}"
+    pedido = urllib.request.Request(url, headers={"Cookie": cliente.cookie})
+    try:
+        with urllib.request.urlopen(pedido, timeout=60) as resposta:
+            return resposta.status, {k.lower(): v for k, v in resposta.headers.items()}, resposta.read()
+    except urllib.error.HTTPError as erro:
+        return erro.code, {k.lower(): v for k, v in erro.headers.items()}, erro.read()
+
+
+def verificar_05j(cliente, params: dict) -> None:
+    base = {**params, "visao": "conciliacao", "ordenar": "delta", "direcao": "desc"}
+    status, inteira = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={**base, "tamanho": 100})
+    check(status == 200 and inteira["ordenacao"] == {"campo": "delta", "direcao": "desc"}, f"ordenação: {status}")
+    paginas, pagina = [], 1
+    while True:
+        status, parte = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={**base, "tamanho": 2, "pagina": pagina})
+        check(status == 200, f"página {pagina}: {status}")
+        paginas += [item["docId"] for item in parte["itens"]]
+        if pagina >= parte["totalPaginas"]:
+            break
+        pagina += 1
+    check(paginas == [item["docId"] for item in inteira["itens"]], "ordenação diferente entre páginas")
+    deltas = [item["apuracao"]["delta"] for item in inteira["itens"]]
+    presentes = [d for d in deltas if d is not None]
+    check(deltas[:len(presentes)] == presentes and sorted(presentes, key=lambda d: float(d), reverse=True) == presentes,
+          "delta fora da ordem decrescente ou ausente antes de valor")
+    status, creditos = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={**params, "visao": "creditos"})
+    rodape = {c["id"]: c["valor"] for c in creditos["totais"][0]["colunas"]}
+    check(status == 200 and rodape.get("apurado") == "505.00" and rodape.get("saldo_credor") == "130.00", "rodapé diverge do indicador")
+    print(f"ordenação: {len(paginas)} documentos estáveis entre {pagina} página(s); rodapé de créditos igual ao indicador")
+    status, cabecalhos, corpo = baixar(cliente, {**params, "visao": "conciliacao", "formato": "csv", "ordenar": "delta",
+                                                 "direcao": "desc"})
+    check(status == 200 and corpo.startswith(b"\xef\xbb\xbf"), f"exportação csv: {status}")
+    check(cabecalhos.get("cache-control") == "no-store" and cabecalhos.get("x-content-type-options") == "nosniff",
+          "exportação sem no-store/nosniff")
+    check(params["baseCnpj"] not in cabecalhos.get("content-disposition", "x"), "nome do arquivo com CNPJ")
+    linhas = list(csv.reader(io.StringIO(corpo.decode("utf-8-sig"), newline=""), delimiter=";"))
+    check(len(linhas) - 1 == inteira["total"], "exportação com contagem diferente da lista")
+    indice = linhas[0].index("Chave de acesso")
+    check([linha[indice] for linha in linhas[1:]] == [item["chave"] for item in inteira["itens"]], "ordem ou chave alterada")
+    status, _cab, xlsx = baixar(cliente, {**params, "visao": "creditos", "formato": "xlsx"})
+    check(status == 200 and zipfile.is_zipfile(io.BytesIO(xlsx)), f"exportação xlsx: {status}")
+    status, _cab, bloqueado = baixar(cliente, {**params, "environment": "homologacao", "visao": "creditos", "formato": "csv"})
+    check(status == 403 and b"EXPORTACAO_BLOQUEADA_ATE_06A" in bloqueado, f"exportação real não bloqueada: {status}")
+    print(f"exportação: csv {len(linhas) - 1} linha(s) na ordem da tela, xlsx válido, ambiente real 403 EXPORTACAO_BLOQUEADA_ATE_06A")
+
+
 def run(base: str, project: str) -> None:
     carga.carregar(base, {})
     cliente = carga.Cliente(base)
@@ -74,6 +131,7 @@ def run(base: str, project: str) -> None:
     check(status == 200 and detalhe["evidencia"]["receita"]["tipo"] == "LOTE_PERSISTIDO_NO_BANCO", f"detalhe: {status}")
     check(detalhe["registrosReceita"][0]["lote"] is not None, "registro sem lote")
     print(f"documentos: {lista['total']} ({pendentes} cobertura_pendente); detalhe com lote persistido")
+    verificar_05j(cliente, params)
     status, corpo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "pa": "2026-01", "visao": "creditos"})
     check(status == 404 and (corpo or {}).get("code") == "RELATORIO_ESCOPO_SEM_DADOS", f"sem dados: {status}")
     status, _ = cliente.chamar("GET", "/relatorios")

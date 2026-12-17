@@ -53,8 +53,10 @@ test("05G sidebar: retrátil por hover/foco, sem botão, sem preferência salva 
   assert.match(sidebar, /<nav[^>]*aria-label="Principal"/);
   assert.ok(!existsSync(new URL("components/shell/rail-tip.tsx", SRC)), "rail-tip.tsx ainda existe");
   assert.ok(!existsSync(new URL("lib/nav-pref.ts", SRC)), "nav-pref.ts ainda existe");
-  const users = walk(new URL(SRC).pathname).filter((file) => /nav-pref|rail-tip|localStorage/.test(code(readFileSync(file, "utf8"))));
-  assert.deepEqual(users, []);
+  const users = walk(new URL(SRC).pathname).filter((file) => /nav-pref|rail-tip|localStorage/.test(code(readFileSync(file, "utf8"))))
+    .map((file) => file.slice(file.indexOf("/src/") + 5));
+  // SPEC 05J: a única preferência local aprovada são as colunas visíveis de /relatorios (só ids, validadas).
+  assert.deepEqual(users, ["lib/relatorios-colunas.ts"]);
 });
 
 test("S1/05G elevação: shadow-elev só na topbar, no drawer, na navegação expandida e em <dialog>", () => {
@@ -64,7 +66,9 @@ test("S1/05G elevação: shadow-elev só na topbar, no drawer, na navegação ex
     .map((file) => file.slice(file.indexOf("/src/") + 5))
     .sort();
   // DESIGN.md §4: elevação também em <dialog> (06D: confirmação de ação real na Receita).
-  assert.deepEqual(users, ["components/confirm-root-dialog.tsx", "components/shell/mobile-drawer.tsx", "components/shell/sidebar.tsx", "components/shell/topbar.tsx"]);
+  // SPEC 05J: drawer e diálogos de /relatorios (<dialog> nativo) em detail-drawer.tsx.
+  assert.deepEqual(users, ["components/confirm-root-dialog.tsx", "components/shell/mobile-drawer.tsx", "components/shell/sidebar.tsx", "components/shell/topbar.tsx",
+    "pages/reports/detail-drawer.tsx"]);
 });
 
 test("S1 shell: sem hex literal em components/shell/*", () => {

@@ -345,6 +345,11 @@ ERROR_MESSAGES: dict[str, str] = {
     "RELATORIO_ESCOPO_SEM_DADOS": (
         "Não há dados da Receita Federal para esta matriz e período. Sincronize os feeds de débitos e créditos."),
     "RELATORIO_DOCUMENTO_NAO_ENCONTRADO": "Documento não encontrado neste relatório e escopo.",
+    # SPEC 05J · exportação dos relatórios.
+    "EXPORTACAO_BLOQUEADA_ATE_06A": (
+        "Exportação de dados reais liberada somente após o controle de acesso por empresa (06A)."),
+    "EXPORTACAO_ACIMA_DO_LIMITE": (
+        "O recorte tem mais documentos do que o limite de exportação. Aplique filtros e exporte novamente."),
     # SPEC 06D · cofre de credenciais e consulta real em produção.
     "COFRE_INDISPONIVEL": "O cofre de credenciais está indisponível ou selado. Nada foi gravado; tente novamente.",
     "COFRE_NAO_CONFIGURADO": "O cofre de credenciais não está configurado nesta instalação.",

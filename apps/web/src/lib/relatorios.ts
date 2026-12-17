@@ -5,7 +5,7 @@
  * Chave e CNPJ são texto. Com dados reais, chave e parceiro na URL precisam de revisão (aparecem em logs).
  */
 import { z } from "zod";
-import { api } from "./api.ts";
+import { api, download } from "./api.ts";
 import { formatMoney, isDecimal, parseCents } from "./money.ts";
 
 export const VISOES = ["creditos", "debitos", "saldo", "conciliacao"] as const;
@@ -47,12 +47,40 @@ export const AMBIENTE_REL_LABEL: Record<AmbienteRel, string> = {
   demo: "Demonstração", homologacao: "Produção Restrita (QAS)", producao: "Produção",
 };
 
+export type Direcao = "asc" | "desc";
 export type RelState = {
   ambiente: AmbienteRel; visao: Visao; raiz: string; pa: string; operacao?: Operacao; parceiro?: string; chave?: string; nota?: string;
   situacao?: string; indicador?: string; pagina: number; doc?: string;
+  // SPEC 05J: filtros novos, ordenação e tamanho da página (todos na URL; regras e validação final no servidor).
+  origem?: string; modelo?: string; serie?: string; valorCampo?: string; valorMin?: string; valorMax?: string;
+  emissaoDe?: string; emissaoAte?: string; atualizacaoDe?: string; atualizacaoAte?: string;
+  ordenar?: string; direcao?: Direcao; tamanho: number;
 };
-export type RelFilters = Pick<RelState, "operacao" | "parceiro" | "chave" | "nota" | "situacao">;
-export const DEFAULT_REL: RelState = { ambiente: "demo", visao: "creditos", raiz: "00123456", pa: "2026-08", pagina: 1 };
+export const FILTER_KEYS = ["operacao", "parceiro", "chave", "nota", "situacao", "origem", "modelo", "serie", "valorCampo",
+  "valorMin", "valorMax", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte"] as const;
+export type FilterKey = (typeof FILTER_KEYS)[number];
+export type RelFilters = Partial<Pick<RelState, FilterKey>>;
+export const PAGE_SIZES = [10, 25, 50, 100] as const;
+export const DEFAULT_PAGE_SIZE = 25;
+export const DEFAULT_REL: RelState = { ambiente: "demo", visao: "creditos", raiz: "00123456", pa: "2026-08", pagina: 1, tamanho: DEFAULT_PAGE_SIZE };
+
+/** Colunas de valor por visão (espelho de `COLUNAS_VALOR` do servidor; só para normalizar a URL e rotular). */
+export const VALUE_COLUMNS: Record<Visao, readonly string[]> = {
+  creditos: ["apurado", "apropriado", "a_apropriar", "saldo_credor"],
+  debitos: ["apurado", "extinto", "suspenso", "saldo_devedor"],
+  saldo: ["saldo_devedor", "saldo_credor"],
+  conciliacao: ["receita", "sap", "delta"],
+};
+export const COMMON_SORT = ["situacao", "nota", "chave", "parceiro", "operacao", "emissao", "atualizacao"] as const;
+export const COLUMN_LABEL: Record<string, string> = {
+  situacao: "Situação", nota: "Nota", chave: "Chave de acesso", parceiro: "Parceiro", operacao: "Operação", emissao: "Emissão",
+  atualizacao: "Atualização na Receita", apurado: "Apurado", apropriado: "Apropriado pela Receita", a_apropriar: "A apropriar",
+  saldo_credor: "Saldo credor", extinto: "Extinto", suspenso: "Suspenso", saldo_devedor: "Saldo devedor", receita: "Receita (apurado)",
+  sap: "SAP", delta: "SAP − Receita", contribuicao: "Valor no indicador",
+};
+/** Campos ordenáveis na visão (contribuição só com indicador). */
+export const sortFields = (visao: Visao, indicador?: string): string[] =>
+  [...COMMON_SORT, ...VALUE_COLUMNS[visao], ...(indicador ? ["contribuicao"] : [])];
 
 const RAIZ = /^[0-9A-Z]{8}$/;
 const PA = /^20[2-9]\d-(0[1-9]|1[0-2])$/;
@@ -62,6 +90,10 @@ const NOTA = /^[0-9]{1,9}$/;
 const INDICADOR = /^[a-z_]{1,40}$/;
 const PAGINA = /^[1-9]\d{0,4}$/;
 const DOC = /^[0-9a-f]{32}$/;
+const ORIGEM_MODELO = /^\d{1,2}$/;
+const SERIE = /^\d{1,3}$/;
+const DECIMAL_TEXT = /^-?\d{1,13}(\.\d{1,2})?$/;
+const DATA = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ok = (value: string | null | undefined, pattern: RegExp) => (value != null && pattern.test(value) ? value : undefined);
 
 /** Remove o que a visão não admite (operação forçada, apropriação em débito, indicador de outra visão ou operação). */
@@ -72,7 +104,15 @@ function normalize(state: RelState): RelState {
   let { situacao, indicador } = state;
   if (situacao && (!SITUACOES.includes(situacao) || ((SITUACOES_APROPRIACAO as readonly string[]).includes(situacao) && efetiva === "saida"))) situacao = undefined;
   if (indicador && (!isIndicatorOf(state.visao, indicador) || (efetiva && operacaoDoIndicador(indicador) !== efetiva))) indicador = undefined;
-  const next: RelState = { ...state, operacao, situacao, indicador };
+  // Ordenação só por campo da visão; direção só com campo. Faixa de valor só com campo e ao menos um limite.
+  const ordenar = state.ordenar && sortFields(state.visao, indicador).includes(state.ordenar) ? state.ordenar : undefined;
+  const direcao = ordenar && state.direcao === "desc" ? "desc" : undefined;
+  let { valorCampo, valorMin, valorMax } = state;
+  if (!valorCampo || !VALUE_COLUMNS[state.visao].includes(valorCampo) || (!valorMin && !valorMax)) {
+    valorCampo = undefined; valorMin = undefined; valorMax = undefined;
+  }
+  const tamanho = (PAGE_SIZES as readonly number[]).includes(state.tamanho) ? state.tamanho : DEFAULT_PAGE_SIZE;
+  const next: RelState = { ...state, operacao, situacao, indicador, ordenar, direcao, valorCampo, valorMin, valorMax, tamanho };
   for (const key of Object.keys(next) as (keyof RelState)[]) if (next[key] === undefined) delete next[key];
   return next;
 }
@@ -96,6 +136,12 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
     indicador: ok(params.get("indicador"), INDICADOR),
     pagina: pagina !== null && PAGINA.test(pagina) ? Number.parseInt(pagina, 10) : 1,
     doc: ok(params.get("doc"), DOC),
+    origem: ok(params.get("origem"), ORIGEM_MODELO), modelo: ok(params.get("modelo"), ORIGEM_MODELO), serie: ok(params.get("serie"), SERIE),
+    valorCampo: params.get("valorCampo") ?? undefined, valorMin: ok(params.get("valorMin"), DECIMAL_TEXT), valorMax: ok(params.get("valorMax"), DECIMAL_TEXT),
+    emissaoDe: ok(params.get("emissaoDe"), DATA), emissaoAte: ok(params.get("emissaoAte"), DATA),
+    atualizacaoDe: ok(params.get("atualizacaoDe"), DATA), atualizacaoAte: ok(params.get("atualizacaoAte"), DATA),
+    ordenar: params.get("ordenar") ?? undefined, direcao: params.get("direcao") === "desc" ? "desc" : undefined,
+    tamanho: Number.parseInt(params.get("tamanho") ?? "", 10),
   });
   return { state, canonical: buildRelSearch(state) };
 }
@@ -105,10 +151,11 @@ export function buildRelSearch(state: RelState): string {
   if (state.visao !== DEFAULT_REL.visao) params.set("visao", state.visao);
   if (state.raiz !== DEFAULT_REL.raiz) params.set("raiz", state.raiz);
   if (state.pa !== DEFAULT_REL.pa) params.set("pa", state.pa);
-  for (const key of ["operacao", "parceiro", "chave", "nota", "situacao", "indicador"] as const) {
+  for (const key of [...FILTER_KEYS, "indicador", "ordenar", "direcao"] as const) {
     const value = state[key];
     if (value) params.set(key, value);
   }
+  if (state.tamanho !== DEFAULT_PAGE_SIZE) params.set("tamanho", String(state.tamanho));
   if (state.pagina > 1) params.set("pagina", String(state.pagina));
   if (state.doc) params.set("doc", state.doc);
   if (state.ambiente !== DEFAULT_REL.ambiente) params.set("ambiente", state.ambiente);
@@ -118,16 +165,34 @@ export function buildRelSearch(state: RelState): string {
 
 export const selectIndicatorState = (state: RelState, indicador: string): RelState =>
   normalize({ ...state, indicador, pagina: 1, doc: undefined });
+const withoutFilters = (state: RelState): RelState => {
+  const next = { ...state };
+  for (const key of FILTER_KEYS) delete next[key];
+  return next;
+};
+/** Aplicar substitui todos os filtros pelos do formulário (o ausente sai da URL); volta à página 1 e fecha o detalhe. */
 export const applyFiltersState = (state: RelState, filters: RelFilters & { raiz?: string; pa?: string }): RelState =>
-  normalize({ ...state, raiz: filters.raiz ?? state.raiz, pa: filters.pa ?? state.pa, operacao: filters.operacao,
-    parceiro: filters.parceiro, chave: filters.chave, nota: filters.nota, situacao: filters.situacao, pagina: 1, doc: undefined });
+  normalize({ ...withoutFilters(state), ...filters, raiz: filters.raiz ?? state.raiz, pa: filters.pa ?? state.pa, pagina: 1, doc: undefined });
+/** Remove um filtro (chip); a faixa de valor sai inteira. */
+export const removeFilterState = (state: RelState, key: FilterKey): RelState => {
+  const next: RelState = { ...state, pagina: 1, doc: undefined };
+  if (key === "valorCampo" || key === "valorMin" || key === "valorMax") { delete next.valorCampo; delete next.valorMin; delete next.valorMax; }
+  else delete next[key];
+  return normalize(next);
+};
+/** Ordenar volta à página 1 e mantém filtros e indicador; mesmo campo alterna asc → desc → asc. */
+export const sortState = (state: RelState, campo: string, direcao?: Direcao): RelState =>
+  normalize({ ...state, ordenar: campo, direcao: direcao ?? (state.ordenar === campo && state.direcao !== "desc" ? "desc" : "asc"),
+    pagina: 1, doc: undefined });
+export const clearSortState = (state: RelState): RelState => normalize({ ...state, ordenar: undefined, direcao: undefined, pagina: 1, doc: undefined });
+export const pageSizeState = (state: RelState, tamanho: number): RelState => normalize({ ...state, tamanho, pagina: 1, doc: undefined });
 export const changeVisaoState = (state: RelState, visao: Visao): RelState =>
   normalize({ ...state, visao, indicador: undefined, pagina: 1, doc: undefined });
 export const clearFiltersState = (state: RelState): RelState =>
-  ({ ambiente: state.ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, indicador: state.indicador, pagina: 1 });
-/** Trocar de ambiente zera filtros, indicador, página e detalhe (os documentos de um ambiente não existem no outro). */
+  normalize({ ...withoutFilters(state), pagina: 1, doc: undefined });
+/** Trocar de ambiente zera filtros, indicador, ordenação, página e detalhe (os documentos de um ambiente não existem no outro). */
 export const changeAmbienteState = (state: RelState, ambiente: AmbienteRel): RelState =>
-  ({ ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, pagina: 1 });
+  ({ ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, pagina: 1, tamanho: state.tamanho });
 export const openDocState = (state: RelState, doc: string): RelState => ({ ...state, doc });
 export const closeDocState = (state: RelState): RelState => ({ ...state, doc: undefined });
 
@@ -141,12 +206,15 @@ export const toggleDocState = (state: RelState, doc: string): RelState =>
 /** Identidade do formulário de filtros: visão, escopo e filtros; abrir detalhe, paginar ou escolher indicador não o recria. */
 export const filtersFormKey = (state: RelState) =>
   `${state.visao}|${buildRelSearch({ ...state, doc: undefined, pagina: 1, indicador: undefined })}`;
-const FIELD_ORDER = ["parceiro", "chave", "nota"] as const;
+const FIELD_ORDER = ["parceiro", "chave", "nota", "serie", "valorMin", "valorMax", "emissaoAte", "atualizacaoAte"] as const;
 /** Primeiro campo inválido na ordem visual do formulário (recebe o foco ao aplicar). */
 export const firstInvalidField = (errors: Record<string, string>) => FIELD_ORDER.find((name) => errors[name]);
 export const pageState = (state: RelState, pagina: number): RelState => ({ ...state, pagina, doc: undefined });
 
-export const hasFilters = (state: RelState) => Boolean(state.operacao || state.parceiro || state.chave || state.nota || state.situacao);
+export const hasFilters = (state: RelState) => FILTER_KEYS.some((key) => Boolean(state[key]));
+/** Filtros avançados (atrás de "Mais filtros"): contagem para o rótulo do botão. */
+export const ADVANCED_KEYS = ["operacao", "nota", "origem", "modelo", "serie", "valorCampo", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte"] as const;
+export const countFilters = (state: RelState, keys: readonly FilterKey[]) => keys.filter((key) => Boolean(state[key])).length;
 
 // ---- consultas ----
 
@@ -157,26 +225,38 @@ function scopeParams(state: RelState): URLSearchParams {
 function filterParams(state: RelState): URLSearchParams {
   const params = scopeParams(state);
   params.set("visao", state.visao);
-  for (const key of ["operacao", "parceiro", "chave", "nota", "situacao"] as const) {
+  for (const key of FILTER_KEYS) {
     const value = state[key];
     if (value) params.set(key, value);
   }
   return params;
 }
 
-export const resumoPath = (state: RelState) => `/v1/relatorios/resumo?${filterParams(state)}`;
-export function documentosPath(state: RelState, tamanho: number): string {
+function listParams(state: RelState): URLSearchParams {
   const params = filterParams(state);
   if (state.indicador) params.set("indicador", state.indicador);
+  if (state.ordenar) { params.set("ordenar", state.ordenar); params.set("direcao", state.direcao ?? "asc"); }
+  return params;
+}
+
+export const resumoPath = (state: RelState) => `/v1/relatorios/resumo?${filterParams(state)}`;
+export function documentosPath(state: RelState, tamanho = state.tamanho): string {
+  const params = listParams(state);
   params.set("pagina", String(state.pagina));
   params.set("tamanho", String(tamanho));
   return `/v1/relatorios/documentos?${params}`;
+}
+/** Exportação: mesmo recorte, indicador e ordenação da lista, sem página nem tamanho. */
+export function exportacaoPath(state: RelState, formato: "csv" | "xlsx"): string {
+  const params = listParams(state);
+  params.set("formato", formato);
+  return `/v1/relatorios/exportacao?${params}`;
 }
 export const detalhePath = (state: RelState, doc: string) => `/v1/relatorios/documentos/${encodeURIComponent(doc)}?${scopeParams(state)}`;
 export const escoposPath = (ambiente: AmbienteRel) => `/v1/relatorios/escopos?environment=${ambiente}`;
 export const ambientesPath = () => "/v1/relatorios/ambientes";
 /** Identidade da lista: tudo menos o detalhe aberto (abrir/fechar o detalhe não recarrega a lista). */
-export const listKey = (state: RelState) => documentosPath({ ...state, doc: undefined }, 0);
+export const listKey = (state: RelState) => documentosPath({ ...state, doc: undefined });
 export const summaryKey = (state: RelState) => resumoPath(state);
 
 // ---- schemas ----
@@ -231,13 +311,18 @@ const indicadorSchema = z.strictObject({
   origemCalculo: z.literal("CALCULADO_PELA_APLICACAO"), campo: z.string(), formula: z.string(), ressalvas: z.array(code),
 });
 export type IndicadorResumo = z.infer<typeof indicadorSchema>;
-const semAtributoSchema = z.strictObject({ parceiro: z.number().int(), nota: z.number().int() });
+const contagem = z.number().int().nonnegative();
+const semAtributoSchema = z.strictObject({
+  parceiro: contagem, nota: contagem, origem: contagem, modelo: contagem, serie: contagem, emissao: contagem, atualizacao: contagem, valor: contagem,
+});
+export type SemAtributo = z.infer<typeof semAtributoSchema>;
 
 export const resumoSchema = z.strictObject({
   contexto: contextoSchema, visao: z.enum(VISOES), recorte: z.enum(["PERIODO_COMPLETO", "RECORTE_FILTRADO"]),
   indicadores: z.array(indicadorSchema),
   contagens: z.strictObject({ apuracao: z.record(z.string(), z.number().int()), apropriacao: z.record(z.string(), z.number().int()) }),
   semAtributo: semAtributoSchema,
+  opcoes: z.strictObject({ origens: z.array(z.number().int()), modelos: z.array(z.number().int()), series: z.array(z.string().regex(SERIE)) }),
 });
 export type Resumo = z.infer<typeof resumoSchema>;
 
@@ -255,6 +340,8 @@ const itemBase = {
   parceiroMotivo: code.nullable(),
   apuracao: situacaoSchema, apropriacao: situacaoSchema.nullable(), estagios: z.record(z.string(), estagioSchema),
   quantidadeLinhasSap: z.number().int().nonnegative(),
+  emissao: z.string().nullable(), atualizacao: z.string().nullable(), origens: z.array(z.number().int()), modelos: z.array(z.number().int()),
+  serie: z.string().regex(SERIE).nullable(),
 };
 const itemSchema = z.strictObject({ ...itemBase, contribuicao: money.nullable() });
 export type DocItem = z.infer<typeof itemSchema>;
@@ -263,8 +350,15 @@ export const documentosSchema = z.strictObject({
   contexto: contextoSchema, indicador: z.string().nullable(), valorComposicao: money.nullable(), total: z.number().int().nonnegative(),
   pagina: z.number().int().positive(), tamanho: z.number().int().positive(), totalPaginas: z.number().int().positive(),
   itens: z.array(itemSchema), semAtributo: semAtributoSchema,
+  ordenacao: z.strictObject({ campo: z.string().nullable(), direcao: z.enum(["asc", "desc"]).nullable() }),
+  totais: z.array(z.strictObject({
+    operacao: z.enum(["entrada", "saida"]),
+    colunas: z.array(z.strictObject({ id: z.string(), valor: money.nullable(), documentos: contagem, semValor: contagem, parcial: z.boolean() })),
+    multiplosRegistros: contagem,
+  })),
 });
 export type Documentos = z.infer<typeof documentosSchema>;
+export type TotalOperacao = Documentos["totais"][number];
 
 export const detalheSchema = z.strictObject({
   ...itemBase, contexto: contextoSchema,
@@ -298,16 +392,21 @@ export const escoposSchema = z.strictObject({
 export type Escopos = z.infer<typeof escoposSchema>;
 
 export const ambientesSchema = z.strictObject({
-  ambientes: z.array(z.strictObject({ environment: z.enum(AMBIENTES_REL), rotulo: z.string(), fonte: z.string() })),
+  ambientes: z.array(z.strictObject({
+    environment: z.enum(AMBIENTES_REL), rotulo: z.string(), fonte: z.string(),
+    exportacao: z.strictObject({ permitida: z.boolean(), motivo: code.nullable() }),
+  })),
 });
 export type Ambientes = z.infer<typeof ambientesSchema>;
 export const fetchAmbientes = (signal?: AbortSignal) => api("GET", ambientesPath(), ambientesSchema, undefined, signal);
 export const fetchEscopos = (ambiente: AmbienteRel, signal?: AbortSignal) =>
   api("GET", escoposPath(ambiente), escoposSchema, undefined, signal);
 export const fetchResumo = (state: RelState, signal?: AbortSignal) => api("GET", resumoPath(state), resumoSchema, undefined, signal);
-export const PAGE_SIZE = 10;
 export const fetchDocumentos = (state: RelState, signal?: AbortSignal) =>
-  api("GET", documentosPath(state, PAGE_SIZE), documentosSchema, undefined, signal);
+  api("GET", documentosPath(state), documentosSchema, undefined, signal);
+export const exportRelatorio = (state: RelState, formato: "csv" | "xlsx", signal?: AbortSignal) =>
+  download(exportacaoPath(state, formato), `relatorio-${state.visao}-${state.pa}.${formato}`, signal);
+export const EXPORT_BLOCKED_TEXT = "Exportação de dados reais liberada somente após o controle de acesso por empresa (06A).";
 export const fetchDetalhe = (state: RelState, doc: string, signal?: AbortSignal) =>
   api("GET", detalhePath(state, doc), detalheSchema, undefined, signal);
 
@@ -400,14 +499,71 @@ export const RESSALVA_LABEL: Record<string, string> = {
   AGREGACAO_N1_NAO_APROVADA: "Soma itens distintos do SAP por chave (regra N:1 não aprovada pelo Fiscal).",
 };
 
+const dataBr = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+const faixa = (de?: string, ate?: string) => de && ate ? `${dataBr(de)} a ${dataBr(ate)}` : de ? `desde ${dataBr(de)}` : `até ${dataBr(ate!)}`;
+const valorBr = (value: string) => value.replace(".", ",");
+
+/** Chips dos filtros aplicados: rótulo legível e a chave que o remove. Datas e faixas viram um chip só. */
+export function filterChips(state: RelState): { key: FilterKey; label: string }[] {
+  const chips: { key: FilterKey; label: string }[] = [];
+  if (state.operacao) chips.push({ key: "operacao", label: state.operacao === "entrada" ? "Entradas" : "Saídas" });
+  if (state.situacao) chips.push({ key: "situacao", label: `Situação: ${situacaoLabel(state.situacao)}` });
+  if (state.parceiro) chips.push({ key: "parceiro", label: `Parceiro contém ${state.parceiro}` });
+  if (state.chave) chips.push({ key: "chave", label: `Chave contém ${state.chave}` });
+  if (state.nota) chips.push({ key: "nota", label: `Nota ${state.nota}` });
+  if (state.origem) chips.push({ key: "origem", label: `Origem ${state.origem}` });
+  if (state.modelo) chips.push({ key: "modelo", label: `Modelo ${state.modelo}` });
+  if (state.serie) chips.push({ key: "serie", label: `Série ${state.serie}` });
+  if (state.valorCampo) {
+    const limites = [state.valorMin && `≥ ${valorBr(state.valorMin)}`, state.valorMax && `≤ ${valorBr(state.valorMax)}`].filter(Boolean).join(" e ");
+    chips.push({ key: "valorCampo", label: `${COLUMN_LABEL[state.valorCampo] ?? "Valor"} ${limites}` });
+  }
+  if (state.emissaoDe || state.emissaoAte) chips.push({ key: state.emissaoDe ? "emissaoDe" : "emissaoAte", label: `Emissão ${faixa(state.emissaoDe, state.emissaoAte)}` });
+  if (state.atualizacaoDe || state.atualizacaoAte) chips.push({ key: state.atualizacaoDe ? "atualizacaoDe" : "atualizacaoAte", label: `Atualização ${faixa(state.atualizacaoDe, state.atualizacaoAte)}` });
+  return chips;
+}
+/** Remover o chip de datas tira o intervalo inteiro. */
+export const removeChipState = (state: RelState, key: FilterKey): RelState => {
+  if (key === "emissaoDe" || key === "emissaoAte") return removeFilterState(removeFilterState(state, "emissaoDe"), "emissaoAte");
+  if (key === "atualizacaoDe" || key === "atualizacaoAte") return removeFilterState(removeFilterState(state, "atualizacaoDe"), "atualizacaoAte");
+  return removeFilterState(state, key);
+};
+
 export function describeRelFilters(state: RelState): string[] {
-  const parts: string[] = [];
-  if (state.operacao) parts.push(state.operacao === "entrada" ? "entradas" : "saídas");
-  if (state.parceiro) parts.push(`parceiro contém ${state.parceiro}`);
-  if (state.chave) parts.push(`chave contém ${state.chave}`);
-  if (state.nota) parts.push(`nota ${state.nota}`);
-  if (state.situacao) parts.push(situacaoLabel(state.situacao).toLowerCase());
-  return parts;
+  return filterChips(state).map((chip) => chip.label.charAt(0).toLowerCase() + chip.label.slice(1));
 }
 
+const SEM_ATRIBUTO_LABEL: Record<keyof SemAtributo, [string, string]> = {
+  parceiro: ["sem parceiro conhecido", "sem parceiro conhecido"], nota: ["sem número de nota", "sem número de nota"],
+  origem: ["sem registro da Receita (origem)", "sem registro da Receita (origem)"], modelo: ["sem registro da Receita (modelo)", "sem registro da Receita (modelo)"],
+  serie: ["sem série derivável da chave", "sem série derivável da chave"], emissao: ["sem data de emissão", "sem data de emissão"],
+  atualizacao: ["sem data de atualização", "sem data de atualização"], valor: ["sem valor no campo filtrado", "sem valor no campo filtrado"],
+};
+/** "Fora do recorte por atributo desconhecido": só os atributos com contagem. */
+export const semAtributoTexto = (sem: SemAtributo): string[] =>
+  (Object.keys(SEM_ATRIBUTO_LABEL) as (keyof SemAtributo)[]).filter((key) => sem[key] > 0)
+    .map((key) => `${sem[key]} ${SEM_ATRIBUTO_LABEL[key][sem[key] === 1 ? 0 : 1]}`);
+
+/** Cobertura resumida por fonte para a faixa compacta: completa só se as duas naturezas forem completas. */
+export function coberturaResumo(contexto: Contexto): { receita: string; sap: string } {
+  const combina = (lado: Contexto["cobertura"]["receita"]) => {
+    const values = [lado.entrada.situacao, lado.saida.situacao];
+    if (values.every((v) => v === "COMPLETA")) return "COMPLETA";
+    if (values.every((v) => v === "NAO_IMPORTADA")) return "NAO_IMPORTADA";
+    return "INCOMPLETA";
+  };
+  return { receita: combina(contexto.cobertura.receita), sap: combina(contexto.cobertura.sap) };
+}
+export const APROVACAO_LABEL: Record<string, string> = { NAO_APROVADA: "Não aprovada" };
+/** Rótulo de célula ausente por coluna da visão (ausente nunca vira zero). */
+export const isPageBeyondTotal = (lista: { pagina: number; totalPaginas: number; total: number }) => lista.total > 0 && lista.pagina > lista.totalPaginas;
+
 export const coverageMetric = (visao: Visao) => (visao === "creditos" ? "CREDITO_APURADO" : "DEBITO_APURADO");
+
+const dia = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" });
+/** Dia civil em Brasília (mesmo fuso dos filtros de data do servidor); texto ilegível volta como veio. */
+export function formatDay(iso: string | null): string {
+  if (iso === null) return "Não informado";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : dia.format(date);
+}

@@ -11,6 +11,7 @@ from relatorios_cenario import relatorio_cenario
 
 from cbs import motor_debitos
 from cbs.relatorios import (
+    COLUNAS_VALOR,
     INDICADORES,
     Cobertura,
     FeedReceita,
@@ -204,7 +205,8 @@ def test_filtro_chave_nota_situacao_e_sem_atributo():
     pendentes = filtrar(relatorio, "conciliacao", Filtros(situacao="so_sap")).docs
     assert sorted(d.numero.valor for d in pendentes) == ["106", "204"]
     sem = filtrar(relatorio, "debitos", Filtros(parceiro="99900003"))
-    assert sem.sem_atributo == {"parceiro": 1, "nota": 0}  # S203 sem SAP: parceiro desconhecido
+    assert sem.sem_atributo["parceiro"] == 1 and sem.sem_atributo["nota"] == 0  # S203 sem SAP: parceiro desconhecido
+    assert set(sem.sem_atributo) == {"parceiro", "nota", "origem", "modelo", "serie", "emissao", "atualizacao", "valor"}
     assert len(sem.docs) == 4
 
 
@@ -527,3 +529,159 @@ def test_parceiro_motivo_e_procedencia_saem_no_contrato_sem_ni_consumidor():
     import json as _json
     texto = _json.dumps([ctx, lista, dado], default=str)
     assert "niConsumidor" not in texto and "attributes" not in texto and "rawRef" not in texto
+
+
+# ---- SPEC 05J · F1: ordenação no servidor (valor, não texto; ausente sempre no fim) ----
+
+def _ordenados(relatorio, visao, campo, direcao, **kwargs):
+    data = documentos(relatorio, visao, Filtros(), kwargs.pop("indicador", None), 1, 100, ordenar=campo,
+                      direcao=direcao, **kwargs)
+    return data
+
+
+def test_05j_ordenar_apurado_por_decimal_com_ausente_no_fim():
+    k9, k100, ksap = chave(FORNECEDOR_A, 901), chave(FORNECEDOR_A, 902), chave(FORNECEDOR_A, 903)
+    relatorio = montar(creditos=[fato(k100, "CREDITO_APURADO", "100.00"), fato(k9, "CREDITO_APURADO", "9.00")],
+                       linhas=[linha_sap("E-903", ksap, "ENTRADA", "5.00", numero="903")])
+    asc = _ordenados(relatorio, "creditos", "apurado", "asc")
+    assert [i["estagios"].get("CREDITO_APURADO", {}).get("valor") for i in asc["itens"]] == ["9.00", "100.00", None]
+    desc = _ordenados(relatorio, "creditos", "apurado", "desc")
+    assert [i["estagios"].get("CREDITO_APURADO", {}).get("valor") for i in desc["itens"]] == ["100.00", "9.00", None]
+    assert asc["ordenacao"] == {"campo": "apurado", "direcao": "asc"}
+
+
+@pytest.mark.parametrize(("visao", "campo", "indicador"), [
+    ("debitos", "receita", None), ("creditos", "extinto", None), ("saldo", "apurado", None),
+    ("creditos", "contribuicao", None), ("creditos", "inexistente", None),
+])
+def test_05j_campo_de_outra_visao_ou_contribuicao_sem_indicador_e_invalido(visao, campo, indicador):
+    with pytest.raises(FiltroInvalido):
+        documentos(rel(), visao, Filtros(), indicador, 1, 10, ordenar=campo)
+
+
+def test_05j_sem_ordenar_mantem_a_ordem_atual_e_desempate_estavel():
+    relatorio = rel()
+    base = [i["docId"] for i in documentos(relatorio, "conciliacao", Filtros(), None, 1, 100)["itens"]]
+    assert base == [d.doc_id for d in relatorio.documentos]
+    por_operacao = [i["docId"] for i in documentos(relatorio, "conciliacao", Filtros(), None, 1, 100,
+                                                    ordenar="operacao")["itens"]]
+    assert por_operacao == base  # empate total preserva a ordem atual
+    desc = [i["docId"] for i in documentos(relatorio, "conciliacao", Filtros(), None, 1, 100, ordenar="operacao",
+                                           direcao="desc")["itens"]]
+    saidas = [d.doc_id for d in relatorio.documentos if d.operacao == "saida"]
+    assert desc[:len(saidas)] == saidas
+
+
+@pytest.mark.parametrize("campo", ["situacao", "nota", "chave", "parceiro", "emissao", "atualizacao", "contribuicao",
+                                   "apurado", "apropriado", "a_apropriar", "saldo_credor"])
+def test_05j_ordenacao_valida_entre_paginas_em_creditos(campo):
+    relatorio = rel()
+    indicador = "credito_apurado" if campo == "contribuicao" else None
+    for direcao in ("asc", "desc"):
+        inteira = documentos(relatorio, "creditos", Filtros(), indicador, 1, 100, ordenar=campo, direcao=direcao)
+        paginas = []
+        for pagina in range(1, inteira["total"] // 2 + 2):
+            paginas += documentos(relatorio, "creditos", Filtros(), indicador, pagina, 2, ordenar=campo,
+                                  direcao=direcao)["itens"]
+        assert [i["docId"] for i in paginas] == [i["docId"] for i in inteira["itens"]]
+
+
+def test_05j_rodape_igual_ao_kpi_por_operacao_e_totais_sinteticos():
+    relatorio = rel()
+    esperado = {("creditos", "entrada", "apurado"): "505.00", ("creditos", "entrada", "apropriado"): "150.00",
+                ("creditos", "entrada", "a_apropriar"): "110.00", ("creditos", "entrada", "saldo_credor"): "130.00",
+                ("debitos", "saida", "apurado"): "633.00", ("debitos", "saida", "saldo_devedor"): "573.00",
+                ("saldo", "saida", "saldo_devedor"): "573.00", ("saldo", "entrada", "saldo_credor"): "130.00",
+                ("conciliacao", "entrada", "sap"): "429.90", ("conciliacao", "saida", "sap"): "702.90",
+                ("conciliacao", "entrada", "delta"): "-0.10", ("conciliacao", "saida", "delta"): "0.10"}
+    for visao in ("creditos", "debitos", "saldo", "conciliacao"):
+        kpis = {item["id"]: item for item in resumo(relatorio, visao, Filtros())["indicadores"]}
+        data = documentos(relatorio, visao, Filtros(), None, 1, 1)
+        assert len({t["operacao"] for t in data["totais"]}) == len(data["totais"])
+        for total in data["totais"]:
+            for coluna in total["colunas"]:
+                ident = COLUNAS_VALOR[visao][coluna["id"]][total["operacao"]]
+                assert coluna["valor"] == kpis[ident]["valor"]
+                assert coluna["documentos"] == kpis[ident]["documentos"]
+                if (visao, total["operacao"], coluna["id"]) in esperado:
+                    assert coluna["valor"] == esperado[(visao, total["operacao"], coluna["id"])]
+
+
+def test_05j_totais_com_indicador_e_nota_de_multiplos_registros():
+    k = chave(MATRIZ, 11)
+    relatorio = montar(debitos=[fato(k, "DEBITO_APURADO", "10.00"), fato(k, "DEBITO_APURADO", "5.00", origem=20)])
+    conc = documentos(relatorio, "conciliacao", Filtros(), None, 1, 10)
+    saida = next(t for t in conc["totais"] if t["operacao"] == "saida")
+    assert saida["multiplosRegistros"] == 1
+    assert next(c for c in saida["colunas"] if c["id"] == "receita")["valor"] == "15.00"
+    com = documentos(rel(), "creditos", Filtros(), "credito_apropriado", 1, 2)
+    (entrada,) = com["totais"]
+    contrib = next(c for c in entrada["colunas"] if c["id"] == "contribuicao")
+    assert contrib["valor"] == com["valorComposicao"] == "150.00"
+
+
+def test_05j_item_traz_emissao_atualizacao_origens_modelos_e_serie():
+    k = chave(FORNECEDOR_A, 12)
+    relatorio = montar(creditos=[fato(k, "CREDITO_APURADO", "10.00")])
+    (item,) = documentos(relatorio, "creditos", Filtros(), None, 1, 10)["itens"]
+    assert item["emissao"] == "2026-08-10T09:00:00Z" and item["atualizacao"] == "2026-09-05T12:00:00Z"
+    assert (item["origens"], item["modelos"], item["serie"]) == ([0], [55], "001")
+    assert len(item["chave"]) == 44
+
+
+# ---- SPEC 05J · F2: filtros novos ----
+
+def fato_em(chave_doc, metric, amount, emissao, **kwargs):
+    base = fato(chave_doc, metric, amount, **kwargs)
+    return OfficialFact(**{**base.__dict__, "attributes": {"emissao": emissao, "registro": None}})
+
+
+def test_05j_filtro_origem_modelo_e_serie():
+    k0, k20, ksap = chave(FORNECEDOR_A, 21), chave(FORNECEDOR_A, 22), chave(FORNECEDOR_A, 23)
+    relatorio = montar(creditos=[fato(k0, "CREDITO_APURADO", "1.00"), fato(k20, "CREDITO_APURADO", "2.00", origem=20)],
+                       linhas=[linha_sap("E-23", ksap, "ENTRADA", "3.00", numero="23")])
+    r = filtrar(relatorio, "creditos", Filtros(origem=20))
+    assert [d.chave for d in r.docs] == [k20] and r.sem_atributo["origem"] == 1
+    assert [d.chave for d in filtrar(relatorio, "creditos", Filtros(modelo=55)).docs] == [k0, k20]
+    assert filtrar(relatorio, "creditos", Filtros(modelo=65)).docs == ()
+    assert len(filtrar(relatorio, "creditos", Filtros(serie="1")).docs) == 3
+    assert filtrar(relatorio, "creditos", Filtros(serie="002")).docs == ()
+    assert resumo(relatorio, "creditos", Filtros())["opcoes"] == {"origens": [0, 20], "modelos": [55],
+                                                                  "series": ["001"]}
+
+
+def test_05j_filtro_valor_por_coluna_com_ausente_contado():
+    relatorio = rel()
+    filtros = Filtros(valor_campo="apurado", valor_min=Decimal("100.00"), valor_max=Decimal("150.00"))
+    r = filtrar(relatorio, "creditos", filtros)
+    assert all(Decimal("100.00") <= valor_coluna_doc for valor_coluna_doc in
+               (d.estagios["CREDITO_APURADO"][0] for d in r.docs))
+    assert r.sem_atributo["valor"] >= 1  # documento só SAP não tem apurado: excluído e contado
+    kpi = valor(relatorio, "creditos", "credito_apurado", filtros)
+    lista = documentos(relatorio, "creditos", filtros, "credito_apurado", 1, 100)
+    assert kpi["valor"] == lista["valorComposicao"] and kpi["documentos"] == lista["total"]
+
+
+@pytest.mark.parametrize("filtros", [
+    Filtros(valor_campo="apurado", valor_min=Decimal("2.00"), valor_max=Decimal("1.00")),
+    Filtros(valor_min=Decimal("1.00")),
+    Filtros(valor_campo="apurado"),
+    Filtros(valor_campo="receita", valor_min=Decimal("1.00")),
+    Filtros(emissao_de=datetime(2026, 8, 2).date(), emissao_ate=datetime(2026, 8, 1).date()),
+    Filtros(serie="1234"),
+])
+def test_05j_filtros_incoerentes_sao_invalidos(filtros):
+    with pytest.raises(FiltroInvalido):
+        filtrar(rel(), "creditos", filtros)
+
+
+def test_05j_emissao_no_dia_civil_de_brasilia():
+    k = chave(FORNECEDOR_A, 31)
+    # 01:30Z de 11/08 ainda é 10/08 em Brasília.
+    relatorio = montar(creditos=[fato_em(k, "CREDITO_APURADO", "1.00", "2026-08-11T01:30:00Z")])
+    dia10 = datetime(2026, 8, 10).date()
+    assert len(filtrar(relatorio, "creditos", Filtros(emissao_de=dia10, emissao_ate=dia10)).docs) == 1
+    assert filtrar(relatorio, "creditos", Filtros(emissao_de=datetime(2026, 8, 11).date())).docs == ()
+    sem = filtrar(montar(linhas=[linha_sap("E-1", k, "ENTRADA", "1.00")]), "creditos", Filtros(emissao_de=dia10))
+    assert sem.docs == () and sem.sem_atributo["emissao"] == 1
+    assert resumo(relatorio, "creditos", Filtros(emissao_de=dia10))["recorte"] == "RECORTE_FILTRADO"

@@ -21,9 +21,10 @@ import hashlib
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cbs.coverage import iso_z
 from cbs.motor_debitos import Status
@@ -57,6 +58,12 @@ PROCEDENCIA_RECEITA = {
 # Ambiente real: não há SAP sintético nem conciliação com SAP nesta fase (só o lado Receita).
 PROCEDENCIA_SAP_INDISPONIVEL = {"rotulo": "SAP não disponível", "codigo": "NAO_DISPONIVEL"}
 SAP_ORIGEM_INDISPONIVEL = "SEM_FONTE_SAP"
+
+
+try:  # SPEC 05J: datas de filtro são dias civis em Brasília (sem horário de verão desde 2019).
+    FUSO_BRASILIA: Any = ZoneInfo("America/Sao_Paulo")
+except ZoneInfoNotFoundError:  # pragma: no cover - imagem sem tzdata; o deslocamento fixo é o vigente desde 2019
+    FUSO_BRASILIA = timezone(timedelta(hours=-3), "America/Sao_Paulo")
 
 
 class FiltroInvalido(ValueError):
@@ -341,6 +348,44 @@ def _ordem(doc: Documento) -> tuple[int, int, str]:
     return (0 if doc.operacao == "entrada" else 1, numero, doc.chave)
 
 
+# ---- atributos derivados do documento (SPEC 05J) ----
+
+def _instante(texto: str | None) -> datetime | None:
+    """Instante de um atributo textual da Receita; sem fuso = horário de Brasília; ilegível = ausente."""
+    if not texto:
+        return None
+    try:
+        valor = datetime.fromisoformat(texto)
+    except ValueError:
+        return None
+    return valor if valor.tzinfo is not None else valor.replace(tzinfo=FUSO_BRASILIA)
+
+
+def emissao_doc(doc: Documento) -> tuple[str, datetime] | None:
+    """Menor emissão entre os registros da Receita (texto original e instante)."""
+    pares = [(r.emissao, inst) for r in doc.registros if r.emissao and (inst := _instante(r.emissao)) is not None]
+    return min(pares, key=lambda par: par[1]) if pares else None
+
+
+def atualizacao_doc(doc: Documento) -> datetime | None:
+    """Maior atualização entre os registros da Receita."""
+    return max((r.atualizacao for r in doc.registros), default=None)
+
+
+def serie_doc(doc: Documento) -> str | None:
+    """Série derivada da chave (posições 23–25), com a mesma guarda do número: 44 dígitos e modelo 55/65 coerente."""
+    chave = doc.chave
+    if len(chave) != 44 or not chave.isdigit() or chave[20:22] not in MODELOS_COM_NUMERO:
+        return None
+    if doc.registros and any(str(r.modelo) != chave[20:22] for r in doc.registros):
+        return None
+    return chave[22:25]
+
+
+def _dia(instante: datetime) -> date:
+    return instante.astimezone(FUSO_BRASILIA).date()
+
+
 def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
               cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
               ambiente: str = AMBIENTE_DEMO) -> Relatorio:
@@ -513,6 +558,75 @@ ORDEM_VISAO: dict[str, tuple[str, ...]] = {
 }
 
 
+# ---- colunas da tabela (SPEC 05J): valor de cada coluna = função do indicador da operação do documento ----
+
+# coluna -> {operação: indicador}. A célula, a ordenação, o filtro por valor, o rodapé e o indicador usam a MESMA
+# função (`INDICADORES[...].valor`); por isso rodapé = KPI. Coluna sem indicador para a operação = ausente.
+COLUNAS_VALOR: dict[str, dict[str, dict[str, str]]] = {
+    "creditos": {"apurado": {"entrada": "credito_apurado"}, "apropriado": {"entrada": "credito_apropriado"},
+                 "a_apropriar": {"entrada": "credito_a_apropriar"}, "saldo_credor": {"entrada": "credito_saldo"}},
+    "debitos": {"apurado": {"saida": "debito_apurado"}, "extinto": {"saida": "debito_extinto"},
+                "suspenso": {"saida": "debito_suspenso"}, "saldo_devedor": {"saida": "debito_saldo"}},
+    "saldo": {"saldo_devedor": {"saida": "debito_saldo"}, "saldo_credor": {"entrada": "credito_saldo"}},
+    "conciliacao": {"receita": {"entrada": "credito_apurado", "saida": "debito_apurado"},
+                    "sap": {"entrada": "entrada_sap_cbs", "saida": "saida_sap_cbs"},
+                    "delta": {"entrada": "entrada_delta", "saida": "saida_delta"}},
+}
+ROTULO_COLUNA = {
+    "situacao": "Situação", "nota": "Nota", "chave": "Chave de acesso", "parceiro": "Parceiro (CNPJ)",
+    "operacao": "Operação", "emissao": "Emissão", "atualizacao": "Atualização na Receita",
+    "apurado": "Apurado", "apropriado": "Apropriado pela Receita", "a_apropriar": "A apropriar",
+    "saldo_credor": "Saldo credor", "extinto": "Extinto", "suspenso": "Suspenso", "saldo_devedor": "Saldo devedor",
+    "receita": "Receita (apurado)", "sap": "SAP", "delta": "SAP − Receita", "contribuicao": "Valor no indicador",
+}
+COLUNAS_COMUNS = ("situacao", "nota", "chave", "parceiro", "operacao", "emissao", "atualizacao")
+ORDENAVEIS = (*COLUNAS_COMUNS, "contribuicao", "apurado", "apropriado", "a_apropriar", "saldo_credor", "extinto",
+              "suspenso", "saldo_devedor", "receita", "sap", "delta")
+DIRECOES = ("asc", "desc")
+
+
+def valor_coluna(visao: str, coluna: str, doc: Documento) -> Decimal | None:
+    ident = COLUNAS_VALOR[visao].get(coluna, {}).get(doc.operacao)
+    return None if ident is None else INDICADORES[ident].valor(doc)
+
+
+def _chave_ordenacao(visao: str, campo: str, escolhido: "Indicador | None") -> Callable[[Documento], Any]:
+    if campo in COLUNAS_VALOR[visao]:
+        return lambda doc: valor_coluna(visao, campo, doc)
+    if campo == "contribuicao" and escolhido is not None:
+        return escolhido.valor
+    if campo == "situacao":
+        return lambda doc: SITUACOES.index(doc.apuracao.status) if doc.apuracao.status in SITUACOES else len(SITUACOES)
+    if campo == "nota":
+        return lambda doc: None if doc.numero is None else int(doc.numero.valor)
+    if campo == "chave":
+        return lambda doc: doc.chave
+    if campo == "parceiro":
+        return lambda doc: None if doc.parceiro is None else doc.parceiro.cnpj
+    if campo == "operacao":
+        return lambda doc: doc.operacao
+    if campo == "emissao":
+        return lambda doc: None if (emissao := emissao_doc(doc)) is None else emissao[1]
+    if campo == "atualizacao":
+        return atualizacao_doc
+    raise FiltroInvalido()  # campo de outra visão ou contribuição sem indicador
+
+
+def ordenar_linhas(linhas: list[tuple[Documento, Decimal | None]], visao: str, campo: str | None, direcao: str,
+                   escolhido: "Indicador | None") -> list[tuple[Documento, Decimal | None]]:
+    """Ordena pelo valor tipado (Decimal, inteiro, instante); ausentes sempre no fim; desempate pela ordem atual."""
+    if campo is None:
+        return linhas
+    if campo not in ORDENAVEIS or direcao not in DIRECOES:
+        raise FiltroInvalido()
+    chave = _chave_ordenacao(visao, campo, escolhido)
+    com_valor = [(linha, valor) for linha in linhas if (valor := chave(linha[0])) is not None]
+    sem_valor = [linha for linha in linhas if chave(linha[0]) is None]
+    # sorted é estável também com reverse=True: empates mantêm a ordem atual nas duas direções.
+    com_valor.sort(key=lambda par: par[1], reverse=direcao == "desc")
+    return [linha for linha, _ in com_valor] + sem_valor
+
+
 # ---- filtros e composição (um único lugar) ----
 
 @dataclass(frozen=True)
@@ -522,10 +636,27 @@ class Filtros:
     chave: str | None = None
     nota: str | None = None
     situacao: str | None = None
+    # SPEC 05J · F2
+    origem: int | None = None
+    modelo: int | None = None
+    serie: str | None = None
+    valor_campo: str | None = None
+    valor_min: Decimal | None = None
+    valor_max: Decimal | None = None
+    emissao_de: date | None = None
+    emissao_ate: date | None = None
+    atualizacao_de: date | None = None
+    atualizacao_ate: date | None = None
 
     def recortado(self, visao: str) -> bool:
         return bool(self.parceiro or self.chave or self.nota or self.situacao
+                    or self.origem is not None or self.modelo is not None or self.serie
+                    or self.valor_campo or self.emissao_de or self.emissao_ate
+                    or self.atualizacao_de or self.atualizacao_ate
                     or (self.operacao and visao in ("saldo", "conciliacao")))
+
+
+SEM_ATRIBUTO = ("parceiro", "nota", "origem", "modelo", "serie", "emissao", "atualizacao", "valor")
 
 
 @dataclass(frozen=True)
@@ -547,12 +678,28 @@ def _validar(visao: str, filtros: Filtros) -> str | None:
             raise FiltroInvalido()
         if filtros.situacao in SITUACOES_APROPRIACAO and operacao == "saida":
             raise FiltroInvalido()
+    tem_limite = filtros.valor_min is not None or filtros.valor_max is not None
+    if bool(filtros.valor_campo) != tem_limite:
+        raise FiltroInvalido()
+    if filtros.valor_campo is not None and filtros.valor_campo not in COLUNAS_VALOR[visao]:
+        raise FiltroInvalido()
+    if filtros.valor_min is not None and filtros.valor_max is not None and filtros.valor_min > filtros.valor_max:
+        raise FiltroInvalido()
+    for de, ate in ((filtros.emissao_de, filtros.emissao_ate), (filtros.atualizacao_de, filtros.atualizacao_ate)):
+        if de is not None and ate is not None and de > ate:
+            raise FiltroInvalido()
+    if filtros.serie is not None and not (filtros.serie.isdigit() and 1 <= len(filtros.serie) <= 3):
+        raise FiltroInvalido()
     return operacao
+
+
+def _no_intervalo(dia: date, de: date | None, ate: date | None) -> bool:
+    return (de is None or dia >= de) and (ate is None or dia <= ate)
 
 
 def filtrar(relatorio: Relatorio, visao: str, filtros: Filtros) -> Recorte:
     operacao = _validar(visao, filtros)
-    sem = {"parceiro": 0, "nota": 0}
+    sem = dict.fromkeys(SEM_ATRIBUTO, 0)
     docs: list[Documento] = []
     for doc in relatorio.documentos:
         if operacao and doc.operacao != operacao:
@@ -575,6 +722,48 @@ def filtrar(relatorio: Relatorio, visao: str, filtros: Filtros) -> Recorte:
                 sem["nota"] += 1
                 continue
             if _sem_zeros(doc.numero.valor) != _sem_zeros(filtros.nota):
+                continue
+        # SPEC 05J · F2: atributo ausente exclui o documento e conta em semAtributo (nunca casa por omissão).
+        if filtros.origem is not None:
+            if not doc.registros:
+                sem["origem"] += 1
+                continue
+            if all(r.origem != filtros.origem for r in doc.registros):
+                continue
+        if filtros.modelo is not None:
+            if not doc.registros:
+                sem["modelo"] += 1
+                continue
+            if all(r.modelo != filtros.modelo for r in doc.registros):
+                continue
+        if filtros.serie is not None:
+            serie = serie_doc(doc)
+            if serie is None:
+                sem["serie"] += 1
+                continue
+            if _sem_zeros(serie) != _sem_zeros(filtros.serie):
+                continue
+        if filtros.emissao_de is not None or filtros.emissao_ate is not None:
+            emissao = emissao_doc(doc)
+            if emissao is None:
+                sem["emissao"] += 1
+                continue
+            if not _no_intervalo(_dia(emissao[1]), filtros.emissao_de, filtros.emissao_ate):
+                continue
+        if filtros.atualizacao_de is not None or filtros.atualizacao_ate is not None:
+            atualizacao = atualizacao_doc(doc)
+            if atualizacao is None:
+                sem["atualizacao"] += 1
+                continue
+            if not _no_intervalo(_dia(atualizacao), filtros.atualizacao_de, filtros.atualizacao_ate):
+                continue
+        if filtros.valor_campo is not None:
+            valor = valor_coluna(visao, filtros.valor_campo, doc)
+            if valor is None:
+                sem["valor"] += 1
+                continue
+            if (filtros.valor_min is not None and valor < filtros.valor_min) or (
+                    filtros.valor_max is not None and valor > filtros.valor_max):
                 continue
         docs.append(doc)
     return Recorte(tuple(docs), sem, operacao)
@@ -653,6 +842,17 @@ def contexto(relatorio: Relatorio) -> dict[str, Any]:
     }
 
 
+def opcoes(relatorio: Relatorio, visao: str) -> dict[str, list[Any]]:
+    """Valores presentes no escopo da visão, antes dos filtros (SPEC 05J): alimentam os seletores da tela."""
+    forcada = OPERACAO_FORCADA.get(visao)
+    docs = [doc for doc in relatorio.documentos if forcada is None or doc.operacao == forcada]
+    return {
+        "origens": sorted({r.origem for doc in docs for r in doc.registros}),
+        "modelos": sorted({r.modelo for doc in docs for r in doc.registros}),
+        "series": sorted({serie for doc in docs if (serie := serie_doc(doc)) is not None}),
+    }
+
+
 def resumo(relatorio: Relatorio, visao: str, filtros: Filtros) -> dict[str, Any]:
     recorte = filtrar(relatorio, visao, filtros)
     ids = [i for i in ORDEM_VISAO[visao] if recorte.operacao is None or INDICADORES[i].operacao == recorte.operacao]
@@ -661,6 +861,7 @@ def resumo(relatorio: Relatorio, visao: str, filtros: Filtros) -> dict[str, Any]
         "recorte": "RECORTE_FILTRADO" if filtros.recortado(visao) else "PERIODO_COMPLETO",
         "indicadores": [_indicador(relatorio, recorte, INDICADORES[i]) for i in ids],
         "contagens": _contagens(recorte.docs), "semAtributo": recorte.sem_atributo,
+        "opcoes": opcoes(relatorio, visao),
     }
 
 
@@ -684,6 +885,11 @@ def _item(doc: Documento) -> dict[str, Any]:
         "estagios": {metric: {"valor": _txt(value), "origemValor": origem}
                      for metric, (value, origem) in doc.estagios.items()},
         "quantidadeLinhasSap": len(doc.linhas),
+        # SPEC 05J: atributos usados na tabela, na ordenação e nos filtros.
+        "emissao": None if (emissao := emissao_doc(doc)) is None else emissao[0],
+        "atualizacao": None if (atualizacao := atualizacao_doc(doc)) is None else iso_z(atualizacao),
+        "origens": sorted({r.origem for r in doc.registros}), "modelos": sorted({r.modelo for r in doc.registros}),
+        "serie": serie_doc(doc),
     }
 
 
@@ -698,14 +904,46 @@ def indicador_da_visao(visao: str, indicador: str | None, operacao: str | None) 
     return found
 
 
-def documentos(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str | None, pagina: int,
-               tamanho: int) -> dict[str, Any]:
+def linhas_do_relatorio(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str | None,
+                        ordenar: str | None = None, direcao: str = "asc",
+                        ) -> tuple[Recorte, Indicador | None, list[tuple[Documento, Decimal | None]]]:
+    """Conjunto filtrado inteiro (com o indicador) e ordenado: base única da lista, dos totais e da exportação."""
     recorte = filtrar(relatorio, visao, filtros)
     escolhido = indicador_da_visao(visao, indicador, recorte.operacao)
     if escolhido is None:
         linhas: list[tuple[Documento, Decimal | None]] = [(doc, None) for doc in recorte.docs]
     else:
         linhas = list(composicao(recorte.docs, escolhido))
+    return recorte, escolhido, ordenar_linhas(linhas, visao, ordenar, direcao, escolhido)
+
+
+def totais(relatorio: Relatorio, visao: str, recorte: Recorte, linhas: list[tuple[Documento, Decimal | None]],
+           escolhido: Indicador | None) -> list[dict[str, Any]]:
+    """Rodapé por operação (entrada nunca somada com saída) com as funções dos indicadores: rodapé = KPI."""
+    docs = tuple(doc for doc, _ in linhas)
+    conjunto = Recorte(docs, recorte.sem_atributo, recorte.operacao)
+    operacoes = [op for op in ("entrada", "saida") if recorte.operacao in (None, op)
+                 and any(op in mapa for mapa in COLUNAS_VALOR[visao].values())]
+    resultado = []
+    for operacao in operacoes:
+        colunas = []
+        for coluna, mapa in COLUNAS_VALOR[visao].items():
+            if operacao in mapa:
+                item = _indicador(relatorio, conjunto, INDICADORES[mapa[operacao]])
+                colunas.append({"id": coluna, **{k: item[k] for k in ("valor", "documentos", "semValor", "parcial")}})
+        if escolhido is not None and escolhido.operacao == operacao:
+            item = _indicador(relatorio, conjunto, escolhido)
+            colunas.append({"id": "contribuicao",
+                            **{k: item[k] for k in ("valor", "documentos", "semValor", "parcial")}})
+        multiplos = sum(1 for doc in docs if doc.operacao == operacao and len(doc.registros) > 1)
+        resultado.append({"operacao": operacao, "colunas": colunas,
+                          "multiplosRegistros": multiplos if visao == "conciliacao" else 0})
+    return resultado
+
+
+def documentos(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str | None, pagina: int,
+               tamanho: int, ordenar: str | None = None, direcao: str = "asc") -> dict[str, Any]:
+    recorte, escolhido, linhas = linhas_do_relatorio(relatorio, visao, filtros, indicador, ordenar, direcao)
     total = len(linhas)
     paginas = max(1, -(-total // tamanho))
     inicio = (pagina - 1) * tamanho
@@ -713,7 +951,9 @@ def documentos(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: st
     soma = _txt(_soma(v for _, v in linhas if v is not None)) if escolhido is not None and linhas else None
     return {"indicador": None if escolhido is None else escolhido.id, "valorComposicao": soma, "total": total,
             "pagina": pagina, "tamanho": tamanho, "totalPaginas": paginas, "itens": itens,
-            "semAtributo": recorte.sem_atributo}
+            "semAtributo": recorte.sem_atributo,
+            "ordenacao": {"campo": ordenar, "direcao": direcao if ordenar else None},
+            "totais": totais(relatorio, visao, recorte, linhas, escolhido)}
 
 
 def _evidencia(relatorio: Relatorio, doc: Documento) -> dict[str, Any]:

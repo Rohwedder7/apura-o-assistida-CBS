@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { ChevronRight, Clock } from "lucide-react";
-import { Badge } from "@/components/ui/card";
 import { formatInstant } from "@/lib/coverage";
 import { formatPa } from "@/lib/demo";
 import {
@@ -13,17 +12,21 @@ const GRUPO_CREDITO: [string, string][] = [
   ["apuracao", "Apuração"], ["apropriacao", "Apropriação"], ["utilizacao", "Utilização"], ["nao_utilizado", "Não utilizado"],
 ];
 
-function Tile({ item, pressed, onSelect }: { item: IndicadorResumo; pressed: boolean; onSelect(id: string): void }) {
+export function Tile({ item, pressed, onSelect }: { item: IndicadorResumo; pressed: boolean; onSelect(id: string): void }) {
   const docs = item.documentos === 1 ? "1 documento" : `${item.documentos} documentos`;
   return <button type="button" aria-pressed={pressed} onClick={() => onSelect(item.id)}
-    className={cn("grid min-h-11 cursor-pointer content-start gap-1 bg-folha px-gutter py-3 text-left transition-colors hover:bg-mesa motion-reduce:transition-none",
+    className={cn("grid min-h-11 cursor-pointer content-start gap-0.5 bg-folha px-gutter py-2.5 text-left transition-colors hover:bg-mesa motion-reduce:transition-none",
       pressed && "bg-selected hover:bg-selected forced-colors:outline forced-colors:outline-[3px]")}>
     <span className="text-[13px] font-medium text-tinta-2">{item.rotulo}</span>
-    <span className={cn("tabular text-lg font-semibold", item.valor === null && "text-base font-medium text-muted-foreground")}>{valueText(item.valor)}</span>
-    <span className="text-xs text-muted-foreground"><span className="tabular">{docs}</span> · {FONTE_LABEL[item.fonte]}</span>
-    {item.omitidosZero > 0 && <span className="text-xs text-muted-foreground"><span className="tabular">{item.omitidosZero}</span> {item.omitidosZero === 1 ? "zero por omissão" : "zeros por omissão"} na fonte</span>}
-    {item.parcial && <Badge tone="neutral" className="justify-self-start"><Clock size={12} aria-hidden />Cobertura pendente</Badge>}
-    {item.ressalvas.length > 0 && <span className="text-xs text-warning">Com ressalva</span>}
+    <span className={cn("tabular text-lg leading-7 font-semibold", item.valor === null && "text-base font-medium text-muted-foreground")}>{valueText(item.valor)}</span>
+    <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+      <span className="tabular">{docs}</span><span aria-hidden>·</span><span>{FONTE_LABEL[item.fonte]}</span>
+      {item.omitidosZero > 0 && <><span aria-hidden>·</span><span><span className="tabular">{item.omitidosZero}</span> {item.omitidosZero === 1 ? "zero por omissão" : "zeros por omissão"}</span></>}
+    </span>
+    {(item.parcial || item.ressalvas.length > 0) && <span className="flex flex-wrap items-center gap-x-2 text-xs">
+      {item.parcial && <span className="inline-flex items-center gap-1 text-tinta-2"><Clock size={12} aria-hidden />Cobertura pendente</span>}
+      {item.ressalvas.length > 0 && <span className="text-warning">Com ressalva</span>}
+    </span>}
   </button>;
 }
 
@@ -45,7 +48,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   </section>;
 }
 
-function Counts({ title, counts, order, onSituacao, active }: {
+export function Counts({ title, counts, order, onSituacao, active }: {
   title: string; counts: Record<string, number>; order: readonly string[]; onSituacao(s: string): void; active?: string;
 }) {
   const present = order.filter((key) => (counts[key] ?? 0) > 0);
@@ -90,9 +93,7 @@ function Formulas({ resumo, state }: { resumo: Resumo; state: RelState }) {
   </details>;
 }
 
-export function Indicators({ resumo, state, onSelect, onSituacao }: {
-  resumo: Resumo; state: RelState; onSelect(id: string): void; onSituacao(situacao: string): void;
-}) {
+export function Indicators({ resumo, state, onSelect }: { resumo: Resumo; state: RelState; onSelect(id: string): void }) {
   const items = resumo.indicadores;
   let body;
   if (resumo.visao === "creditos") {
@@ -101,34 +102,45 @@ export function Indicators({ resumo, state, onSelect, onSituacao }: {
       return group.length ? <Group key={grupo} title={title}><Grid items={group} state={state} onSelect={onSelect} /></Group> : null;
     });
   } else if (resumo.visao === "saldo") {
-    body = <>
-      <p className="m-0 border-b border-regua px-gutter py-2.5 text-[13px] text-tinta-2">
-        Saldo devedor e saldo credor são mostrados separados. A aplicação não compensa crédito com débito; não é a apuração oficial.
-      </p>
-      <Grid items={items} state={state} onSelect={onSelect} />
-    </>;
+    body = <Grid items={items} state={state} onSelect={onSelect} />;
   } else if (resumo.visao === "conciliacao") {
     const entradas = items.filter((item) => item.operacao === "entrada");
     const saidas = items.filter((item) => item.operacao === "saida");
     body = <>
       {entradas.length > 0 && <Group title="Entradas (créditos, fornecedor)"><Grid items={entradas} state={state} onSelect={onSelect} /></Group>}
       {saidas.length > 0 && <Group title="Saídas (débitos, cliente)"><Grid items={saidas} state={state} onSelect={onSelect} /></Group>}
-      <div className="grid border-b border-regua md:grid-cols-2 md:divide-x md:divide-regua">
-        <Counts title="Situação da apuração" counts={resumo.contagens.apuracao} order={SITUACOES_APURACAO} onSituacao={onSituacao} active={state.situacao} />
-        <Counts title="Situação da apropriação (entradas)" counts={resumo.contagens.apropriacao}
-          order={SITUACOES_APROPRIACAO} onSituacao={onSituacao} active={state.situacao} />
-      </div>
     </>;
   } else {
     body = <Grid items={items} state={state} onSelect={onSelect} />;
   }
-  const sem = resumo.semAtributo;
   return <div>
     {body}
-    {(sem.parceiro > 0 || sem.nota > 0) && <p role="status" className="m-0 border-t border-regua px-gutter py-2 text-[13px] text-muted-foreground">
-      Fora do recorte por atributo desconhecido: <span className="tabular">{sem.parceiro}</span> sem parceiro conhecido,{" "}
-      <span className="tabular">{sem.nota}</span> sem número de nota.
-    </p>}
     <Formulas resumo={resumo} state={state} />
+  </div>;
+}
+
+/** Quatro indicadores principais por visão (SPEC 05J); o restante fica em "Todos os indicadores". */
+export const MAIN_KPIS: Record<RelState["visao"], readonly string[]> = {
+  creditos: ["credito_apurado", "credito_apropriado", "credito_a_apropriar", "credito_saldo"],
+  debitos: ["debito_apurado", "debito_extinto", "debito_suspenso", "debito_saldo"],
+  saldo: ["debito_saldo", "credito_saldo"],
+  conciliacao: ["entrada_delta", "apropriacao_delta", "saida_delta"],
+};
+
+export function KpiRow({ resumo, state, onSelect, onSituacao }: {
+  resumo: Resumo; state: RelState; onSelect(id: string): void; onSituacao(situacao: string): void;
+}) {
+  const items = MAIN_KPIS[resumo.visao].map((id) => resumo.indicadores.find((item) => item.id === id)).filter((item): item is IndicadorResumo => Boolean(item));
+  const cols = items.length >= 4 ? "xl:grid-cols-4" : items.length === 3 ? "xl:grid-cols-3" : "xl:grid-cols-2";
+  return <div>
+    {resumo.visao === "saldo" && <p className="m-0 border-b border-regua px-gutter py-2 text-[13px] text-tinta-2">Saldo devedor e saldo credor separados; crédito não é compensado com débito (sem saldo líquido).</p>}
+    {items.length > 0 && <div className={cn("grid grid-cols-1 gap-px bg-regua sm:grid-cols-2", cols)}>
+      {items.map((item) => <Tile key={item.id} item={item} pressed={state.indicador === item.id} onSelect={onSelect} />)}
+      {items.length % 2 === 1 && <div aria-hidden className="hidden bg-folha sm:block xl:hidden" />}
+    </div>}
+    {resumo.visao === "conciliacao" && <div className="grid border-t border-regua md:grid-cols-2 md:divide-x md:divide-regua">
+      <Counts title="Situação da apuração" counts={resumo.contagens.apuracao} order={SITUACOES_APURACAO} onSituacao={onSituacao} active={state.situacao} />
+      <Counts title="Situação da apropriação (entradas)" counts={resumo.contagens.apropriacao} order={SITUACOES_APROPRIACAO} onSituacao={onSituacao} active={state.situacao} />
+    </div>}
   </div>;
 }

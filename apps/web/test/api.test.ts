@@ -48,3 +48,20 @@ test("falha de rede é status 0 e 401 avisa a sessão", async () => {
   await failure(api("POST", "/auth/login", z.object({}), {}));
   assert.equal(called, 1);
 });
+
+test("05J: download devolve o arquivo e o nome seguro; erro segue o envelope v1", async () => {
+  const { download } = await import("../src/lib/api.ts");
+  globalThis.fetch = async (input) => {
+    assert.equal(String(input), "/api/v1/relatorios/exportacao?formato=csv");
+    return new Response(new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x3b, 0x62, 0x0d, 0x0a]), { status: 200, headers: { "Content-Disposition": 'attachment; filename="relatorio-creditos-2026-08.csv"' } });
+  };
+  const ok = await download("/v1/relatorios/exportacao?formato=csv", "relatorio.csv");
+  assert.equal(ok.filename, "relatorio-creditos-2026-08.csv");
+  assert.deepEqual([...new Uint8Array(await ok.blob.arrayBuffer())].slice(0, 3), [0xef, 0xbb, 0xbf], "BOM preservado");
+  globalThis.fetch = async () => new Response("x", { status: 200, headers: { "Content-Disposition": 'attachment; filename="../x y.csv"' } });
+  assert.equal((await download("/v1/x", "relatorio.csv")).filename, "relatorio.csv");
+  respond(403, { code: "EXPORTACAO_BLOQUEADA_ATE_06A", message: "Exportação bloqueada.", correlationId: "corr-2", retryable: false });
+  const error = await failure(download("/v1/relatorios/exportacao", "r.csv"));
+  assert.equal(error.code, "EXPORTACAO_BLOQUEADA_ATE_06A");
+  assert.equal(error.correlationId, "corr-2");
+});

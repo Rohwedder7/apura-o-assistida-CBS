@@ -28,6 +28,35 @@ const errorBody = z.object({
   correlationId: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/).optional(), retryable: z.boolean().optional(),
 });
 
+async function errorFrom(response: Response, path: string): Promise<ApiError> {
+  const parsed = errorBody.safeParse(await response.json().catch(() => ({})));
+  const detail = parsed.success ? parsed.data : {};
+  if (response.status === 401 && !path.startsWith("/auth/")) onUnauthorized();
+  return new ApiError(response.status, detail.message ?? detail.detail ?? "Algo deu errado. Tente novamente.", detail.fields, {
+    code: detail.code, correlationId: detail.correlationId ?? response.headers.get("X-Correlation-Id") ?? undefined,
+    retryable: detail.retryable,
+  });
+}
+
+const FILENAME = /filename="([A-Za-z0-9._-]{1,120})"/;
+
+/**
+ * Download de arquivo por GET em /api na mesma origem (SPEC 05J): mesmo tratamento de erro do `api`, sem ler o corpo
+ * como JSON. O nome vem do Content-Disposition só se for seguro; senão, `fallback`.
+ */
+export async function download(path: string, fallback: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, { method: "GET", signal, credentials: "same-origin" });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ApiError(0, "Não foi possível falar com o servidor. Verifique a conexão e tente novamente.");
+  }
+  if (!response.ok) throw await errorFrom(response, path);
+  const filename = FILENAME.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? fallback;
+  return { blob: await response.blob(), filename };
+}
+
 /** Todas as chamadas usam /api na mesma origem; o cookie de sessão é HttpOnly e nunca passa pelo JavaScript. */
 /** `headers`: cabeçalhos extras do caso de uso (ex.: Idempotency-Key); nunca credencial. */
 export async function api<T>(
@@ -45,15 +74,7 @@ export async function api<T>(
     if (signal?.aborted) throw error;
     throw new ApiError(0, "Não foi possível falar com o servidor. Verifique a conexão e tente novamente.");
   }
-  if (!response.ok) {
-    const parsed = errorBody.safeParse(await response.json().catch(() => ({})));
-    const detail = parsed.success ? parsed.data : {};
-    if (response.status === 401 && !path.startsWith("/auth/")) onUnauthorized();
-    throw new ApiError(response.status, detail.message ?? detail.detail ?? "Algo deu errado. Tente novamente.", detail.fields, {
-      code: detail.code, correlationId: detail.correlationId ?? response.headers.get("X-Correlation-Id") ?? undefined,
-      retryable: detail.retryable,
-    });
-  }
+  if (!response.ok) throw await errorFrom(response, path);
   const payload = response.status === 204 ? undefined : await response.json().catch(() => Symbol.for("invalid-json"));
   const result = schema.safeParse(payload);
   if (!result.success) throw new ApiError(response.status, "Resposta inesperada do servidor.", {}, {

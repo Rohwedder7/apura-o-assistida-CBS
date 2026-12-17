@@ -2,11 +2,14 @@
 
 A Receita vem de um banco fake (`BancoFake`) carregado como o worker gravaria; o SAP segue do cenário sintético.
 """
+import csv
+import io
 import shutil
 from decimal import Decimal
 from pathlib import Path
 
 import httpx
+import openpyxl
 import pytest
 from relatorios_cenario import BancoFake
 from test_auth_companies import Client, register
@@ -15,7 +18,7 @@ from test_auth_companies import FakeStore as AuthFakeStore
 from cbs import auth, rfb_credenciais
 from cbs.main import app
 from cbs.persistence import get_persistence
-from cbs.relatorios import ORDEM_VISAO
+from cbs.relatorios import COLUNAS_VALOR, ORDEM_VISAO
 from cbs.relatorios_api import FontesRelatorio, get_fontes
 from cbs.relatorios_fontes import CacheReceita
 
@@ -466,8 +469,10 @@ def test_ambiente_real_exige_admin(real):
 def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
     data = ok(real.call("GET", f"{BASE}/ambientes"))
     assert data == {"ambientes": [
-        {"environment": "demo", "rotulo": "Demonstração", "fonte": "Simulador"},
-        {"environment": "homologacao", "rotulo": "Produção Restrita (QAS)", "fonte": "Receita Federal"},
+        {"environment": "demo", "rotulo": "Demonstração", "fonte": "Simulador",
+         "exportacao": {"permitida": True, "motivo": None}},
+        {"environment": "homologacao", "rotulo": "Produção Restrita (QAS)", "fonte": "Receita Federal",
+         "exportacao": {"permitida": False, "motivo": "EXPORTACAO_BLOQUEADA_ATE_06A"}},
     ]}
     async def producao(_store):
         return "producao"
@@ -482,3 +487,197 @@ def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
 def test_ambientes_sem_modo_real_so_demo(client):
     data = ok(client.call("GET", f"{BASE}/ambientes"))
     assert [a["environment"] for a in data["ambientes"]] == ["demo"]
+
+
+# ---- SPEC 05J · ordenação, totais, filtros novos e exportação ----
+
+@pytest.mark.parametrize(("visao", "campo"), [("conciliacao", "delta"), ("creditos", "apurado"),
+                                               ("debitos", "saldo_devedor"), ("saldo", "nota")])
+def test_05j_ordenacao_vale_entre_paginas(client, visao, campo):
+    for direcao in ("asc", "desc"):
+        inteira = ok(get(client, "/documentos", visao=visao, ordenar=campo, direcao=direcao, tamanho=100))
+        assert inteira["ordenacao"] == {"campo": campo, "direcao": direcao}
+        paginas, pagina = [], 1
+        while True:
+            data = ok(get(client, "/documentos", visao=visao, ordenar=campo, direcao=direcao, tamanho=2,
+                          pagina=pagina))
+            paginas += data["itens"]
+            if pagina >= data["totalPaginas"]:
+                break
+            pagina += 1
+        assert [i["docId"] for i in paginas] == [i["docId"] for i in inteira["itens"]]
+
+
+def test_05j_ordenar_delta_desc_por_valor_e_ausente_no_fim(client):
+    itens = ok(get(client, "/documentos", visao="conciliacao", ordenar="delta", direcao="desc", tamanho=100))["itens"]
+    deltas = [i["apuracao"]["delta"] for i in itens]
+    presentes = [Decimal(d) for d in deltas if d is not None]
+    assert presentes == sorted(presentes, reverse=True)
+    assert deltas[:len(presentes)] == [f"{d:.2f}" for d in presentes] and all(d is None for d in deltas[len(presentes):])
+
+
+@pytest.mark.parametrize("params", [
+    {"visao": "debitos", "ordenar": "receita"}, {"visao": "creditos", "ordenar": "contribuicao"},
+    {"visao": "creditos", "ordenar": "<script>"}, {"visao": "creditos", "ordenar": "apurado", "direcao": "x"},
+    {"visao": "creditos", "valorCampo": "apurado", "valorMin": "10.00", "valorMax": "1.00"},
+    {"visao": "creditos", "valorMin": "1.00"}, {"visao": "creditos", "valorCampo": "apurado", "valorMin": "1e3"},
+    {"visao": "creditos", "emissaoDe": "2026-02-30"}, {"visao": "creditos", "emissaoDe": "10/08/2026"},
+    {"visao": "creditos", "serie": "1234"}, {"visao": "creditos", "origem": "-1"},
+])
+def test_05j_entrada_invalida_e_422_sem_eco(client, params):
+    rotas = ("/documentos",) if "ordenar" in params else ("/documentos", "/resumo", "/exportacao")
+    for rota in rotas:
+        resposta = get(client, rota, **({"formato": "csv"} if rota == "/exportacao" else {}), **params)
+        envelope(resposta, 422, "INVALID")
+        for valor in params.values():
+            if valor not in ("creditos", "debitos") and len(valor) > 2:
+                assert valor not in resposta.text
+
+
+def test_05j_rodape_igual_ao_kpi_e_soma_de_todas_as_paginas(client):
+    for visao in ORDEM_VISAO:
+        kpis = {item["id"]: item["valor"] for item in ok(get(client, "/resumo", visao=visao))["indicadores"]}
+        primeira = ok(get(client, "/documentos", visao=visao, tamanho=2))
+        for total in primeira["totais"]:
+            for coluna in total["colunas"]:
+                ident = COLUNAS_VALOR[visao][coluna["id"]][total["operacao"]]
+                assert coluna["valor"] == kpis[ident], (visao, coluna)
+    totais = ok(get(client, "/documentos", visao="creditos"))["totais"]
+    assert {c["id"]: c["valor"] for c in totais[0]["colunas"]} == {
+        "apurado": "505.00", "apropriado": "150.00", "a_apropriar": "110.00", "saldo_credor": "130.00"}
+    debitos = ok(get(client, "/documentos", visao="debitos"))["totais"][0]["colunas"]
+    assert {c["id"]: c["valor"] for c in debitos if c["id"] in ("apurado", "saldo_devedor")} == {
+        "apurado": "633.00", "saldo_devedor": "573.00"}
+
+
+def _csv(resposta):
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.content.startswith(b"\xef\xbb\xbf")
+    texto = resposta.content.decode("utf-8-sig")
+    assert "\r\n" in texto and "\n" not in texto.replace("\r\n", "")
+    return list(csv.reader(io.StringIO(texto, newline=""), delimiter=";"))
+
+
+def exportar(http, **params):
+    return get(http, "/exportacao", **params)
+
+
+def test_05j_exportacao_csv_mesmo_conjunto_da_tela_e_cabecalhos(client):
+    filtros = {"parceiro": FORNECEDOR_A}
+    lista = ok(get(client, "/documentos", visao="conciliacao", ordenar="nota", direcao="desc", tamanho=100, **filtros))
+    resposta = exportar(client, visao="conciliacao", formato="csv", ordenar="nota", direcao="desc", **filtros)
+    linhas = _csv(resposta)
+    cabecalho, corpo = linhas[0], linhas[1:]
+    assert len(corpo) == lista["total"]
+    chave = cabecalho.index("Chave de acesso")
+    assert [linha[chave] for linha in corpo] == [i["chave"] for i in lista["itens"]]
+    assert all(len(linha[chave]) == 44 for linha in corpo)
+    assert resposta.headers["cache-control"] == "no-store" and resposta.headers["x-content-type-options"] == "nosniff"
+    disposicao = resposta.headers["content-disposition"]
+    assert disposicao == 'attachment; filename="relatorio-conciliacao-2026-08.csv"' and "00123456" not in disposicao
+    assert cabecalho[cabecalho.index("Aprovação fiscal")] and corpo[0][cabecalho.index("Aprovação fiscal")] == "Não aprovada"
+    assert corpo[0][cabecalho.index("Cálculo")] == "Calculado pela aplicação"
+    resumo = ok(get(client, "/resumo", visao="conciliacao", **filtros))
+    assert sum(resumo["contagens"]["apuracao"].values()) == len(corpo)
+
+
+def test_05j_exportacao_dinheiro_com_virgula_e_delta_negativo_intacto(client):
+    linhas = _csv(exportar(client, visao="conciliacao", formato="csv", nota="101"))
+    cabecalho, (linha,) = linhas[0], linhas[1:]
+    assert linha[cabecalho.index("Diferença de apropriação (SAP − Receita)")] == "-2,00"
+    assert linha[cabecalho.index("Receita (apurado)")] == "100,00"
+    assert linha[cabecalho.index("SAP − Receita")] == "0,00"
+    vazio = _csv(exportar(client, visao="creditos", formato="csv", nota="106"))
+    cab, (so_sap,) = vazio[0], vazio[1:]
+    assert so_sap[cab.index("Apurado")] == "Não informado"
+
+
+def test_05j_exportacao_xlsx_texto_e_aba_contexto(client):
+    resposta = exportar(client, visao="creditos", formato="xlsx", indicador="credito_apropriado")
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.headers["content-type"].startswith("application/vnd.openxmlformats")
+    livro = openpyxl.load_workbook(io.BytesIO(resposta.content))
+    assert livro.sheetnames == ["Documentos", "Contexto"]
+    docs = list(livro["Documentos"].iter_rows(values_only=False))
+    assert all(cell.data_type == "s" for row in docs for cell in row)
+    cabecalho = [c.value for c in docs[0]]
+    contribuicoes = [row[cabecalho.index("Valor no indicador")].value for row in docs[1:]]
+    soma = sum((Decimal(v.replace(",", ".")) for v in contribuicoes), Decimal("0.00"))
+    assert f"{soma:.2f}" == "150.00" and len(docs) - 1 == 6
+    contexto = {row[0].value: row[1].value for row in livro["Contexto"].iter_rows()}
+    assert contexto["Aprovação fiscal"] == "Não aprovada" and contexto["Cálculo"] == "Calculado pela aplicação"
+    assert contexto["Ambiente"] == "Demonstração" and contexto["Indicador"] == "Apropriado pela Receita"
+
+
+class FonteEspia(FontesRelatorio):
+    def __init__(self):
+        self.lidas = 0
+
+    async def relatorio(self, *_args, **_kwargs):
+        self.lidas += 1
+        raise AssertionError("exportação bloqueada leu dados")
+
+    async def escopos(self, *_args, **_kwargs):
+        return {"00123456": ["2026-08"]}
+
+
+def test_05j_exportacao_real_bloqueada_antes_de_ler_inclusive_admin(real):
+    espia = FonteEspia()
+    app.dependency_overrides[get_fontes] = lambda: espia
+    for formato in ("csv", "xlsx"):
+        dado = envelope(exportar(real, visao="creditos", formato=formato, environment="homologacao"), 403,
+                        "EXPORTACAO_BLOQUEADA_ATE_06A")
+        assert "06A" in dado["message"]
+    envelope(exportar(real, visao="creditos", formato="csv", environment="producao"), 403,
+             "EXPORTACAO_BLOQUEADA_ATE_06A")
+    assert espia.lidas == 0
+
+
+def test_05j_exportacao_sem_sessao_401_e_operador_em_real_403(real):
+    anonimo = Client()
+    envelope(exportar(anonimo, visao="creditos", formato="csv"), 401, "UNAUTHENTICATED")
+    created = real.call("POST", "/api/users", json={"name": "Operadora Sintética", "email": "op2@exemplo.test",
+                                                     "password": "senha-sintetica-123", "role": "OPERADOR"})
+    assert created.status_code == 201, created.text
+    operador = Client()
+    assert operador.call("POST", "/api/auth/login", json={"email": "op2@exemplo.test",
+                                                         "password": "senha-sintetica-123"}).status_code == 200
+    envelope(exportar(operador, visao="creditos", formato="csv", environment="homologacao"), 403, "FORBIDDEN")
+
+
+def test_05j_exportacao_fonte_indisponivel_503_sem_arquivo(client):
+    client.store.banco.falha = RuntimeError("banco fora")
+    from cbs.relatorios_fontes import FonteIndisponivel
+
+    client.store.banco.falha = FonteIndisponivel()
+    resposta = exportar(client, visao="creditos", formato="csv")
+    envelope(resposta, 503, "SERVICE_UNAVAILABLE")
+    assert "attachment" not in resposta.headers.get("content-disposition", "")
+
+
+def test_05j_exportacao_acima_do_limite_e_recusada_inteira(client, monkeypatch):
+    from cbs import relatorios_exportacao
+
+    monkeypatch.setattr(relatorios_exportacao, "LIMITE_EXPORTACAO", 2)
+    envelope(exportar(client, visao="conciliacao", formato="csv"), 422, "EXPORTACAO_ACIMA_DO_LIMITE")
+
+
+def test_05j_log_da_exportacao_sem_cnpj_chave_ou_valor(client, caplog):
+    caplog.set_level("INFO", logger="cbs.relatorios")
+    assert exportar(client, visao="conciliacao", formato="csv").status_code == 200
+    linhas = [r.getMessage() for r in caplog.records if "relatorio_exportacao" in r.getMessage()]
+    assert linhas and linhas[-1].startswith("relatorio_exportacao resultado=OK formato=csv documentos=")
+    texto = " ".join(r.getMessage() for r in caplog.records)
+    assert "00123456" not in texto and "99900002" not in texto and "505" not in texto
+
+
+def test_05j_resumo_traz_opcoes_e_filtros_novos_no_semAtributo(client):
+    data = ok(get(client, "/resumo", visao="creditos"))
+    assert data["opcoes"]["origens"] == [0] and data["opcoes"]["modelos"] == [55]
+    assert set(data["semAtributo"]) == {"parceiro", "nota", "origem", "modelo", "serie", "emissao", "atualizacao",
+                                        "valor"}
+    filtrado = ok(get(client, "/resumo", visao="creditos", origem="0"))
+    assert filtrado["recorte"] == "RECORTE_FILTRADO" and filtrado["semAtributo"]["origem"] >= 1
+    lista = ok(get(client, "/documentos", visao="creditos", origem="0", indicador="credito_apurado", tamanho=100))
+    kpi = next(i for i in filtrado["indicadores"] if i["id"] == "credito_apurado")
+    assert lista["valorComposicao"] == kpi["valor"] == "505.00"

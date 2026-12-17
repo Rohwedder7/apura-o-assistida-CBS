@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { EmptyState, ErrorState, LoadingState, PendingList } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { Alert, Panel } from "@/components/ui/card";
+import { Alert } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { coverageOutcome, coverageQuery, coverageSchema } from "@/lib/coverage";
 import { formatPa } from "@/lib/demo";
@@ -10,8 +10,9 @@ import { useResource } from "@/lib/use-resource";
 import { CoverageCards } from "./coverage-cards";
 
 /**
- * Cobertura real lida do banco (/api/v1/cobertura) para a matriz e o PA selecionados. É independente dos números do
- * cenário sintético acima: a cobertura real nunca é COMPLETA nesta fase (ADR 008/010).
+ * Cobertura real lida do banco (/api/v1/cobertura) para a matriz, o PA e a métrica apurada da visão, mostrada no drawer
+ * "Detalhes da cobertura" (SPEC 05J). Desde a 05I os relatórios leem a Receita do banco; esta leitura detalha a mesma
+ * cobertura persistida (lotes, conflitos, lacunas), que nunca é COMPLETA nesta fase (ADR 008/010).
  */
 export function RealCoverage({ state }: { state: RelState }) {
   const metrica = coverageMetric(state.visao);
@@ -31,14 +32,17 @@ export function RealCoverage({ state }: { state: RelState }) {
   else if (coverage.error) body = <ErrorState title="Não foi possível consultar a cobertura" error={coverage.error} onRetry={coverage.retry} embedded />;
   else if (fresh) body = <CoverageCards data={fresh} />;
 
-  return <Panel title="Cobertura real no banco" headingId="cobertura-heading" bodyClassName="p-0"
-    description={<>Matriz <span className="font-mono">{state.raiz}</span> · PA <span className="tabular">{formatPa(state.pa)}</span> · métrica {metrica === "CREDITO_APURADO" ? "Crédito apurado" : "Débito apurado"}. Lida de /api/v1/cobertura.</>}
-    actions={query && <Button variant="outline" size="sm" onClick={coverage.retry} disabled={coverage.loading}>
-      <RefreshCw size={14} aria-hidden />Atualizar
-    </Button>}>
+  return <section aria-labelledby="cobertura-heading" className="border-t border-regua">
+    <div className="flex flex-wrap items-start justify-between gap-3 px-gutter pt-3">
+      <div className="min-w-0">
+        <h3 id="cobertura-heading" className="m-0 text-sm font-semibold">Cobertura real no banco</h3>
+        <p className="m-0 mt-0.5 max-w-[70ch] text-[13px] text-muted-foreground">Matriz <span className="font-mono">{state.raiz}</span> · PA <span className="tabular">{formatPa(state.pa)}</span> · métrica {metrica === "CREDITO_APURADO" ? "Crédito apurado" : "Débito apurado"}.</p>
+      </div>
+      {query && <Button variant="outline" size="sm" onClick={coverage.retry} disabled={coverage.loading}><RefreshCw size={14} aria-hidden />Atualizar</Button>}
+    </div>
     <Alert tone="info" className="m-gutter font-normal">
-      Esta cobertura vem do banco e não se aplica aos números acima, que vêm do cenário sintético com cobertura declarada.
+      Os relatórios leem a Receita do banco (desde a 05I); esta é a mesma cobertura persistida, com lotes, conflitos e lacunas. O SAP da demonstração tem cobertura declarada pelo cenário sintético.
     </Alert>
     {body}
-  </Panel>;
+  </section>;
 }

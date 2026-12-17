@@ -31,6 +31,7 @@ Leia a coluna **Depende de** antes de iniciar. Todas as dependências listadas s
 | [05D · Apresentar conciliações e relatórios com dados honestos](SPEC-05D-conciliacoes-e-relatorios.md) | 05C, 02C | Painel de conciliação sobre a fixture e cobertura real em Relatórios. |
 | [05E · Reunir as configurações administrativas](SPEC-05E-configuracoes.md) | 05C | Empresas, chaves, usuários e sistema sobre as APIs existentes. |
 | [05G · Painel de análise de conciliações e menu retrátil](SPEC-05G-painel-analise-conciliacoes.md) | 05C, 05D | Layout do template na análise e navegação lateral por hover. |
+| [05J · Relatórios refatorados: tabela, ordenação, filtros, colunas e exportação](SPEC-05J-relatorios-refatorados.md) | 05I, 02F | `/relatorios` com tabela densa, ordenação e totais no servidor, filtros com chips, colunas configuráveis, drawer e exportação CSV/XLSX só na demonstração. |
 | [06A · Segregar matrizes, perfis e credenciais](SPEC-06A-acessos.md) | 05B | Controle corporativo de identidade, autorização de objetos e operações administrativas. |
 | [06C · Refletir perfis e permissões na interface](SPEC-06C-perfis-na-interface.md) | 05E, 06A | Navegação, ações e rotas diretas coerentes com o perfil, sem substituir o servidor. |
 | [06D · Cofre de credenciais e primeira consulta real](SPEC-06D-cofre-e-consulta-real.md) | 02D, 05E | Credencial no cofre e consulta em produção disparada pelo usuário; risco aceito antes da 06A/06B. |
