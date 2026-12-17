@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ContextBar } from "@/components/shell/context-bar";
 import { MobileDrawer } from "@/components/shell/mobile-drawer";
 import { Sidebar } from "@/components/shell/sidebar";
+import { RfbBadge } from "@/components/shell/rfb-badge";
 import { Topbar } from "@/components/shell/topbar";
 import { roleLabel } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -39,6 +40,7 @@ export function AppShell({ title, section, fiscal, analise = false, children }: 
     <MobileDrawer open={menuOpen} onClose={() => setMenuOpen(false)} role={session.user.role} returnFocus={menuButton} user={user} />
     <div className="flex min-w-0 flex-col">
       <Topbar title={title} section={section} user={user} menuOpen={menuOpen} menuButton={menuButton}
+        badge={<RfbBadge path={path} role={session.user.role} />}
         onMenu={() => setMenuOpen(true)} onLogout={() => void logout()} />
       {fiscal && !analise && <ContextBar />}
       <main id="conteudo" ref={main} tabIndex={-1}

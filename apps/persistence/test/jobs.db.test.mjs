@@ -392,7 +392,8 @@ describe("promoção de SourceBatch condicionada ao lease", () => {
     assert.equal(second.version, 2);
     assert.equal(second.step, "STAGED");
     assert.equal(second.stagingSha256, staged);
-    assert.deepEqual(second.checkpoint, { arquivo: "parte-1" }, "o sucessor retoma do checkpoint");
+    // SYNC_FEED: o lease vencido retomado conta uma falha seguida (limite de 4); o resto do checkpoint é preservado.
+    assert.deepEqual(second.checkpoint, { falhas: 1, arquivo: "parte-1" }, "o sucessor retoma do checkpoint");
 
     const body = batchBody({ requestId, baseCnpj, sha256: second.stagingSha256 });
     const lease = { jobId: job.id, owner: "worker-2", version: 2 };

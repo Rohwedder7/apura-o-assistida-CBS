@@ -167,6 +167,22 @@ def check_reads(client: Client, jobs: dict[str, str]) -> None:
     print("leituras 02E: nenhuma linha alterada (situação, tentativas e atualizadaEm iguais)")
 
 
+def worker_actions(logs: str) -> set[str]:
+    """SPEC 06F-3: o worker registra JSON por linha (`{"event": "sync_worker", "action": ...}`), após o prefixo do compose."""
+    actions = set()
+    for line in logs.splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            record = json.loads(line[start:])
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("event") == "sync_worker" and isinstance(record.get("action"), str):
+            actions.add(record["action"])
+    return actions
+
+
 def compose_logs(project: str | None) -> str:
     command = ["docker", "compose"] + (["-p", project] if project else []) + ["logs", "--no-color", "worker", "api"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)  # noqa: S603
@@ -210,7 +226,7 @@ def run(base_url: str, project: str | None) -> None:
     logs = compose_logs(project)
     leaked = [marker for marker in FORBIDDEN_IN_LOGS if marker in logs]
     check(not leaked, f"logs com conteúdo proibido: {leaked}")
-    check("sync_worker action=baixada" in logs, "worker sem registro de download")
+    check("baixada" in worker_actions(logs), "worker sem registro de download")
     print(f"logs: {len(logs.splitlines())} linhas sem URL assinada, token ou mensagem remota")
 
 

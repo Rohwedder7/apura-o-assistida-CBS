@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 import os
 from collections import Counter
 from dataclasses import asdict
@@ -24,7 +25,11 @@ from cbs import (
     lotes_rfb,
     lotes_sap,
     relatorios_api,
+    rfb_auditoria,
+    rfb_configuracao,
     rfb_credenciais,
+    rfb_eventos,
+    rfb_monitoramento,
     sincronizacoes,
 )
 from cbs.envelope import assign_correlation, error_response, is_v1, status_code_error
@@ -39,6 +44,21 @@ def fixtures_dir(module: Path, configured: str | None) -> Path:
     return module.resolve().parents[3] / "fixtures"
 
 
+
+
+def configure_logging() -> None:
+    """SPEC 06F-3: os módulos `cbs.*` escrevem uma linha JSON por evento (cbs.observability.log_event); o handler só
+    repassa a mensagem, em INFO. Idempotente (não duplica o handler ao recarregar)."""
+    cbs_logger = logging.getLogger("cbs")
+    if not any(getattr(handler, "_cbs_json", False) for handler in cbs_logger.handlers):
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        handler._cbs_json = True  # type: ignore[attr-defined]
+        cbs_logger.addHandler(handler)
+    cbs_logger.setLevel(logging.INFO)
+
+
+configure_logging()
 app = FastAPI(title="Apuração Assistida CBS", version="0.1.0")
 app.include_router(auth.router)
 app.include_router(companies.router)
@@ -52,6 +72,10 @@ app.include_router(conciliacao.router)
 app.include_router(conciliacao.resultados_router)
 app.include_router(relatorios_api.router)
 app.include_router(rfb_credenciais.router)
+app.include_router(rfb_configuracao.router)
+app.include_router(rfb_eventos.router)
+app.include_router(rfb_auditoria.router)
+app.include_router(rfb_monitoramento.router)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MESSAGES = {

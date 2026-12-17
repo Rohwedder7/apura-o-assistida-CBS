@@ -78,11 +78,30 @@ describe("D5 · reservas de token", () => {
     assert.equal(c.json().code, "TOKEN_BUDGET_EXHAUSTED");
   });
 
-  test("credenciais e ambientes distintos têm orçamentos separados", async () => {
-    const cred = fresh();
-    assert.equal((await reserve(cred, "w", "homologacao")).statusCode, 201);
-    assert.equal((await reserve(cred, "w", "producao")).statusCode, 201);
+  test("credenciais distintas têm orçamentos separados", async () => {
     assert.equal((await reserve(fresh(), "w", "homologacao")).statusCode, 201);
+    assert.equal((await reserve(fresh(), "w", "producao")).statusCode, 201);
+  });
+
+  test("SPEC 06F-1 (ADR 018 D5): a cota soma os ambientes da mesma credencial; a 3ª na hora é recusada", async () => {
+    const cred = fresh();
+    const qas = await reserve(cred, "w", "homologacao");
+    assert.equal(qas.statusCode, 201, qas.body);
+    const busy = await reserve(cred, "w", "producao");
+    assert.equal(busy.statusCode, 409, "renovação em voo também vale entre ambientes");
+    assert.equal(busy.json().code, "TOKEN_RENEWAL_IN_PROGRESS");
+    assert.equal((await resolve(qas.json().reservationId, "ISSUED", "w")).statusCode, 200);
+    const prd = await reserve(cred, "w", "producao");
+    assert.equal(prd.statusCode, 201, prd.body);
+    assert.equal((await resolve(prd.json().reservationId, "ISSUED", "w")).statusCode, 200);
+    for (const environment of ["homologacao", "producao"]) {
+      const third = await reserve(cred, "w", environment);
+      assert.equal(third.statusCode, 409);
+      assert.equal(third.json().code, "TOKEN_BUDGET_EXHAUSTED");
+    }
+    const rows = await db(`SELECT "environment" FROM "RfbTokenReservation" WHERE "credentialRef" = $1
+      ORDER BY "reservedAt"`, [cred]);
+    assert.deepEqual(rows.map((row) => row.environment), ["homologacao", "producao"]);
   });
 
   test("concorrência: 5 pedidos simultâneos geram exatamente uma reserva", async () => {

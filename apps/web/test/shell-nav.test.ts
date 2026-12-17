@@ -91,3 +91,15 @@ test("05G DESIGN.md: navegação retrátil documentada sem preferência local", 
   assert.match(layout, /--rail-w/);
   assert.doesNotMatch(layout, /localStorage/);
 });
+
+test("06F-2 selo da Receita na topbar: só ADMIN, ícone + palavra, texto curto em 390 e completo para leitor de tela", () => {
+  const badge = code(read("components/shell/rfb-badge.tsx"));
+  for (const needed of ["FlaskConical", "ShieldAlert", "sr-only", "showsSeal", "RFB_CONFIG_CHANGED", "aria-hidden"]) {
+    assert.ok(badge.includes(needed), `rfb-badge.tsx sem ${needed}`);
+  }
+  assert.doesNotMatch(badge, /setInterval|animate-|transition/);
+  const shell = read("components/app-shell.tsx");
+  assert.match(shell, /<RfbBadge/);
+  const topbar = read("components/shell/topbar.tsx");
+  assert.match(topbar, /badge/);
+});

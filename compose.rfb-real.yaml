@@ -42,7 +42,7 @@ services:
       - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/tls/ca.crt:/run/cbs-cofre/ca/ca.crt:ro
     depends_on:
       persistence:
-        condition: service_started
+        condition: service_healthy
       cofre-init:
         condition: service_completed_successfully
     networks: [interno, cofre, egress]

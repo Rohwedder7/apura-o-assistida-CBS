@@ -1,11 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "./generated/client.js";
 import { JobRejection, correlationOf, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
+import { httpStatusSchema, type Motivo, motivoSchema, recordEvent } from "./rfbEvents.js";
 
 /**
  * SPEC 02D-1 (ADR 013, D5) · orçamento de tokens OAuth da Receita.
  *
- * O worker Python pede uma reserva antes de cada POST /token. Sob advisory lock por ambiente e credencial lógica:
+ * O worker Python pede uma reserva antes de cada POST /token. Sob advisory lock por credencial lógica (SPEC 06F-1,
+ * ADR 018 D5: a janela soma os ambientes, porque a mesma credencial serve à Produção Restrita e à Produção):
  * - reserva RESERVED com menos de 60 s (relógio do banco) = renovação em voo → 409 TOKEN_RENEWAL_IN_PROGRESS;
  * - 2 ou mais reservas (qualquer desfecho, falha conta) na última hora deslizante → 409 TOKEN_BUDGET_EXHAUSTED com
  *   nextEligibleAt = segunda mais recente + 1 h;
@@ -28,12 +30,16 @@ const reserveBody = {
 } as const;
 const outcomeBody = {
   type: "object", additionalProperties: false, required: ["outcome", "holder"],
-  properties: { outcome: { type: "string", enum: ["ISSUED", "FAILED"] }, holder },
+  properties: {
+    outcome: { type: "string", enum: ["ISSUED", "FAILED"] }, holder,
+    // SPEC 06G: código HTTP do POST /token, motivo e o job do pedido (o evento passa a ser do job).
+    httpStatus: httpStatusSchema, motivo: motivoSchema, jobId: { type: "string", format: "uuid" },
+  },
 } as const;
 const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } } as const;
 
 interface ReserveIn { environment: string; credentialRef: string; holder: string }
-interface OutcomeIn { outcome: "ISSUED" | "FAILED"; holder: string }
+interface OutcomeIn { outcome: "ISSUED" | "FAILED"; holder: string; httpStatus?: number; motivo?: Motivo; jobId?: string }
 
 class BudgetRejection {
   constructor(readonly nextEligibleAt: Date) {}
@@ -50,15 +56,13 @@ export function registerRfbTokenRoutes(server: FastifyInstance, prisma: PrismaCl
     const body = request.body;
     try {
       const reservationId = await prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TOKEN_LOCK}::int,
-          hashtext(${body.environment} || '|' || ${body.credentialRef}))`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TOKEN_LOCK}::int, hashtext(${body.credentialRef}))`;
         const window = await tx.$queryRaw<{ outcome: string; reservedAt: Date; inFlight: boolean }[]>`
           SELECT "outcome", "reservedAt",
             ("outcome" = 'RESERVED' AND "reservedAt" > now() - make_interval(secs => ${IN_FLIGHT_SECONDS}::int))
               AS "inFlight"
           FROM "RfbTokenReservation"
-          WHERE "environment" = ${body.environment} AND "credentialRef" = ${body.credentialRef}
-            AND "reservedAt" > now() - interval '1 hour'
+          WHERE "credentialRef" = ${body.credentialRef} AND "reservedAt" > now() - interval '1 hour'
           ORDER BY "reservedAt" DESC`;
         if (window.some((row) => row.inFlight)) throw new JobRejection(409, "TOKEN_RENEWAL_IN_PROGRESS");
         if (window.length >= TOKENS_PER_HOUR) {
@@ -90,11 +94,35 @@ export function registerRfbTokenRoutes(server: FastifyInstance, prisma: PrismaCl
     preValidation: strictJobBody(outcomeBody),
     schema: { params: idParams, body: outcomeBody },
   }, async (request, reply) => {
-    const updated = await prisma.$queryRaw<{ id: string; outcome: string }[]>`
-      UPDATE "RfbTokenReservation" SET "outcome" = ${request.body.outcome}, "resolvedAt" = now()
-      WHERE "id" = ${request.params.id}::uuid AND "outcome" = 'RESERVED' AND "holder" = ${request.body.holder}
-      RETURNING "id"::text AS "id", "outcome"`;
-    if (updated.length === 1) return reply.send(updated[0]);
+    const correlation = correlationOf(request);
+    const updated = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ id: string; outcome: string; environment: string; durationMs: number }[]>`
+        UPDATE "RfbTokenReservation" SET "outcome" = ${request.body.outcome}, "resolvedAt" = now()
+        WHERE "id" = ${request.params.id}::uuid AND "outcome" = 'RESERVED' AND "holder" = ${request.body.holder}
+        RETURNING "id"::text AS "id", "outcome", "environment",
+          LEAST(GREATEST(floor(extract(epoch from (now() - "reservedAt")) * 1000), 0), 2147483647)::int AS "durationMs"`;
+      const [row] = rows;
+      // SPEC 06F-3: desfecho do pedido de token (nunca o token, a referência ou o client_id).
+      if (row) {
+        const body = request.body;
+        const common = {
+          tipo: "TOKEN_DESFECHO", origem: "worker", codigo: row.outcome,
+          resultado: row.outcome === "ISSUED" ? "SUCESSO" : "FALHA", correlationId: correlation,
+          httpStatus: body.httpStatus ?? null, motivo: body.motivo ?? null,
+        } as const;
+        // SPEC 06G: com jobId de um job do mesmo ambiente, o evento é DO JOB (ambiente, versão, empresa e correlationId
+        // lidos do job; duração da reserva). Sem jobId (worker antigo) ou job de outro ambiente: evento avulso.
+        const owner = body.jobId === undefined ? [] : await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id"::text AS "id" FROM "Job" WHERE "id" = ${body.jobId}::uuid AND "environment" = ${row.environment}`;
+        if (owner.length === 1) {
+          await recordEvent(tx, { ...common, job: { id: owner[0].id, duracaoMs: row.durationMs } });
+        } else {
+          await recordEvent(tx, { ...common, ambiente: row.environment, duracaoMs: row.durationMs });
+        }
+      }
+      return rows;
+    }, TX_OPTIONS);
+    if (updated.length === 1) return reply.send({ id: updated[0].id, outcome: updated[0].outcome });
     const exists = await prisma.rfbTokenReservation.findUnique({ where: { id: request.params.id }, select: { id: true } });
     return sendError(request, reply, exists ? 409 : 404, exists ? "RESERVATION_CLOSED" : "NOT_FOUND");
   });

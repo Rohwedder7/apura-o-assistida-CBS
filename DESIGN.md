@@ -124,6 +124,9 @@ Um raio por papel; não misture. Sombra de elevação `--elevation` (`shadow-ele
 | Demonstração (selo sólido) | `DemoBadge` | `components/demo-mark.tsx` |
 | Card do painel de análise (sombra, sem borda) | `AnalysisCard` | `pages/reconciliations/analysis-card.tsx` |
 | Navegação | `shell/*` (sidebar, topbar, nav, context-bar, mobile-drawer) | `components/shell/` |
+| Confirmação digitada em `<dialog>` (raiz do CNPJ ou sigla do ambiente; foco devolvido a quem abriu) | `ConfirmRootDialog`, `ConfirmTypedDialog` | `components/confirm-root-dialog.tsx` |
+| Selo do ambiente ativo da Receita na topbar (só ADMIN; `Badge` com ícone e sigla) | `RfbBadge` | `components/shell/rfb-badge.tsx` |
+| Evento da Receita (resultado por ícone + palavra; "HTTP 500"/"HTTP não registrado" e motivo em pt-BR) | `ResultadoEvento`, `HttpEvento`, `RESULTADO_ICON` | `components/rfb-evento.tsx` |
 
 Antes de criar um componente: procure aqui e no shadcn (`components.json`: estilo `new-york`, `baseColor` slate, Lucide). Ao adicionar um componente shadcn, **adapte-o aos tokens acima** (raio, cor, foco); nunca aceite o tema padrão do registro.
 

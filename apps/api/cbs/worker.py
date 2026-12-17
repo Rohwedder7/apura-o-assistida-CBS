@@ -29,15 +29,18 @@ import re
 import signal
 import socket
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
 from cbs.batches import BatchItemIn, SourceBatchIn
 from cbs.coverage import ingestion_declaration
 from cbs.jobs import ClaimedJob, JobLease
+from cbs.observability import log_event, reset_correlation, reset_job, set_correlation, set_job
 from cbs.persistence import Conflict, Persistence, PersistenceError, QuotaExhausted
 from cbs.rawstore import RawStore, RawStoreError, build_raw_store
 from cbs.rfb import (
+    CREDENTIAL_REF,
     FEED_PATHS,
     Opened,
     OpenRejected,
@@ -51,10 +54,13 @@ from cbs.rfb import (
     TokenError,
     UncertainOpen,
     build_rfb,
+    clear_token_status,
+    last_token_status,
 )
-from cbs.rfb_config import AMBIENTES
+from cbs.rfb_config import AMBIENTES, HOST_NOT_CONFIRMED
 from cbs.rfb_download import DownloadFailure, ObjectDownloader
 from cbs.rfb_feeds import FeedCatalog, FeedError, build_feed_catalog
+from cbs.rfb_http import http_fields
 from cbs.syncs import (
     DEADLINE_SECONDS,
     DOWNLOAD_HOST,
@@ -74,10 +80,14 @@ WORKER_KINDS = ["SYNC_FEED"]
 REAL_WORKER_KINDS = ["SYNC_FEED", "RFB_TOKEN_TEST"]
 CONFIRMATION_SECONDS = 15 * 60
 HOST_WAIT_SECONDS = 900
-HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO"
 CONFIG_UNAVAILABLE = "RFB_CONFIG_INDISPONIVEL"
+# SPEC 06F-2: a persistência não respondeu se a credencial do job segue ATIVA no ambiente; retentável, zero HTTP.
+CREDENTIAL_CHECK_UNAVAILABLE = "SERVICE_UNAVAILABLE"
 # Recusas de token antes da abertura que não podem prender cota (viram LOCAL_REJECTED, sem HTTP de abertura).
 LOCAL_TOKEN_REJECTIONS = frozenset({"RFB_TOKEN_RECUSADO", "RFB_CREDENCIAL_INDISPONIVEL"})
+# Orçamento de 2 tokens/h: esgotado (espera, não conta falha) e encerrado (liberação depois do prazo da confirmação).
+BUDGET_EXHAUSTED_CODE = "RFB_TOKEN_COTA_ESGOTADA"
+BUDGET_CLOSED_CODE = "RFB_TOKEN_COTA_ENCERRADA"
 RECORD_ATTEMPTS = 3
 DOWNLOAD_WINDOW_SECONDS = 48 * 3600
 DOWNLOAD_RETRY_MIN = 60
@@ -133,8 +143,9 @@ class SyncWorker:
         """Ambientes pedidos no claim; vazio = sem filtro (só o worker simulado legado, nunca o real)."""
         return tuple(environment for environment in self._claim_order if environment is not None)
 
-    def _log(self, action: str, job_id: str, code: str = "-") -> str:
-        logger.info("sync_worker action=%s job=%s code=%s", action, job_id, code)
+    def _log(self, action: str, job_id: str, code: str | None = None, lote: str | None = None) -> str:
+        # SPEC 06F-3: JSON com lista permitida (o correlationId do job vem do contexto definido em run_once).
+        log_event(logger, logging.INFO, "sync_worker", action=action, job=job_id, code=code, lote=lote)
         return action
 
     async def _claim(self) -> ClaimedJob | None:
@@ -163,6 +174,17 @@ class SyncWorker:
         job = await self._claim()
         if job is None:
             return None
+        # SPEC 06F-3: o correlationId do job acompanha cada chamada à persistência (eventos) e cada linha de log.
+        correlation = set_correlation(job.correlationId)
+        # SPEC 06G: o jobId do passo acompanha o desfecho do token (evento do job, nunca pelo correlationId).
+        current = set_job(job.id)
+        try:
+            return await self._run_claimed(job)
+        finally:
+            reset_job(current)
+            reset_correlation(correlation)
+
+    async def _run_claimed(self, job: ClaimedJob) -> str:
         lease = job.lease()
         try:
             rfb = await self._resolve(job)
@@ -191,22 +213,41 @@ class SyncWorker:
         value = job.payload.get("credentialRef")
         return value if isinstance(value, str) else ""
 
+    async def _credential_token(self, job: ClaimedJob, rfb: JobRfb) -> str:
+        """SPEC 06F-2 (modo real): antes de QUALQUER uso de token, inclusive o que está em cache, confere na
+        persistência se a referência do job ainda está ATIVA no ambiente do job. Revogada ou ausente =
+        RFB_CREDENCIAL_INDISPONIVEL (terminal); persistência fora = retentável. Nos dois casos, zero HTTP à Receita."""
+        ref = self._credential_ref(job)
+        if self.real is not None:
+            if not CREDENTIAL_REF.fullmatch(ref):
+                raise TokenError("RFB_CREDENCIAL_INDISPONIVEL", False)
+            try:
+                usable = await self.store.rfb_credential_usable(job.environment, ref)
+            except (PersistenceError, ValueError):
+                raise TokenError(CREDENTIAL_CHECK_UNAVAILABLE, True) from None
+            if not usable:
+                raise TokenError("RFB_CREDENCIAL_INDISPONIVEL", False)
+        return await rfb.client.token(ref)
+
     async def _token_test(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb) -> str:
         """Um pedido de token (ou reuso do token vigente). Desfecho no result: código, status HTTP e `error` OAuth."""
         if self._confirmation_expired(job):
             await self.store.complete_job(lease, {"codigo": "CONFIRMACAO_EXPIRADA"})
             return self._log("teste_expirado", job.id, "CONFIRMACAO_EXPIRADA")
+        clear_token_status()
         try:
-            await rfb.client.token(self._credential_ref(job))
+            await self._credential_token(job, rfb)
         except TokenError as error:
-            result: dict[str, Any] = {"codigo": error.code}
-            if error.http_status is not None:
-                result["httpStatus"] = error.http_status
+            if error.code == CREDENTIAL_CHECK_UNAVAILABLE:
+                await self.store.fail_job(lease, error.code, True)
+                return self._log("teste_adiado", job.id, error.code)
+            result: dict[str, Any] = {"codigo": error.code, **http_fields(error.http_status, error.motivo)}
             if error.oauth_error is not None:
                 result["erroOauth"] = error.oauth_error
             await self.store.complete_job(lease, result)
             return self._log("teste_falhou", job.id, error.code)
-        await self.store.complete_job(lease, {"codigo": "OK"})
+        # SPEC 06G: com pedido de token nesta execução, o OK leva o status (token em cache = sem status).
+        await self.store.complete_job(lease, {"codigo": "OK", **http_fields(last_token_status(), None)})
         return self._log("teste_ok", job.id, "OK")
 
     async def _step(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb) -> str:
@@ -215,7 +256,7 @@ class SyncWorker:
             return await self._open(job, lease, rfb)
         if view.state == "ABRINDO":
             # Intenção persistida sem desfecho gravado: o POST pode ter sido aceito. Nunca repetir.
-            await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA"))
+            await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA", motivo="REIVINDICADA"))
             return self._log("abertura_incerta", job.id, "REIVINDICADA")
         if view.state in ("PENDENTE", "EM_PROCESSAMENTO"):
             return await self._poll(job, lease, view, rfb)
@@ -244,16 +285,35 @@ class SyncWorker:
 
     async def _token(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb, opening: bool = False) -> str | None:
         try:
-            return await rfb.client.token(self._credential_ref(job))
+            return await self._credential_token(job, rfb)
         except TokenError as error:
+            http = http_fields(error.http_status, error.motivo)
+            if error.code == BUDGET_EXHAUSTED_CODE and error.next_eligible_at is not None:
+                return await self._token_budget(job, lease, error.next_eligible_at, opening)
             if opening and not error.retryable and error.code in LOCAL_TOKEN_REJECTIONS:
                 # SPEC 06D: antes só falhava o job e a solicitação ficava SOLICITADA ocupando a cota pendente.
-                await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode=error.code))
+                await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode=error.code, **http))
             else:
                 # Cota de token, renovação em voo, cofre ou endpoint indisponível: retentável.
-                await self.store.fail_job(lease, error.code, error.retryable)
+                await self.store.fail_job(lease, error.code, error.retryable, http_status=error.http_status,
+                                          motivo=error.motivo)
             self._log("sem_token", job.id, error.code)
             return None
+
+    async def _token_budget(self, job: ClaimedJob, lease: JobLease, release: datetime, opening: bool) -> None:
+        """Orçamento de 2 tokens/h esgotado com horário de liberação conhecido (relógio do banco). Zero requisição.
+
+        Abertura cuja liberação passa do prazo de 15 min da confirmação humana: encerra agora (LOCAL_REJECTED
+        RFB_TOKEN_COTA_ENCERRADA com `liberaEm`), sem gastar tentativa nem esperar para expirar. Senão o job volta à
+        fila para o horário de liberação (`adiar_ate`), sem contar falha seguida nem tentativa."""
+        if opening and (release - job.createdAt).total_seconds() > CONFIRMATION_SECONDS:
+            await self._record(lease, TransitionIn(outcome="LOCAL_REJECTED", errorCode=BUDGET_CLOSED_CODE,
+                                                   liberaEm=release))
+            self._log("sem_token", job.id, BUDGET_CLOSED_CODE)
+            return
+        await self.store.fail_job(lease, BUDGET_EXHAUSTED_CODE, True, adiar_ate=release)
+        self._log("sem_token", job.id, BUDGET_EXHAUSTED_CODE)
+        return
 
     async def _open(self, job: ClaimedJob, lease: JobLease, rfb: JobRfb) -> str:
         feed = self._feed(job)
@@ -274,29 +334,33 @@ class SyncWorker:
             return "sem_token"
         await self.store.open_intent(lease)
         outcome = await rfb.client.open(feed, job.baseCnpj, token)
+        # SPEC 06G: status da resposta do POST (None = sem resposta) e motivo fechado em todo desfecho.
+        http = http_fields(outcome.http_status, outcome.motivo)
         if isinstance(outcome, Opened):
             transition = TransitionIn(
                 outcome="OPENED", ticket=outcome.ticket,
                 etaSeconds=-1 if outcome.eta_seconds is None else outcome.eta_seconds,
-                delaySeconds=backoff_seconds(0, self.jitter()),
+                delaySeconds=backoff_seconds(0, self.jitter()), **http,
             )
             try:
                 await self._record(lease, transition)
             except Conflict as error:
                 if error.code != "TICKET_CONFLICT":
                     raise
-                await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA"))
+                await self._record(lease, TransitionIn(
+                    outcome="ABERTURA_INCERTA", **http_fields(outcome.http_status, "TICKET_CONFLICT")))
                 return self._log("abertura_incerta", job.id, "TICKET_CONFLICT")
             return self._log("aberta", job.id)
         if isinstance(outcome, OpenRejected):
             await self._record(lease, TransitionIn(outcome="OPEN_REJECTED", errorCode=outcome.error_code,
-                                                   remoteErrorCode=outcome.remote_code))
+                                                   remoteErrorCode=outcome.remote_code, **http))
             return self._log("rejeitada", job.id, outcome.error_code)
         if isinstance(outcome, RateLimited):
-            await self._record(lease, TransitionIn(outcome="RATE_LIMITED", retryAfterSeconds=outcome.retry_after_seconds))
+            await self._record(lease, TransitionIn(outcome="RATE_LIMITED", retryAfterSeconds=outcome.retry_after_seconds,
+                                                   **http))
             return self._log("limitada", job.id, "RFB_429")
         remote = outcome.remote_code if isinstance(outcome, UncertainOpen) else None
-        await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA", remoteErrorCode=remote))
+        await self._record(lease, TransitionIn(outcome="ABERTURA_INCERTA", remoteErrorCode=remote, **http))
         return self._log("abertura_incerta", job.id, outcome.reason)
 
     async def _poll(self, job: ClaimedJob, lease: JobLease, view: SyncView, rfb: JobRfb) -> str:
@@ -316,27 +380,29 @@ class SyncWorker:
                 # 429 na situação: mesma solicitação, próxima consulta após min(Retry-After, 300 s).
                 await self._record(lease, TransitionIn(
                     outcome="POLLED", situacao=view.state, delaySeconds=min(error.retry_after or 300, 300),
+                    **http_fields(error.http_status, error.motivo),
                 ))
                 return self._log("limitada_situacao", job.id, error.code)
             # Consulta é segura de repetir: backoff da 01B, limitado por maxAttempts.
-            await self.store.fail_job(lease, error.code, True)
+            await self.store.fail_job(lease, error.code, True, http_status=error.http_status, motivo=error.motivo)
             return self._log("falha_consulta", job.id, error.code)
+        http = http_fields(status.http_status, status.motivo)
         if status.situacao in ("PENDENTE", "EM_PROCESSAMENTO"):
             polls = _polls(job.checkpoint)
             await self._record(lease, TransitionIn(
                 outcome="POLLED", situacao=status.situacao,
                 etaSeconds=-1 if status.eta_seconds is None else status.eta_seconds,
-                delaySeconds=backoff_seconds(polls + 1, self.jitter()),
+                delaySeconds=backoff_seconds(polls + 1, self.jitter()), **http,
             ))
             return self._log("consultada", job.id, status.situacao)
         if status.situacao == "CONCLUIDA":
-            await self._record(lease, TransitionIn(outcome="SITUACAO_CONCLUIDA"))
+            await self._record(lease, TransitionIn(outcome="SITUACAO_CONCLUIDA", **http))
             return self._log("concluida", job.id)
         if status.situacao == "ERRO":
             await self._record(lease, TransitionIn(outcome="SITUACAO_ERRO", errorCode="RFB_SITUACAO_ERRO",
-                                                   remoteErrorCode=status.remote_code))
+                                                   remoteErrorCode=status.remote_code, **http))
             return self._log("situacao_terminal", job.id, "RFB_SITUACAO_ERRO")
-        await self._record(lease, TransitionIn(outcome="SITUACAO_EXPIRADA"))
+        await self._record(lease, TransitionIn(outcome="SITUACAO_EXPIRADA", **http))
         return self._log("situacao_terminal", job.id, "RFB_SITUACAO_EXPIRADA")
 
     @staticmethod
@@ -349,19 +415,24 @@ class SyncWorker:
         value = (checkpoint or {}).get("downloadTries", 0)
         return value if type(value) is int and 0 <= value < 10_000 else 0
 
-    async def _download_retry(self, job: ClaimedJob, lease: JobLease, code: str) -> str:
+    async def _download_retry(self, job: ClaimedJob, lease: JobLease, code: str, http: dict[str, Any] | None = None
+                              ) -> str:
         delay = self._download_delay(self._download_tries(job.checkpoint), self.jitter())
-        await self._record(lease, TransitionIn(outcome="DOWNLOAD_RETRY", errorCode=code, delaySeconds=delay))
+        await self._record(lease, TransitionIn(outcome="DOWNLOAD_RETRY", errorCode=code, delaySeconds=delay,
+                                               **(http or {})))
         return self._log("download_retentativa", job.id, code)
 
-    async def _expire_download(self, lease: JobLease, code: str, job_id: str) -> str:
-        await self._record(lease, TransitionIn(outcome="DOWNLOAD_EXPIRED", errorCode=code))
+    async def _expire_download(self, lease: JobLease, code: str, job_id: str, http: dict[str, Any] | None = None
+                               ) -> str:
+        await self._record(lease, TransitionIn(outcome="DOWNLOAD_EXPIRED", errorCode=code, **(http or {})))
         return self._log("download_expirado", job_id, code)
 
-    async def _wait_host(self, job: ClaimedJob, lease: JobLease, host: str | None) -> str:
+    async def _wait_host(self, job: ClaimedJob, lease: JobLease, host: str | None,
+                         http: dict[str, Any] | None = None) -> str:
         """SPEC 06D: host do armazenamento fora da lista. Só o hostname é gravado; a URL assinada é descartada."""
         await self._record(lease, TransitionIn(
             outcome="DOWNLOAD_RETRY", errorCode=HOST_NOT_CONFIRMED, delaySeconds=HOST_WAIT_SECONDS, downloadHost=host,
+            **(http or {}),
         ))
         return self._log("aguarda_host", job.id, HOST_NOT_CONFIRMED)
 
@@ -385,51 +456,59 @@ class SyncWorker:
         try:
             link = await rfb.client.download_link(view.ticket, token)
         except RfbDownloadError as error:
+            # SPEC 06G: o 404 do link é a resposta que decide; a consulta da situação que segue não o substitui.
+            http = http_fields(error.http_status, error.motivo)
             if error.not_found:
                 try:
                     status = await rfb.client.status(view.ticket, token)
                 except RfbStatusError:
-                    return await self._download_retry(job, lease, "RFB_LINK_INDISPONIVEL")
+                    return await self._download_retry(job, lease, "RFB_LINK_INDISPONIVEL", http)
                 if status.situacao == "EXPIRADA":
-                    return await self._expire_download(lease, "RFB_SITUACAO_EXPIRADA", job.id)
+                    return await self._expire_download(lease, "RFB_SITUACAO_EXPIRADA", job.id, http)
                 if status.situacao != "CONCLUIDA":
                     await self._record(lease, TransitionIn(
-                        outcome="DOWNLOAD_REJECTED", errorCode="RFB_SITUACAO_INCONSISTENTE",
+                        outcome="DOWNLOAD_REJECTED", errorCode="RFB_SITUACAO_INCONSISTENTE", **http,
                     ))
                     return self._log("download_inconsistente", job.id)
-            return await self._download_retry(job, lease, error.code)
+            return await self._download_retry(job, lease, error.code, http)
+        link_http = http_fields(link.http_status, None)
         host = _link_host(link.url)
         if host is None:
-            await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode="DESTINO_INVALIDO"))
+            await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode="DESTINO_INVALIDO",
+                                                   **link_http))
             return self._log("download_rejeitado", job.id, "DESTINO_INVALIDO")
         if host not in downloader.allowed_hosts:
             # Checagem antes de downloader.fetch: zero GET ao objeto fora da lista.
-            return await self._wait_host(job, lease, host)
+            return await self._wait_host(job, lease, host, link_http)
         try:
             data = await downloader.fetch(link)
         except DownloadFailure as error:
+            # Sem resposta do armazenamento (destino recusado antes do GET), vale o status do link.
+            http = http_fields(error.http_status, error.motivo) or link_http
             if error.retryable:
-                return await self._download_retry(job, lease, error.code)
-            await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode=error.code))
+                return await self._download_retry(job, lease, error.code, http)
+            await self._record(lease, TransitionIn(outcome="DOWNLOAD_REJECTED", errorCode=error.code, **http))
             return self._log("download_rejeitado", job.id, error.code)
 
+        # SPEC 06G: daqui em diante a última resposta é o GET do arquivo (200).
+        fetched = http_fields(200, None)
         try:
             stored = self.raw_store.put(job.environment, job.baseCnpj, view.feed, data)
         except RawStoreError:
-            return await self._download_retry(job, lease, "ARMAZENAMENTO_BRUTO_INDISPONIVEL")
+            return await self._download_retry(job, lease, "ARMAZENAMENTO_BRUTO_INDISPONIVEL", fetched)
         try:
             parsed = self.catalog.parse(view.feed, data, view.ticket, job.baseCnpj)
         except FeedError as error:
             if error.retryable:
                 await self._record(lease, TransitionIn(
                     outcome="DOWNLOAD_RETRY", errorCode=error.code,
-                    delaySeconds=self._download_delay(self._download_tries(job.checkpoint), self.jitter()),
+                    delaySeconds=self._download_delay(self._download_tries(job.checkpoint), self.jitter()), **fetched,
                 ))
             else:
                 # Evidência da recusa: caminho JSON seguro e hash do bruto guardado (nunca o conteúdo).
                 await self._record(lease, TransitionIn(
                     outcome="DOWNLOAD_REJECTED", errorCode=error.code, rejectionPath=error.path,
-                    rejectedSha256=hashlib.sha256(data).hexdigest(),
+                    rejectedSha256=hashlib.sha256(data).hexdigest(), **fetched,
                 ))
             return self._log("arquivo_rejeitado", job.id, error.code)
 
@@ -456,25 +535,26 @@ class SyncWorker:
                 rawBytes=stored.size, items=items, coverage=ingestion_declaration(current),
             )
             try:
-                registration = await self.store.register_source_batch(batch, lease)
+                # SPEC 06G: o status do GET do arquivo vai ao evento CONSULTA_INGERIDA (fora do hash do lote).
+                registration = await self.store.register_source_batch(batch, lease, http_status=200)
             except Conflict as error:
                 if error.code == "COVERAGE_STALE":
                     if attempt < COVERAGE_ATTEMPTS - 1:
                         continue
                     # Nada foi gravado; o job volta à fila com backoff (o bruto já está guardado).
-                    await self.store.fail_job(lease, "COVERAGE_STALE", True)
+                    await self.store.fail_job(lease, "COVERAGE_STALE", True, http_status=200)
                     return self._log("cobertura_concorrente", job.id, error.code)
                 if error.code == "CLOCK_REGRESSION":
-                    await self.store.fail_job(lease, "CLOCK_REGRESSION", True)
+                    await self.store.fail_job(lease, "CLOCK_REGRESSION", True, http_status=200)
                     return self._log("relogio_regrediu", job.id, error.code)
                 if error.code in FACT_REJECTIONS:
                     code = FACT_REJECTIONS[error.code]
                     await self._record(lease, TransitionIn(
-                        outcome="DOWNLOAD_REJECTED", errorCode=code, rejectedSha256=parsed.sha256,
+                        outcome="DOWNLOAD_REJECTED", errorCode=code, rejectedSha256=parsed.sha256, **fetched,
                     ))
                     return self._log("arquivo_rejeitado", job.id, code)
                 raise
-            return self._log("baixada", job.id, registration.id)
+            return self._log("baixada", job.id, lote=registration.id)
         raise AssertionError("inalcançável")  # pragma: no cover
 
 
@@ -502,12 +582,12 @@ async def serve(worker: SyncWorker, idle_seconds: float, stop: asyncio.Event) ->
         try:
             action = await worker.run_once()
         except PersistenceError:
-            logger.warning("sync_worker action=persistencia_indisponivel")
+            log_event(logger, logging.WARNING, "sync_worker", action="persistencia_indisponivel")
             action = None
         except Exception as error:  # noqa: BLE001 — requisito: exceção inesperada nunca derruba o loop
             # Só o tipo vai ao log: a mensagem pode trazer URL, raiz ou corpo. O job fica com o lease até vencer e
             # volta à fila pela persistência (tentativa contada).
-            logger.error("sync_worker action=erro_inesperado tipo=%s", type(error).__name__)
+            log_event(logger, logging.ERROR, "sync_worker", action="erro_inesperado", tipo=type(error).__name__)
             action = None
         if action is None:
             with contextlib.suppress(TimeoutError):
@@ -536,8 +616,8 @@ def main() -> None:
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(signum, stop.set)
-        logger.info("sync_worker action=iniciado kinds=%s ambientes=%s", ",".join(worker.kinds),
-                    ",".join(worker.claim_environments) or "-")
+        # Só chaves permitidas: os tipos e ambientes reclamados ficam fora do log (estão na configuração do serviço).
+        log_event(logger, logging.INFO, "sync_worker", action="iniciado")
         await serve(worker, idle, stop)
 
     asyncio.run(run())

@@ -14,6 +14,8 @@ FeedError(code, path) com um JSON Pointer seguro. Sem rede, sem banco, sem reló
   valueSource=OMITIDO_ZERO. Pagamentos e recolhimentos não omitem valores.
 - originAt (D10): `atualizacao` em débitos/créditos; `geradoEm` no financeiro. atualizacao > geradoEm = quarentena.
 - niConsumidor é o titular da credencial (possivelmente procurador): validado, nunca define escopo.
+- `ni` de topo com 14 dígitos ASCII (CNPJ completo, observado em QAS) é normalizado em memória para a raiz antes
+  do schema; só é aceito se a raiz for a consultada (ADR 013, lacuna do `ni`).
 """
 import hashlib
 import json
@@ -303,6 +305,7 @@ class OfficialCatalog:
         for at, text in _strings(document):
             if "\x00" in text:
                 raise FeedError("ARQUIVO_SCHEMA_INCOMPATIVEL", quarantine=True, path=pointer(at))
+        _normalize_ni(document)
         errors = list(self._validators[feed].iter_errors(document))
         if errors:
             worst = best_match(errors)
@@ -331,6 +334,20 @@ class OfficialCatalog:
             schema_version=self.schema_version(feed), generated_at=generated_at, record_count=records,
             facts=tuple(facts),
         )
+
+
+def _normalize_ni(document: Any) -> None:
+    """ADR 013 (lacuna do `ni`): a QAS devolveu o CNPJ completo onde o schema 1.0.0 exige a raiz (^\\d{8}$).
+
+    Só `ni` de topo com exatamente 14 dígitos ASCII vira a raiz (8 primeiros), em memória e antes do schema; o
+    bruto, o sha256 e o schema fixado não mudam. Raiz diferente da consultada cai na checagem de escopo adiante
+    (ARQUIVO_ESCOPO_DIVERGENTE /ni). Qualquer outra forma segue para o schema e é recusada como antes.
+    niConsumidor não é tocado.
+    """
+    if isinstance(document, dict):
+        ni = document.get("ni")
+        if isinstance(ni, str) and NI_14.fullmatch(ni):
+            document["ni"] = ni[:8]
 
 
 def _decode(data: bytes) -> Any:

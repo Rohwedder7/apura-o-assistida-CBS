@@ -51,11 +51,23 @@ No open-intent sem espaço ou com bucket suspenso: `409 QUOTA_EXHAUSTED` com `ne
 
 Sem listagem de tíquetes na Receita, `ABERTURA_INCERTA` é terminal para a automação e acionável para uma pessoa: o slot fica consumido, o job vira `FAILED/ABERTURA_INCERTA` não retryable e a intenção (solicitação, slot, horário) fica preservada para investigação. Uma nova solicitação exige outra `Idempotency-Key` e conta cota normalmente. Anexar tíquete manualmente está fora desta entrega.
 
+### Limite de 4 falhas seguidas (2026-12-17, autorizado pelo usuário)
+
+Uma consulta (`SYNC_FEED`) é encerrada na **4ª falha seguida**, sem retomada automática. Na prática isso substitui o teto de `maxAttempts = 64` e a espera de até 48 h no download como limite de repetição; `maxAttempts` continua 64 como teto de segurança e não foi alterado. O contador fica em `Job.checkpoint.falhas` (sem migration; job antigo sem a chave começa em 0) e é mantido só pela persistência (`jobs.ts`, `syncs.ts`).
+
+- **Conta +1:** `fail` retentável; claim que retoma job `RUNNING` com lease vencido (com 3 já contadas, o claim abandona: `JOB_ABANDONED`); `DOWNLOAD_RETRY`, exceto `RFB_HOST_DOWNLOAD_NAO_CONFIRMADO`; `RATE_LIMITED`; `POLLED` com HTTP 429.
+- **Zera:** `OPENED`, `POLLED` sem 429 e `SITUACAO_CONCLUIDA`.
+- **Neutro:** espera de host não autorizado (ação humana, janela de 48 h), cota diária no `open-intent` e espera do orçamento de token (`fail` com `adiarAte`: volta à fila em `GREATEST(adiarAte, now() + 30 s)`, teto de 1 dia, `attempts − 1`).
+- **Encerramento (`encerrarSolicitacao`).** Todo `SYNC_FEED` que termina `FAILED` encerra a solicitação na mesma transação: `SOLICITADA`/`COTA_ESGOTADA`/`PENDENTE`/`EM_PROCESSAMENTO` → `ERRO`; `CONCLUIDA` continua `CONCLUIDA` com o código; `ABRINDO` → `ABERTURA_INCERTA` e reserva `RESERVED` → `UNCERTAIN` (nunca repetir o POST); `nextAttemptAt` nulo. O código da solicitação é `RFB_TENTATIVAS_ESGOTADAS` quando o limite estourou, senão o do próprio desfecho; `Job.errorCode` mantém a causa. Isso também corrige a solicitação que ficava `SOLICITADA` (ocupando a cota pendente) depois de um `fail` não retentável e a que ficava `ABRINDO` depois de `JOB_ABANDONED`.
+- **Eventos:** na 4ª falha, `CONSULTA_ESTADO` `RFB_TENTATIVAS_ESGOTADAS` (`FALHA`, origem `persistence`) e `JOB_FALHOU` com a causa.
+- **Orçamento de tokens (2/h).** O `rfb-worker` recebe o horário de liberação do banco (`nextEligibleAt`). Abertura cuja liberação passa dos 15 min da confirmação humana é encerrada no próprio claim com `LOCAL_REJECTED` `RFB_TOKEN_COTA_ENCERRADA` e `liberaEm` (gravado em `SyncRequest.nextAttemptAt` e devolvido pela visão e pela lista), sem requisição; dentro do prazo, `fail` com `adiarAte`. Sem horário, o comportamento é o anterior (retentável), agora limitado pelas 4 falhas.
+
 ## Riscos residuais
 
 - Nomes dos campos da Receita (`tiqueteSolicitacao`, `tEASegundos`, `situacao`) são suposição fixada nas fixtures sintéticas; PENDENTE do manual Receita Integra vigente.
 - Fuso e hora de reinício da cota, semântica do limite de 4/dia e a política de 2 coletas/dia não foram confirmados com a Receita.
-- Lease vencido com tentativas esgotadas vira `JOB_ABANDONED` (01B) e pode deixar a solicitação em `ABRINDO` sem job ativo; a investigação é manual.
+- Lease vencido com tentativas esgotadas vira `JOB_ABANDONED` (01B). Desde 2026-12-17 a solicitação em `ABRINDO` passa a `ABERTURA_INCERTA` (reserva `UNCERTAIN`) na mesma transação; a investigação continua manual.
+- O token da Receita vive só na memória do `rfb-worker` (nunca é persistido): recriar o container descarta o token e o próximo passo pede outro, gastando o orçamento de 2/h.
 - O estacionamento de 47 h e `DOWNLOAD_NAO_IMPLEMENTADO` foram substituídos pela ADR 007. A migration 0005 acorda jobs legados já estacionados.
 - O índice único parcial `QuotaReservation_requestId_live_key` (uma reserva não rejeitada por solicitação) não aparece no `schema.prisma`; o `migrate diff` do Prisma o ignora (sem drift), então ele só existe na migration.
 - O httpx registra URLs em INFO; `cbs.rfb` eleva `httpx`/`httpcore` para WARNING para que raiz e tíquete não entrem em log.

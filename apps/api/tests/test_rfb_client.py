@@ -110,7 +110,7 @@ def test_ambiguous_success_is_uncertain(response):
 ])
 def test_definitive_rejection(status, code):
     outcome = open_with(lambda _r: httpx.Response(status, json={"mensagem": MARKER}))
-    assert outcome == OpenRejected(error_code=code)
+    assert outcome == OpenRejected(error_code=code, http_status=status)
     assert MARKER not in repr(outcome)
 
 
@@ -119,7 +119,7 @@ def test_open_rejection_keeps_sanitized_remote_code_and_drops_message(status, co
     """SPEC 02D (D6): codigoErro só se casar com o padrão; mensagemErro é descartada."""
     body = {"codigoErro": "CNPJ_INVALIDO", "mensagemErro": MARKER}
     outcome = open_with(lambda _r: httpx.Response(status, json=body))
-    assert outcome == OpenRejected(error_code=code, remote_code="CNPJ_INVALIDO")
+    assert outcome == OpenRejected(error_code=code, remote_code="CNPJ_INVALIDO", http_status=status)
     assert MARKER not in repr(outcome)
 
 
@@ -130,7 +130,7 @@ def test_open_rejection_keeps_sanitized_remote_code_and_drops_message(status, co
 ])
 def test_remote_code_pattern(raw, kept):
     outcome = open_with(lambda _r: httpx.Response(400, json={"codigoErro": raw, "mensagemErro": MARKER}))
-    assert outcome == OpenRejected(error_code="RFB_REQUISICAO_INVALIDA", remote_code=kept)
+    assert outcome == OpenRejected(error_code="RFB_REQUISICAO_INVALIDA", remote_code=kept, http_status=400)
 
 
 @pytest.mark.parametrize("status", [404, 500])

@@ -26,6 +26,9 @@ DEFAULT_PATHS = {"homologacao": ("/prr-apuracao-cbs/v2", "/token"), "producao": 
 DOWNLOAD_HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 BLOCKED_SUFFIXES = (".invalid", ".local", ".internal", ".localhost")
 MAX_HOSTS = 16
+# Job e solicitação parados porque o host do arquivo ainda não foi autorizado (worker grava; API mostra; persistência
+# acorda na autorização). Constante única: importada por worker.py e rfb_credenciais.py (SPEC 06F-2).
+HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO"
 MAX_VERSION = 2_147_483_647  # int4 positivo (RfbConfigVersion.version)
 CHANGES = frozenset({"SEED", "AMBIENTE", "ENDERECOS", "HOST_AUTORIZADO", "HOST_REVOGADO"})
 FIELDS = frozenset({

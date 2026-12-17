@@ -403,6 +403,65 @@ def test_ticket_and_scope_mismatch(catalog):
     assert raised.value.code == "ARQUIVO_ESCOPO_DIVERGENTE"
 
 
+# ---- ni com 14 dígitos (lacuna observada em QAS; aceite aprovado para QAS e PRD, ADR 013) ----
+
+NI_ORIGINAL = b'"ni": "99900001",'
+
+
+def with_ni(feed: str, raw: bytes) -> bytes:
+    data = (FIXTURES / f"{NAMES[feed]}.json").read_bytes()
+    assert data.count(NI_ORIGINAL) == 1
+    return data.replace(NI_ORIGINAL, b'"ni": ' + raw + b",", 1)
+
+
+@pytest.mark.parametrize("feed", list(SCHEMA_FILES))
+def test_ni_with_14_digits_of_the_consulted_root_is_normalized_in_memory(catalog, feed):
+    expected = parse(catalog, feed, (FIXTURES / f"{NAMES[feed]}.json").read_bytes())
+    data = with_ni(feed, b'"99900001000191"')
+    batch = parse(catalog, feed, data)
+    # O bruto é o que veio da Receita: hash e tamanho são dos bytes recebidos, não do documento normalizado.
+    assert batch.sha256 == hashlib.sha256(data).hexdigest() and batch.raw_bytes == len(data)
+    assert batch.schema_version == expected.schema_version
+    assert batch.facts == expected.facts and batch.record_count == expected.record_count
+
+
+@pytest.mark.parametrize("feed", list(SCHEMA_FILES))
+def test_ni_with_14_digits_of_another_root_is_scope_divergence(catalog, feed):
+    with pytest.raises(FeedError) as raised:
+        parse(catalog, feed, with_ni(feed, b'"99900002000191"'))
+    assert raised.value.code == "ARQUIVO_ESCOPO_DIVERGENTE"
+    assert raised.value.path == "/ni" and raised.value.quarantine
+
+
+def test_ni_with_8_digits_of_another_root_stays_scope_divergence(catalog):
+    with pytest.raises(FeedError) as raised:
+        parse(catalog, "DEBITOS", with_ni("DEBITOS", b'"99900002"'))
+    assert (raised.value.code, raised.value.path) == ("ARQUIVO_ESCOPO_DIVERGENTE", "/ni")
+
+
+@pytest.mark.parametrize("raw", [
+    b'"999000010"', b'"9990000100"', b'"99900001000"', b'"999000010001"', b'"9990000100019"',  # 9..13
+    b'"999000010001910"',  # 15
+    b'"99.900.001/0001-91"', b'"99900001/000191"', b'" 99900001000191"', b'"99900001000191 "',
+    b'"99900001 000191"', b'"99900001000191\\n"',
+    b"99900001000191", b"99900001",  # número JSON
+    "\"9990000100019١\"".encode(), "\"٩٩٩٠٠٠٠١000191\"".encode(),
+    "\"99900001０００１９１\"".encode(),  # dígitos Unicode
+    b'null', b'""',
+])
+def test_ni_other_shapes_stay_refused(catalog, raw):
+    with pytest.raises(FeedError) as raised:
+        parse(catalog, "DEBITOS", with_ni("DEBITOS", raw))
+    assert raised.value.code == "ARQUIVO_SCHEMA_INCOMPATIVEL"
+    assert raised.value.path == "/ni" and raised.value.quarantine
+
+
+def test_ni_consumidor_is_not_normalized(catalog):
+    document = fixture("DEBITOS")
+    document["niConsumidor"] = "999000010001"  # 12 dígitos continua inválido
+    assert rejected(catalog, "DEBITOS", document).code == "ARQUIVO_SCHEMA_INCOMPATIVEL"
+
+
 def test_bom_duplicate_key_truncation_and_nan(catalog):
     data = (FIXTURES / "debitos.json").read_bytes()
     with pytest.raises(FeedError) as raised:

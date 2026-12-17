@@ -34,6 +34,8 @@ from cbs.jobs import (
     log_job_failure,
     safe_correlation,
 )
+from cbs.observability import current_correlation
+from cbs.rfb_http import http_fields
 from cbs.rfb_snapshot import Cabeca, Escopos, SnapshotPagina
 from cbs.sap_drafts import (
     SapDraftCreateIn,
@@ -60,8 +62,8 @@ from cbs.syncs import (
     TransitionIn,
 )
 
-# SPEC 06E (ADR 017): escopo fixo da credencial da Receita no banco e no cofre (não é o ambiente da consulta).
-CREDENTIAL_SCOPE = "producao"
+# SPEC 06F-2 (ADR 018): ambientes reais da credencial da Receita (uma por empresa e ambiente).
+REAL_ENVIRONMENTS = ("homologacao", "producao")
 # SPEC 06F: faixa de RfbConfigVersion.version (int4 positivo), igual a rfb_config.MAX_VERSION.
 MAX_CONFIG_VERSION = 2_147_483_647
 
@@ -103,6 +105,15 @@ def _instant(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
+class Rejected(PersistenceError):
+    """422 da persistência com código estável (SPEC 06F-2: PATH_INVALID, HOST_NOT_OBSERVED). Nunca ecoa o valor."""
+
+    def __init__(self, code: str, correlation_id: str | None = None):
+        super().__init__(code)
+        self.code = code
+        self.correlation_id = correlation_id
+
+
 class NotFound(PersistenceError):
     def __init__(self, correlation_id: str | None = None):
         super().__init__("NOT_FOUND")
@@ -137,7 +148,9 @@ class Persistence:
         if not self.origin or not self.token:
             raise PersistenceError("Persistência não configurada")
         headers = {"Authorization": f"Bearer {self.token}"}
-        # Aditivo (SPEC 02A): o correlationId acompanha a chamada quando está no formato seguro.
+        # Aditivo (SPEC 02A): o correlationId acompanha a chamada quando está no formato seguro. SPEC 06F-3: sem um
+        # explícito, vale o do contexto (requisição da API ou job do worker), que vai aos eventos da persistência.
+        correlation_id = correlation_id or current_correlation()
         if safe_correlation(correlation_id):
             headers["X-Correlation-Id"] = correlation_id
         try:
@@ -155,6 +168,11 @@ class Persistence:
             if body.get("code") == "CURSOR_NOT_FOUND":
                 raise CursorNotFound(correlation)
             raise NotFound(correlation)
+        if response.status_code == 422:
+            body = _error_body(response)
+            code = body.get("code")
+            raise Rejected(code if isinstance(code, str) and code.isascii() and len(code) <= 64 else "REJECTED",
+                           safe_correlation(body.get("correlationId")))
         if response.status_code in (409, 429):
             body = _error_body(response)
             correlation = safe_correlation(body.get("correlationId"))
@@ -209,15 +227,19 @@ class Persistence:
 
     # ---- Lotes oficiais e evidência SAP (SPEC 01A). Toda consulta leva o escopo completo. ----
 
-    async def register_source_batch(self, batch: SourceBatchIn, lease: JobLease | None = None) -> BatchRegistration:
+    async def register_source_batch(self, batch: SourceBatchIn, lease: JobLease | None = None, *,
+                                    http_status: int | None = None) -> BatchRegistration:
         """Idempotente por escopo + sha256. 404 = solicitação inexistente; 409 = Conflict(code).
 
         Com `lease` (SPEC 01B), a gravação só ocorre se o lease do job SYNC_FEED ainda for vigente e conclui o job na
         mesma transação; lease perdido = Conflict("LEASE_LOST") sem gravar nada.
+        SPEC 06G: `http_status` (status do GET do arquivo) só vai ao evento CONSULTA_INGERIDA, fora do hash e da
+        identidade do lote.
         """
         payload = batch.payload()
         if lease is not None:
             payload["lease"] = lease.promotion()
+        payload.update(http_fields(http_status, None))
         # SPEC 02D (D13): até 20.000 fatos numa transação de 30 s no serviço; o cliente espera 45 s.
         return BatchRegistration.model_validate(await self._call("POST", "/source-batches", payload, timeout=45.0))
 
@@ -335,8 +357,13 @@ class Persistence:
     async def complete_job(self, lease: JobLease, result: dict[str, Any] | None = None) -> JobOut:
         return await self._lease_operation("complete", lease, CompleteIn(result=result).payload())
 
-    async def fail_job(self, lease: JobLease, error_code: str, retryable: bool) -> JobOut:
-        return await self._lease_operation("fail", lease, FailIn(errorCode=error_code, retryable=retryable).payload())
+    async def fail_job(self, lease: JobLease, error_code: str, retryable: bool, *, http_status: int | None = None,
+                       motivo: str | None = None, adiar_ate: datetime | None = None) -> JobOut:
+        # SPEC 06G: código HTTP e motivo só vão ao evento (JOB_ADIADO/JOB_FALHOU); valor fora do contrato = omitido.
+        # adiar_ate: espera do orçamento de token (SYNC_FEED retentável); não conta falha seguida nem tentativa.
+        body = FailIn(errorCode=error_code, retryable=retryable, adiarAte=adiar_ate,
+                      **http_fields(http_status, motivo)).payload()
+        return await self._lease_operation("fail", lease, body)
 
     # ---- Rascunho de importação SAP (SPEC 03A, ADR 009). Identidade, staging e lease são do serviço TypeScript. ----
 
@@ -572,47 +599,74 @@ class Persistence:
             raise PersistenceError("Resposta inesperada da reserva de token")
         return str(UUID(reservation))
 
-    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str) -> None:
-        """Desfecho ISSUED ou FAILED da reserva (ambos contam no orçamento)."""
+    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str, *, http_status: int | None = None,
+                                motivo: str | None = None, job_id: str | None = None) -> None:
+        """Desfecho ISSUED ou FAILED da reserva (ambos contam no orçamento). SPEC 06G: status, motivo e o job do
+        pedido (o evento TOKEN_DESFECHO passa a ser do job; o correlationId pode repetir e não é chave)."""
         if outcome not in ("ISSUED", "FAILED"):
             raise ValueError("Desfecho de token inválido")
+        body: dict[str, Any] = {"outcome": outcome, "holder": holder, **http_fields(http_status, motivo)}
+        if job_id is not None:
+            body["jobId"] = str(UUID(job_id))
         await self._job_call("rfb_token_outcome", None, "POST",
-                             f"/rfb-token/reservations/{UUID(reservation_id)}/outcome",
-                             {"outcome": outcome, "holder": holder})
+                             f"/rfb-token/reservations/{UUID(reservation_id)}/outcome", body)
 
     # ---- SPEC 06D · referência da credencial da Receita (o segredo fica no cofre e nunca passa por aqui). ----
-    # SPEC 06E (ADR 017): `environment` aqui é o ESCOPO da credencial, sempre `producao` (uma credencial serve à
-    # Produção Restrita e à Produção); o ambiente das consultas vai nos jobs e solicitações.
+    # SPEC 06F-2 (ADR 018): `environment` é o ambiente real da credencial (homologacao = QAS, producao = PRD).
+
+    @staticmethod
+    def _real(environment: str) -> str:
+        if environment not in REAL_ENVIRONMENTS:
+            raise ValueError("Ambiente inválido")
+        return environment
 
     async def reserve_rfb_credential(
-        self, company_id: str, credential_ref: str, client_id_last4: str, user_id: str,
+        self, company_id: str, environment: str, credential_ref: str, client_id_last4: str, user_id: str,
     ) -> dict[str, Any]:
-        body = {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE, "credentialRef": credential_ref,
-                "clientIdLast4": client_id_last4, "createdByUserId": str(UUID(user_id))}
+        body = {"companyId": str(UUID(company_id)), "environment": self._real(environment),
+                "credentialRef": credential_ref, "clientIdLast4": client_id_last4, "createdByUserId": str(UUID(user_id))}
         return await self._call("POST", "/rfb-credentials/reservations", body)
 
     async def activate_rfb_credential(self, credential_id: str) -> dict[str, Any]:
-        """{credential, orphanRefs}: a ATIVA anterior foi revogada na mesma transação."""
+        """{credential, orphanRefs}: a ATIVA anterior da empresa NO MESMO AMBIENTE foi revogada na mesma transação."""
         return await self._call("POST", f"/rfb-credentials/{UUID(credential_id)}/activate")
 
     async def discard_rfb_credential(self, credential_id: str) -> dict[str, Any]:
         return await self._call("POST", f"/rfb-credentials/{UUID(credential_id)}/discard")
 
-    async def active_rfb_credential(self, company_id: str) -> dict[str, Any] | None:
-        """NotFound se a empresa não existe; None se não há credencial ATIVA."""
-        params = {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE}
+    async def active_rfb_credential(self, company_id: str, environment: str) -> dict[str, Any] | None:
+        """NotFound se a empresa não existe; None se não há credencial ATIVA no ambiente."""
+        params = {"companyId": str(UUID(company_id)), "environment": self._real(environment)}
         body = await self._call("GET", "/rfb-credentials/active", params=params)
         credential = body.get("credential") if isinstance(body, dict) else None
         return credential if isinstance(credential, dict) else None
 
-    async def revoke_rfb_credential(self, company_id: str) -> dict[str, Any]:
-        """NotFound se não há ATIVA."""
-        return await self._call("POST", "/rfb-credentials/revoke",
-                                {"companyId": str(UUID(company_id)), "environment": CREDENTIAL_SCOPE})
-    # ---- SPEC 06F · configuração da Receita (RfbConfigVersion, append-only). Leitura só do rfb-worker. ----
-    # O corpo é a própria linha (campos de rfb_config.FIELDS); quem chama valida com rfb_config.parse_config. As
-    # rotas `/internal/v1/rfb-config/*` da persistência entram na 06F-1; até lá a leitura falha (404) e o worker
-    # devolve o job à fila com RFB_CONFIG_INDISPONIVEL, sem nenhuma requisição à Receita.
+    async def revoke_rfb_credential(self, company_id: str, environment: str, actor_user_id: str | None = None
+                                    ) -> dict[str, Any]:
+        """NotFound se não há ATIVA no ambiente. `orphanRefs` só lista referências sem uso em NENHUM ambiente.
+        SPEC 06F-3: `actor_user_id` (o ADMIN da sessão) só vai ao evento CREDENCIAL_ALTERADA."""
+        body = {"companyId": str(UUID(company_id)), "environment": self._real(environment)}
+        if actor_user_id is not None:
+            body["actorUserId"] = str(UUID(actor_user_id))
+        return await self._call("POST", "/rfb-credentials/revoke", body)
+
+    async def rfb_credential_usable(self, environment: str, credential_ref: str) -> bool:
+        """SPEC 06F-2: a referência está ATIVA no ambiente? O worker pergunta antes de qualquer uso de token.
+        Persistência fora ou resposta inesperada = PersistenceError (o chamador não chama a Receita)."""
+        params = {"environment": self._real(environment), "credentialRef": credential_ref}
+        try:
+            body = await self._call("GET", "/rfb-credentials/usable", params=params)
+        except ValueError as error:  # corpo que não é JSON
+            raise PersistenceError("Resposta inesperada da credencial") from error
+        usable = body.get("usable") if isinstance(body, dict) else None
+        if not isinstance(usable, bool):
+            raise PersistenceError("Resposta inesperada da credencial")
+        return usable
+
+    # ---- SPEC 06F · configuração da Receita (RfbConfigVersion, append-only). ----
+    # O corpo é a própria linha (campos de rfb_config.FIELDS); quem chama valida com rfb_config.parse_config. O worker
+    # lê a vigente a cada passo e a versão do job; a API lê a vigente para o ambiente ativo e troca o ambiente.
+    # Persistência fora ou linha inválida (500 CONFIG_INVALID) = PersistenceError; o chamador nunca cai em produção.
 
     async def _rfb_config(self, path: str) -> dict[str, Any]:
         try:
@@ -632,6 +686,122 @@ class Persistence:
         if type(version) is not int or not 1 <= version <= MAX_CONFIG_VERSION:
             raise ValueError("Versão de configuração inválida")
         return await self._rfb_config(f"/rfb-config/versions/{version}")
+
+    async def rfb_config_set_environment(self, expected_version: int, environment: str, actor_user_id: str
+                                         ) -> dict[str, Any]:
+        """SPEC 06F-1: nova versão com o ambiente pedido (201) ou a vigente se já é esse ambiente (200).
+        Conflict CONFIG_DESATUALIZADA se `expected_version` não é a vigente (conferida sob o lock 727011)."""
+        if type(expected_version) is not int or not 1 <= expected_version <= MAX_CONFIG_VERSION:
+            raise ValueError("Versão de configuração inválida")
+        if environment not in ("homologacao", "producao"):
+            raise ValueError("Ambiente inválido")
+        return await self._rfb_config_write("/rfb-config/environment", expected_version, environment, actor_user_id, {})
+
+    async def _rfb_config_write(self, path: str, expected_version: int, environment: str, actor_user_id: str,
+                                extra: dict[str, Any]) -> dict[str, Any]:
+        """Escrita da configuração (SPEC 06F-2): snapshot cru da vigente (200, sem mudança) ou da nova (201).
+        Conflict CONFIG_DESATUALIZADA/HOST_LIMIT/ACTOR_INVALID; Rejected PATH_INVALID/HOST_NOT_OBSERVED."""
+        if type(expected_version) is not int or not 1 <= expected_version <= MAX_CONFIG_VERSION:
+            raise ValueError("Versão de configuração inválida")
+        body = {"expectedVersion": expected_version, "environment": self._real(environment),
+                "actorUserId": str(UUID(actor_user_id)), **extra}
+        try:
+            data = await self._call("POST", path, body)
+        except ValueError as error:  # corpo que não é JSON
+            raise PersistenceError("Resposta inesperada da configuração da Receita") from error
+        if not isinstance(data, dict):
+            raise PersistenceError("Resposta inesperada da configuração da Receita")
+        return data
+
+    async def rfb_config_set_paths(self, expected_version: int, environment: str, api_path: str, token_path: str,
+                                   actor_user_id: str) -> dict[str, Any]:
+        return await self._rfb_config_write("/rfb-config/paths", expected_version, environment, actor_user_id,
+                                            {"apiPath": api_path, "tokenPath": token_path})
+
+    async def rfb_config_authorize_host(self, expected_version: int, environment: str, host: str,
+                                        actor_user_id: str) -> dict[str, Any]:
+        """Na mesma transação, acorda os jobs daquele ambiente que esperam o host."""
+        return await self._rfb_config_write("/rfb-config/hosts/authorize", expected_version, environment,
+                                            actor_user_id, {"host": host})
+
+    async def rfb_config_revoke_host(self, expected_version: int, environment: str, host: str,
+                                     actor_user_id: str) -> dict[str, Any]:
+        return await self._rfb_config_write("/rfb-config/hosts/revoke", expected_version, environment,
+                                            actor_user_id, {"host": host})
+
+    async def _rfb_config_read(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            data = await self._call("GET", path, params=params)
+        except ValueError as error:
+            raise PersistenceError("Resposta inesperada da configuração da Receita") from error
+        if not isinstance(data, dict):
+            raise PersistenceError("Resposta inesperada da configuração da Receita")
+        return data
+
+    async def rfb_config_observed_hosts(self, environment: str) -> list[dict[str, Any]]:
+        """[{host, authorized, authorizable, waiting}] observados no ambiente (cru; o chamador revalida o host)."""
+        data = await self._rfb_config_read("/rfb-config/hosts/observed", {"environment": self._real(environment)})
+        hosts = data.get("hosts")
+        if not isinstance(hosts, list):
+            raise PersistenceError("Resposta inesperada da configuração da Receita")
+        return [item for item in hosts if isinstance(item, dict)]
+
+    async def rfb_config_pending(self) -> dict[str, Any]:
+        """{homologacao, producao}: jobs QUEUED + RUNNING por ambiente real."""
+        return await self._rfb_config_read("/rfb-config/pending")
+
+    async def rfb_config_history(self, before: int | None, limit: int) -> dict[str, Any]:
+        """{items, next}: versões decrescentes com o nome do autor; cursor `before` exclusivo."""
+        if before is not None and (type(before) is not int or not 1 <= before <= MAX_CONFIG_VERSION):
+            raise ValueError("Cursor de versão inválido")
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("Limite inválido")
+        params: dict[str, Any] = {"limit": limit}
+        if before is not None:
+            params["before"] = before
+        return await self._rfb_config_read("/rfb-config/history", params)
+
+    # ---- SPEC 06F-3 · eventos da Receita (RfbEvent, append-only). Só leitura; quem grava é a própria persistência. ----
+
+    async def rfb_events(self, filters: dict[str, Any], before: int | None, limit: int) -> dict[str, Any]:
+        """{items, next}: decrescente por id; `before` exclusivo. O chamador revalida cada item."""
+        if before is not None and (type(before) is not int or not 1 <= before <= MAX_CONFIG_VERSION):
+            raise ValueError("Cursor de evento inválido")
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("Limite inválido")
+        params: dict[str, Any] = {key: value for key, value in filters.items() if value is not None}
+        params["limit"] = limit
+        if before is not None:
+            params["before"] = before
+        try:
+            data = await self._call("GET", "/rfb-events", params=params)
+        except ValueError as error:  # corpo que não é JSON
+            raise PersistenceError("Resposta inesperada dos eventos") from error
+        if not isinstance(data, dict):
+            raise PersistenceError("Resposta inesperada dos eventos")
+        return data
+
+    async def rfb_audit(self, job_id: str | UUID, base_cnpj: str) -> dict[str, Any]:
+        """SPEC 06G: trilha de um job SYNC_FEED real desta raiz (id ascendente, até 200 + `truncated`). NotFound se o
+        job não for desta raiz, não for consulta ou for demo. O chamador revalida cada item."""
+        job_uuid = UUID(str(job_id))
+        try:
+            data = await self._call("GET", f"/rfb-audit/{job_uuid}", params={"baseCnpj": base_cnpj})
+        except ValueError as error:  # corpo que não é JSON
+            raise PersistenceError("Resposta inesperada da auditoria") from error
+        if not isinstance(data, dict):
+            raise PersistenceError("Resposta inesperada da auditoria")
+        return data
+
+    async def rfb_monitoring(self) -> dict[str, Any]:
+        """SPEC 06F-4: agregados de monitoramento (somente leitura). O chamador revalida o corpo inteiro."""
+        try:
+            data = await self._call("GET", "/rfb-monitoring")
+        except ValueError as error:  # corpo que não é JSON
+            raise PersistenceError("Resposta inesperada do monitoramento") from error
+        if not isinstance(data, dict):
+            raise PersistenceError("Resposta inesperada do monitoramento")
+        return data
 
 
 def get_persistence() -> Persistence:

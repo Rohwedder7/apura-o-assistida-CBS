@@ -7,6 +7,8 @@ import {
 import {
   finishPromotedJob, leaseHolds, lockJobForPromotion, promotedBatchId, promotionLeaseSchema, type PromotionLease,
 } from "./lease.js";
+import { correlationOf } from "./jobs.js";
+import { httpStatusSchema } from "./rfbEvents.js";
 
 // Locks transacionais por escopo (segundo argumento = hashtext do escopo). SOURCE_BATCH_LOCK e SAP_IMPORT_LOCK vêm
 // de coverage.ts.
@@ -46,6 +48,8 @@ const sourceBatchBody = {
     lease: promotionLeaseSchema,
     // SPEC 02C: declaração de cobertura calculada pela API; obrigatória quando os itens trazem fatos.
     coverage: coverageSchema,
+    // SPEC 06G: status do GET do arquivo; só vai ao evento CONSULTA_INGERIDA (fora do sha256 e da identidade).
+    httpStatus: httpStatusSchema,
     items: {
       type: "array", maxItems: SOURCE_BATCH_MAX_ITEMS,
       items: {
@@ -78,7 +82,7 @@ type ItemIn = FactItemIn;
 interface SourceBatchIn extends Scope {
   requestId: string; origin: string; sha256: string; schemaVersion: string; generatedAt: string;
   recordCount: number; rawRef?: string; rawBytes?: number; items?: ItemIn[]; lease?: PromotionLease;
-  coverage?: CoverageIn;
+  coverage?: CoverageIn; httpStatus?: number;
 }
 interface SapImportIn extends Scope { layoutVersion: string; sha256: string; rawRef?: string; rawBytes?: number }
 
@@ -175,6 +179,8 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
     const scope = { environment: body.environment, baseCnpj: body.baseCnpj, origin: body.origin };
     const identity = { environment_baseCnpj_origin_sha256: { ...scope, sha256: body.sha256 } };
 
+    // SPEC 06F-3: correlationId do cabeçalho (o worker repassa o do job) só para o evento de ingestão.
+    const correlation = correlationOf(request);
     const existing = async (tx: Prisma.TransactionClient) => {
       const found = await tx.sourceBatch.findUnique({ where: identity, select: batchSummary });
       return found ? withItemCount(found) : null;
@@ -217,7 +223,7 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
         const repeated = await existing(tx);
         if (repeated) {
           if (lease) {
-            await finishPromotedJob(tx, lease, repeated.id);
+            await finishPromotedJob(tx, lease, repeated.id, correlation, body.httpStatus ?? null);
             await tx.syncRequest.update({
               where: { id: body.requestId }, data: { errorCode: null, nextAttemptAt: null },
             });
@@ -251,7 +257,7 @@ export function registerBatchRoutes(server: FastifyInstance, prisma: PrismaClien
         }
         if (coverage && prepared) await writeFactsAndCoverage(tx, scope, created.id, facts, coverage, prepared);
         if (lease) {
-          await finishPromotedJob(tx, lease, created.id);
+          await finishPromotedJob(tx, lease, created.id, correlation, body.httpStatus ?? null);
           await tx.syncRequest.update({
             where: { id: body.requestId }, data: { errorCode: null, nextAttemptAt: null },
           });

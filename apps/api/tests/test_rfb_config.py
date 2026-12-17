@@ -152,7 +152,7 @@ class Reservations:
         self.count += 1
         return f"00000000-0000-4000-8000-{self.count:012d}"
 
-    async def resolve_rfb_token(self, reservation_id, outcome, holder):
+    async def resolve_rfb_token(self, reservation_id, outcome, holder, **http):
         return None
 
 
@@ -167,16 +167,14 @@ def make_worker(store, stub, tmp_path):
 
 
 def create(store, environment="homologacao", key="chave-06f", version=None, root="99900001"):
-    """Job nascido na versão `version` (nulo = 1). Até a 06F-1 gravar `configVersion` na criação, a versão é posta
-    direto no job do fake: é o que o claim da persistência devolverá ao worker (contrato do lado Python)."""
+    """Job nascido na versão `version` (nulo = 1). A versão é posta direto no job do fake (sem a conferência da
+    criação) para simular jobs pendentes de versões anteriores: é o que o claim da persistência devolve ao worker."""
     registration = run(store.create_sync(SyncCreateIn(environment=environment, credentialRef=REF, baseCnpj=root,
                                                       feed="DEBITOS", idempotencyKey=key)))
     store.jobs[registration.jobId]["configVersion"] = version
     return registration
 
 
-@pytest.mark.skip(reason="06F-1: SyncCreateIn.configVersion e Job.configVersion gravados pela persistência na "
-                         "criação (conferidos na transação que cria o job); ver Andamento da SPEC 06F")
 def test_api_records_the_config_version_when_the_job_is_created():
     store = FakeSyncStore()
     registration = run(store.create_sync(SyncCreateIn(environment="homologacao", credentialRef=REF,
@@ -476,4 +474,179 @@ def test_persistence_client_refuses_invalid_version_without_http(version):
     store = persistence_with(lambda request: calls.append(request))
     with pytest.raises(ValueError):
         run(store.rfb_config_version(version))
+    assert calls == []
+
+
+# ---- SPEC 06F-2 · caminhos por ambiente, hosts autorizados e credencial por ambiente no worker ----
+
+def test_production_edit_v2_to_v3_applies_only_to_new_production_jobs_while_qas_is_active(tmp_path):
+    """Com QAS ativo, o job PRD pendente segue /apuracao-cbs/v2; depois de editar PRD para v3, o antigo segue v2 e o
+    novo usa v3. Os dois gravam `producao`."""
+    store, stub = FakeSyncStore(), ReceitaStub()
+    store.add_config(activeEnvironment="producao", change="AMBIENTE", subjectEnvironment="producao")
+    old = create(store, environment="producao", key="prd-v2", version=2)
+    store.add_config(activeEnvironment="homologacao", change="AMBIENTE", subjectEnvironment="homologacao")
+    edited = run(store.rfb_config_set_paths(3, "producao", "/apuracao-cbs/v3", "/token", rfb_config_admin()))
+    assert edited["version"] == 4 and edited["activeEnvironment"] == "homologacao"
+    new = create(store, environment="producao", key="prd-v3", version=4, root="99900002")
+    worker = make_worker(store, stub, tmp_path)
+    assert run(worker.run_once()) == "aberta"
+    assert run(worker.run_once()) == "aberta"
+    assert stub.paths[:2] == ["/apuracao-cbs/v2/debitos/99900001", "/apuracao-cbs/v3/debitos/99900002"]
+    assert store.requests[old.requestId]["environment"] == store.requests[new.requestId]["environment"] == "producao"
+
+
+def rfb_config_admin():
+    from sync_fakes import SYNTHETIC_ADMIN
+    return SYNTHETIC_ADMIN
+
+
+def _to_host_wait(store, worker):
+    assert run(worker.run_once()) == "aberta"
+    store.advance(30)
+    assert run(worker.run_once()) == "consultada"
+    store.advance(60)
+    assert run(worker.run_once()) == "concluida"
+    assert run(worker.run_once()) == "aguarda_host"
+
+
+def test_authorizing_the_host_wakes_only_the_same_environment_and_host_and_revoking_stops_downloads(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    reg = create(store, version=1)
+    _to_host_wait(store, worker)
+    other = create(store, environment="producao", key="prd-host", root="99900002")
+    store.requests[other.requestId].update(state="CONCLUIDA", downloadHost=OBJECT_HOST)
+    store.jobs[other.jobId].update(errorCode="RFB_HOST_DOWNLOAD_NAO_CONFIRMADO",
+                                   nextAttemptAt=store.now + __import__("datetime").timedelta(seconds=900))
+    waiting_until = store.jobs[reg.jobId]["nextAttemptAt"]
+    assert waiting_until > store.now
+    version = store.config_versions[-1]["version"]
+    with pytest.raises(Exception) as refused:
+        run(store.rfb_config_authorize_host(version, "homologacao", "nunca-visto.sintetico.example", rfb_config_admin()))
+    assert getattr(refused.value, "code", None) == "HOST_NOT_OBSERVED"
+    run(store.rfb_config_authorize_host(version, "homologacao", OBJECT_HOST, rfb_config_admin()))
+    assert store.jobs[reg.jobId]["nextAttemptAt"] == store.now, "acordado na mesma escrita"
+    assert store.jobs[other.jobId]["nextAttemptAt"] > store.now, "outro ambiente continua esperando"
+    # Revogado antes do passo de download: volta a não baixar (lista vigente, zero GET ao objeto).
+    run(store.rfb_config_revoke_host(version + 1, "homologacao", OBJECT_HOST, rfb_config_admin()))
+    assert run(worker.run_once()) == "aguarda_host"
+    assert stub.object_gets == 0
+
+
+def test_revoked_credential_makes_zero_requests_even_with_a_cached_token(tmp_path):
+    """A referência deixou de estar ATIVA no ambiente do job: nenhum HTTP, nem com token em cache."""
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    reg = create(store, version=1)
+    assert run(worker.run_once()) == "aberta"
+    tokens, requests = stub.token_posts, len(stub.paths)
+    store.unusable_credentials.add(("homologacao", REF))
+    store.advance(30)
+    assert run(worker.run_once()) == "sem_token"
+    assert (stub.token_posts, len(stub.paths)) == (tokens, requests), "token em cache não foi usado"
+    job = store.jobs[reg.jobId]
+    assert job["errorCode"] == "RFB_CREDENCIAL_INDISPONIVEL" and job["state"] == "FAILED"
+    assert store.usable_checks[-1] == ("homologacao", REF)
+
+
+def test_revoked_credential_before_opening_is_a_local_rejection_without_http(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    reg = create(store, version=1)
+    store.unusable_credentials.add(("homologacao", REF))
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "sem_token"
+    assert store.requests[reg.requestId]["state"] == "ERRO"
+    assert store.requests[reg.requestId]["errorCode"] == "RFB_CREDENCIAL_INDISPONIVEL"
+    assert stub.token_posts == stub.open_posts == 0 and store.reservations == []
+
+
+def test_production_revoked_with_the_same_reference_active_in_qas_never_asks_for_a_production_token(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    store.unusable_credentials.add(("producao", REF))
+    prd = create(store, environment="producao", key="prd-revogada")
+    worker = make_worker(store, stub, tmp_path)
+    assert run(worker.run_once()) == "sem_token"
+    assert stub.token_posts == 0 and stub.prefixes == []
+    assert store.requests[prd.requestId]["errorCode"] == "RFB_CREDENCIAL_INDISPONIVEL"
+    create(store, key="qas-ativa", root="99900002")
+    assert run(worker.run_once()) == "aberta"
+    assert stub.prefixes == ["prr"], "a QAS com a mesma referência segue funcionando"
+
+
+def test_credential_check_down_is_retryable_and_makes_zero_requests(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    reg = create(store, version=1)
+    store.credential_check_down = True
+    assert run(make_worker(store, stub, tmp_path).run_once()) == "sem_token"
+    job = store.jobs[reg.jobId]
+    assert job["state"] == "QUEUED" and job["retryable"] is True and job["errorCode"] == "SERVICE_UNAVAILABLE"
+    assert store.requests[reg.requestId]["state"] == "SOLICITADA"
+    assert stub.token_posts == stub.open_posts == 0
+
+
+def test_connection_test_with_revoked_credential_or_check_down_makes_zero_requests(tmp_path):
+    store, stub = FakeSyncStore(), ReceitaStub()
+    worker = make_worker(store, stub, tmp_path)
+    revoked = store.add_token_test(REF, environment="homologacao")
+    store.unusable_credentials.add(("homologacao", REF))
+    assert run(worker.run_once()) == "teste_falhou"
+    assert store.jobs[revoked]["result"] == {"codigo": "RFB_CREDENCIAL_INDISPONIVEL"}
+    store.unusable_credentials.clear()
+    down = store.add_token_test(REF, environment="homologacao")
+    store.credential_check_down = True
+    assert run(worker.run_once()) == "teste_adiado"
+    assert store.jobs[down]["errorCode"] == "SERVICE_UNAVAILABLE"
+    assert stub.token_posts == 0
+
+
+def test_persistence_client_06f2_routes_and_codes():
+    """Contrato Python das rotas internas da 06F-2: corpo enviado, 422 com código estável e `usable` estrito."""
+    import json
+
+    import httpx
+
+    from cbs.persistence import Conflict, Rejected
+
+    seen = []
+    answers = {
+        "/internal/v1/rfb-config/paths": httpx.Response(422, json={"code": "PATH_INVALID", "correlationId": "c"}),
+        "/internal/v1/rfb-config/hosts/authorize": httpx.Response(409, json={"code": "HOST_LIMIT"}),
+        "/internal/v1/rfb-config/hosts/revoke": httpx.Response(200, json=snapshot(version=2)),
+        "/internal/v1/rfb-credentials/usable": httpx.Response(200, json={"usable": "sim"}),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content) if request.content else
+                     dict(request.url.params)))
+        return answers[request.url.path]
+
+    store = persistence_with(handler)
+    admin = "00000000-0000-4000-8000-00000000ad01"
+    with pytest.raises(Rejected) as rejected:
+        run(store.rfb_config_set_paths(1, "producao", "/apuracao-cbs/v3", "/token", admin))
+    assert rejected.value.code == "PATH_INVALID"
+    with pytest.raises(Conflict) as conflict:
+        run(store.rfb_config_authorize_host(1, "homologacao", "objetos.sintetico.example", admin))
+    assert conflict.value.code == "HOST_LIMIT"
+    assert run(store.rfb_config_revoke_host(1, "homologacao", "objetos.sintetico.example", admin))["version"] == 2
+    with pytest.raises(PersistenceError):
+        run(store.rfb_credential_usable("producao", REF))
+    assert seen == [
+        ("POST", "/internal/v1/rfb-config/paths", {"expectedVersion": 1, "environment": "producao",
+                                                   "actorUserId": admin, "apiPath": "/apuracao-cbs/v3",
+                                                   "tokenPath": "/token"}),
+        ("POST", "/internal/v1/rfb-config/hosts/authorize", {"expectedVersion": 1, "environment": "homologacao",
+                                                             "actorUserId": admin,
+                                                             "host": "objetos.sintetico.example"}),
+        ("POST", "/internal/v1/rfb-config/hosts/revoke", {"expectedVersion": 1, "environment": "homologacao",
+                                                          "actorUserId": admin, "host": "objetos.sintetico.example"}),
+        ("GET", "/internal/v1/rfb-credentials/usable", {"environment": "producao", "credentialRef": REF}),
+    ]
+    calls = []
+    offline = persistence_with(lambda request: calls.append(request))
+    for call in (lambda: offline.rfb_credential_usable("demo", REF),
+                 lambda: offline.rfb_config_set_paths(0, "producao", "/apuracao-cbs/v3", "/token", admin),
+                 lambda: offline.rfb_config_history(None, 51), lambda: offline.active_rfb_credential(admin, "demo")):
+        with pytest.raises(ValueError):
+            run(call())
     assert calls == []

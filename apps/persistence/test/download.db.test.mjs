@@ -144,7 +144,8 @@ describe("D4 outcomes de download (origem CONCLUIDA)", () => {
     assert.deepEqual([job.state, job.step, job.leaseOwner], ["QUEUED", "AGUARDA_DOWNLOAD", null]);
     assert.ok(job.nextIn > 58 && job.nextIn <= 60.5, `atraso mínimo 60 s: ${job.nextIn}`);
     assert.equal(job.attempts, before.attempts - 1, "reagendamento planejado não consome tentativa");
-    assert.deepEqual(job.checkpoint, { polls: 0, downloadTries: 1 });
+    // DOWNLOAD_RETRY (fora a espera de host) também conta falha seguida (limite de 4).
+    assert.deepEqual(job.checkpoint, { polls: 0, falhas: 1, downloadTries: 1 });
     assert.equal(job.errorCode, "ARQUIVO_TRUNCADO");
 
     await makeDue(pg, url, sync.jobId);
@@ -153,7 +154,7 @@ describe("D4 outcomes de download (origem CONCLUIDA)", () => {
     assert.equal(second.statusCode, 200, second.body);
     job = await jobRow(sync.jobId);
     assert.ok(job.nextIn > 898 && job.nextIn <= 900.5, `atraso máximo 900 s: ${job.nextIn}`);
-    assert.deepEqual(job.checkpoint, { polls: 0, downloadTries: 2 });
+    assert.deepEqual(job.checkpoint, { polls: 0, falhas: 2, downloadTries: 2 });
     assert.equal((await syncRow(sync.requestId)).state, "CONCLUIDA");
   });
 

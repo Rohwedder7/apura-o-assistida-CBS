@@ -1,7 +1,14 @@
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeZone: "America/Sao_Paulo" });
 
+const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
+
 export function formatDate(iso: string): string {
   return date.format(new Date(iso));
+}
+
+/** Data e hora no fuso de Brasília (America/Sao_Paulo), independente do fuso da máquina. */
+export function formatDateTime(iso: string): string {
+  return dateTime.format(new Date(iso));
 }
 
 /** CNPJ é texto (pode ser alfanumérico). Aqui só se remove a máscara e se confere o formato. */

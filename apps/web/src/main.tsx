@@ -21,6 +21,7 @@ const PAGES: Record<PageId, ComponentType> = {
   receita: lazy(() => import("@/pages/receita")),
   empresas: lazy(() => import("@/pages/settings/companies")),
   chaves: lazy(() => import("@/pages/settings/api-keys")),
+  conexao: lazy(() => import("@/pages/settings/receita")),
   usuarios: lazy(() => import("@/pages/settings/users")),
   sistema: lazy(() => import("@/pages/settings/system")),
 };

@@ -11,6 +11,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from cbs.jobs import public_error, safe_correlation
+from cbs.observability import set_correlation
 
 V1_PREFIX = "/api/v1/"
 STATUS_CODES = {
@@ -27,6 +28,8 @@ def assign_correlation(request: Request) -> str:
     """Aceita X-Correlation-Id no formato ^[A-Za-z0-9._:-]{1,64}$; senão gera um UUID. Guarda no escopo."""
     value = safe_correlation(request.headers.get("x-correlation-id")) or str(uuid.uuid4())
     request.state.correlation_id = value
+    # SPEC 06F-3: o mesmo id segue para a persistência (Persistence._call) e para os eventos e logs da requisição.
+    set_correlation(value)
     return value
 
 

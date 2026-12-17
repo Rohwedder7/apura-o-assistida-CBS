@@ -42,15 +42,21 @@ HOST = re.compile(r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9]
 
 
 class DownloadFailure(Exception):
-    def __init__(self, code: str, retryable: bool | None = None):
+    """SPEC 06G: `http_status` = status da última resposta (None sem resposta); `motivo` fechado (cbs.rfb_http)."""
+
+    def __init__(self, code: str, retryable: bool | None = None, *, http_status: int | None = None,
+                 motivo: str | None = None):
         super().__init__(code)
         self.code = code
         self.retryable = code in RETRYABLE_CODES if retryable is None else retryable
+        self.http_status = http_status
+        self.motivo = motivo
 
 
 class RfbDownloadError(DownloadFailure):
-    def __init__(self, code: str, *, not_found: bool = False, retryable: bool = True):
-        super().__init__(code, retryable)
+    def __init__(self, code: str, *, not_found: bool = False, retryable: bool = True, http_status: int | None = None,
+                 motivo: str | None = None):
+        super().__init__(code, retryable, http_status=http_status, motivo=motivo)
         self.not_found = not_found
 
 
@@ -58,6 +64,8 @@ class RfbDownloadError(DownloadFailure):
 class DownloadLink:
     url: str = field(repr=False)
     expires_at: datetime | None = field(repr=False)
+    # SPEC 06G: status da resposta que trouxe o link (só o número; a URL assinada nunca sai daqui).
+    http_status: int | None = field(default=None, repr=False)
 
 
 Resolver = Callable[[str], Sequence[str]]
@@ -161,33 +169,38 @@ class ObjectDownloader:
                     async with client.stream(
                         "GET", url, headers={"Accept-Encoding": "identity"},
                     ) as response:
+                        # SPEC 06G: armazenamento respondeu sem 200 = OBJETO_HTTP com o status; 200 vai junto às
+                        # recusas do conteúdo. Só o número, nunca a URL assinada ou o corpo.
+                        status = response.status_code
                         if response.is_redirect:
-                            raise DownloadFailure("DESTINO_INVALIDO")
-                        if response.status_code in (401, 403):
-                            raise DownloadFailure("RFB_NAO_AUTORIZADO")
-                        if response.status_code != 200:
-                            raise DownloadFailure("RFB_OBJETO_INDISPONIVEL")
+                            raise DownloadFailure("DESTINO_INVALIDO", http_status=status, motivo="OBJETO_HTTP")
+                        if status in (401, 403):
+                            raise DownloadFailure("RFB_NAO_AUTORIZADO", http_status=status, motivo="OBJETO_HTTP")
+                        if status != 200:
+                            raise DownloadFailure("RFB_OBJETO_INDISPONIVEL", http_status=status, motivo="OBJETO_HTTP")
                         if response.headers.get("content-encoding"):
-                            raise DownloadFailure("ARQUIVO_CODIFICACAO_INVALIDA")
+                            raise DownloadFailure("ARQUIVO_CODIFICACAO_INVALIDA", http_status=status)
                         declared = response.headers.get("content-length")
                         if declared is not None:
                             try:
                                 expected = int(declared)
                             except ValueError as error:
-                                raise DownloadFailure("ARQUIVO_TRUNCADO") from error
+                                raise DownloadFailure("ARQUIVO_TRUNCADO", http_status=status) from error
                             if expected > self.max_bytes:
-                                raise DownloadFailure("ARQUIVO_GRANDE_DEMAIS")
+                                raise DownloadFailure("ARQUIVO_GRANDE_DEMAIS", http_status=status)
                         else:
                             expected = None
                         body = bytearray()
                         async for chunk in response.aiter_bytes():
                             if len(body) + len(chunk) > self.max_bytes:
-                                raise DownloadFailure("ARQUIVO_GRANDE_DEMAIS")
+                                raise DownloadFailure("ARQUIVO_GRANDE_DEMAIS", http_status=status)
                             body.extend(chunk)
                         if expected is not None and len(body) != expected:
-                            raise DownloadFailure("ARQUIVO_TRUNCADO")
+                            raise DownloadFailure("ARQUIVO_TRUNCADO", http_status=status)
                         return bytes(body)
         except DownloadFailure:
             raise
-        except (TimeoutError, httpx.TimeoutException, httpx.HTTPError) as error:
-            raise DownloadFailure("RFB_OBJETO_INDISPONIVEL") from error
+        except (TimeoutError, httpx.TimeoutException) as error:
+            raise DownloadFailure("RFB_OBJETO_INDISPONIVEL", motivo="TIMEOUT") from error
+        except httpx.HTTPError as error:
+            raise DownloadFailure("RFB_OBJETO_INDISPONIVEL", motivo="TRANSPORTE") from error

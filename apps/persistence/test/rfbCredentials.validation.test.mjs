@@ -34,7 +34,8 @@ describe("POST /internal/v1/rfb-credentials/reservations", () => {
   });
 
   for (const [name, body] of [
-    ["ambiente homologacao", reservation({ environment: "homologacao" })],
+    // SPEC 06F-2: homologacao passou a ser aceito (credencial por ambiente); só os dois ambientes reais.
+    ["ambiente qas (sigla, não o ambiente)", reservation({ environment: "QAS" })],
     ["ambiente demo", reservation({ environment: "demo" })],
     ["referência fora do formato", reservation({ credentialRef: "cred-sintetica-01" })],
     ["referência com maiúscula", reservation({ credentialRef: `rfb-${"A".repeat(32)}` })],
@@ -69,6 +70,16 @@ describe("POST /internal/v1/rfb-credentials/reservations", () => {
     assert.equal((await call("GET", `/internal/v1/rfb-credentials/active?companyId=${COMPANY}&environment=demo`)).statusCode, 400);
     assert.equal((await call("GET", "/internal/v1/rfb-credentials/active?companyId=x&environment=producao")).statusCode, 400);
   });
+});
+
+describe("SPEC 06F-2 · GET /internal/v1/rfb-credentials/usable", () => {
+  for (const query of [`environment=demo&credentialRef=${REF}`, "environment=producao&credentialRef=rfb-curto",
+    `credentialRef=${REF}`, "environment=producao"]) {
+    test(`fora do contrato = 400 sem tocar o banco: ${query}`, async () => {
+      const response = await call("GET", `/internal/v1/rfb-credentials/usable?${query}`);
+      assert.equal(response.statusCode, 400, response.body);
+    });
+  }
 });
 
 describe("SPEC 06D · cadastro de chave de API removido", () => {

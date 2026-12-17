@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -25,6 +26,8 @@ from pydantic import (
 )
 
 from cbs.batches import BaseCnpj, Environment, Sha256
+from cbs.observability import log_event
+from cbs.rfb_http import HttpStatus, Motivo
 
 logger = logging.getLogger("cbs.jobs")
 
@@ -117,6 +120,10 @@ class _Strict(BaseModel):
         return _without_top_level_none(self.model_dump(mode="json"))
 
 
+# SPEC 06F-1: versão de RfbConfigVersion (int4 positivo, igual a rfb_config.MAX_VERSION).
+ConfigVersion = Annotated[StrictInt, Field(ge=1, le=2_147_483_647)]
+
+
 class JobEnqueueIn(_Strict):
     kind: JobKind
     environment: Environment
@@ -125,6 +132,12 @@ class JobEnqueueIn(_Strict):
     payload_: JsonObject = Field(alias="payload")
     syncRequestId: UUID | None = None
     correlationId: CorrelationId | None = None
+    # SPEC 06F-1: versão vigente da configuração da Receita, conferida pela persistência na transação que cria o job
+    # (409 CONFIG_DESATUALIZADA); fora do payloadHash.
+    configVersion: ConfigVersion | None = None
+    # SPEC 06F-3: ADMIN que pediu, sempre `admin.id` do servidor (nunca do corpo do navegador); só vai ao evento,
+    # fora do payloadHash.
+    actorUserId: UUID | None = None
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
@@ -177,6 +190,11 @@ class CompleteIn(_Strict):
 class FailIn(_Strict):
     errorCode: ErrorCode
     retryable: StrictBool
+    # SPEC 06G: código HTTP da última resposta e motivo (só vão ao evento JOB_ADIADO/JOB_FALHOU).
+    httpStatus: HttpStatus | None = None
+    motivo: Motivo | None = None
+    # Só SYNC_FEED retentável: espera do orçamento de token (não conta falha nem tentativa; mínimo 30 s, teto 1 dia).
+    adiarAte: AwareDatetime | None = None
 
 
 class _Out(BaseModel):
@@ -254,7 +272,13 @@ ERROR_MESSAGES: dict[str, str] = {
     # SPEC 02D · erros HTTP publicados e token real (ADR 013).
     "RFB_ACESSO_NEGADO": "A Receita negou o acesso a este recurso para a credencial configurada.",
     "RFB_LIMITE_REQUISICOES": "A Receita limitou temporariamente as requisições. A consulta será retomada.",
-    "RFB_TOKEN_COTA_ESGOTADA": "O limite de tokens da Receita nesta hora foi atingido. A consulta será retomada.",
+    "RFB_TOKEN_COTA_ESGOTADA": "O limite de tokens da Receita nesta hora foi atingido. Aguarde a liberação.",
+    # Limite de falhas seguidas por consulta (autorizado pelo usuário): encerra sem retomada automática.
+    "RFB_TENTATIVAS_ESGOTADAS": (
+        "A consulta foi encerrada após 4 falhas seguidas. Nada mais será tentado automaticamente. Confira a auditoria "
+        "antes de pedir de novo."),
+    "RFB_TOKEN_COTA_ENCERRADA": (
+        "O limite de 2 tokens por hora da Receita foi atingido e a consulta foi encerrada sem ser enviada."),
     "RFB_TOKEN_RENOVACAO_EM_CURSO": "Outra renovação de token está em andamento. A consulta será retomada.",
     "RFB_TOKEN_INDISPONIVEL": "Não foi possível obter o token da Receita agora. A consulta será retomada.",
     "RFB_TOKEN_RECUSADO": "A Receita recusou a credencial configurada. Verifique a credencial com o suporte.",
@@ -326,7 +350,9 @@ ERROR_MESSAGES: dict[str, str] = {
     "COFRE_NAO_CONFIGURADO": "O cofre de credenciais não está configurado nesta instalação.",
     "MODO_REAL_DESLIGADO": "A consulta real à Receita está desligada nesta instalação.",
     "SEM_CREDENCIAL": "Cadastre a credencial da Receita desta empresa antes de testar ou consultar.",
-    "CONFIRMACAO_DIVERGENTE": "A raiz digitada não confere com a raiz da empresa selecionada.",
+    "CONFIRMACAO_DIVERGENTE": (
+        "A confirmação digitada não confere: informe a raiz da empresa selecionada ou a sigla do ambiente (QAS ou "
+        "PRD)."),
     "CONFIRMACAO_EXPIRADA": (
         "A confirmação venceu antes de o worker começar (mais de 15 minutos). Nada foi enviado à Receita; "
         "confirme de novo."),
@@ -335,6 +361,21 @@ ERROR_MESSAGES: dict[str, str] = {
     "CONSULTA_NAO_ENCONTRADA": "Consulta não encontrada para esta empresa.",
     "RFB_COFRE_INDISPONIVEL": "O cofre de credenciais não respondeu. A consulta será retomada.",
     # SPEC 06F · configuração da Receita (ambiente e endereços) lida do banco a cada passo do worker.
+    "CONFIG_DESATUALIZADA": (
+        "A configuração da Receita mudou desde a sua leitura. Recarregue a página e confira o ambiente antes de "
+        "repetir."),
+    "CONFIG_INDISPONIVEL": "A configuração da Receita não pôde ser lida agora. Nada foi alterado; tente novamente.",
+    # SPEC 06F-2 · endereços, hosts de download e credencial por ambiente.
+    "AMBIENTE_ALTERADO": (
+        "O ambiente ativo da Receita mudou desde a sua leitura. Nada foi enviado; recarregue a página e confira o "
+        "ambiente antes de repetir."),
+    "CAMINHO_INVALIDO": (
+        "Caminho fora do padrão permitido para este ambiente. Informe só o caminho (por exemplo /apuracao-cbs/v2 ou "
+        "/token), sem host, consulta ou caracteres especiais."),
+    "HOST_NAO_OBSERVADO": (
+        "Só é possível autorizar um host de download já informado pela Receita neste ambiente, sem IP, porta ou "
+        "sufixo interno."),
+    "LIMITE_HOSTS": "Este ambiente já tem o máximo de 16 hosts de download autorizados. Revogue um antes de autorizar.",
     "RFB_CONFIG_INDISPONIVEL": (
         "A configuração da Receita não pôde ser lida ou está fora do padrão. Nada foi enviado à Receita; a consulta "
         "será retomada."),
@@ -367,8 +408,11 @@ def public_error(code: str, correlation_id: str | None) -> PublicJobError:
 
 def log_job_failure(operation: str, job_id: str | UUID | None, code: str, correlation_id: str | None) -> None:
     """Contexto técnico sem payload, chave de idempotência, token ou mensagem do serviço."""
-    logger.warning(
-        "job_operation_failed operation=%s job=%s code=%s correlationId=%s",
-        operation, str(UUID(str(job_id))) if job_id is not None else "-",
-        code if CODE.fullmatch(code) else "UNKNOWN", safe_correlation(correlation_id) or "-",
-    )
+    # SPEC 06F-3: JSON com lista permitida; correlationId da resposta ou, sem ele, o do contexto.
+    fields: dict[str, Any] = {"operation": operation, "code": code if CODE.fullmatch(code) else "UNKNOWN"}
+    if job_id is not None:
+        fields["job"] = str(UUID(str(job_id)))
+    correlation = safe_correlation(correlation_id)
+    if correlation is not None:
+        fields["correlationId"] = correlation
+    log_event(logger, logging.WARNING, "job_operation_failed", **fields)

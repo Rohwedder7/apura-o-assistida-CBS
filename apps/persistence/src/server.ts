@@ -62,6 +62,24 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         select: { id: true, companyId: true, environment: true, credentialRef: true, clientIdLast4: true, state: true },
       });
       await prisma.syncRequest.findFirst({ select: { id: true, downloadHost: true } });
+      // SPEC 06F-1: configuração da Receita e versão fixada no job (migration 202612150001).
+      await prisma.rfbConfigVersion.findFirst({
+        select: {
+          version: true, activeEnvironment: true, homologacaoApiPath: true, producaoApiPath: true,
+          homologacaoDownloadHosts: true, change: true, actorUserId: true, subjectEnvironment: true, subjectHost: true,
+        },
+      });
+      await prisma.job.findFirst({ select: { id: true, configVersion: true } });
+      // SPEC 06F-3: eventos da Receita (migration 202612170001).
+      await prisma.rfbEvent.findFirst({
+        select: {
+          id: true, ocorridoEm: true, correlationId: true, origem: true, tipo: true, ambiente: true, versaoConfig: true,
+          jobId: true, empresaId: true, atorId: true, codigo: true, resultado: true, duracaoMs: true,
+          // SPEC 06G: código HTTP e motivo (migration 202612180001).
+          httpStatus: true, motivo: true,
+        },
+      });
+      await prisma.syncRequest.findFirst({ select: { id: true, configVersion: true } });
       // SPEC 05I: procedência persistida do lote (migration 202612090001).
       await prisma.sourceBatch.findFirst({ select: { id: true, procedencia: true } });
       await prisma.sourceBatchItem.findFirst({ select: { id: true, itemKey: true, amount: true } });

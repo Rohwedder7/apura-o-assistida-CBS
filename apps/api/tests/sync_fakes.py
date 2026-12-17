@@ -5,8 +5,17 @@ controlado pelo teste (`advance`). Somente dados sintéticos.
 
 SPEC 06F: também espelha a leitura da configuração da Receita (`GET /internal/v1/rfb-config/current` e
 `/versions/{v}`): `config_versions` é a tabela append-only `RfbConfigVersion` (seed v1), `add_config` grava uma versão
-nova e `config_down` simula a persistência fora. `configVersion` do job (nulo = 1) é posto direto no fake até a
-06F-1 gravá-lo na criação.
+nova e `config_down` simula a persistência fora. SPEC 06F-1: a criação grava `configVersion` (nulo = 1) na solicitação
+e no job e, quando informada, confere-a contra a vigente depois da repetição idempotente (409 CONFIG_DESATUALIZADA);
+`rfb_config_set_environment` espelha `POST /internal/v1/rfb-config/environment`.
+
+Limite de 4 falhas seguidas (Job.checkpoint.falhas, igual a jobs.ts/syncs.ts): conta fail retentável, lease vencido
+retomado, DOWNLOAD_RETRY (exceto espera de host), RATE_LIMITED e POLLED com 429; zera em OPENED, POLLED sem 429 e
+SITUACAO_CONCLUIDA; `adiar_ate` não conta. Na 4ª o job termina FAILED e a solicitação é encerrada (`_encerrar`).
+
+SPEC 06F-2: espelha as escritas de caminhos e hosts (mesma regra de `appendVersion`: versão base, sem mudança = a
+vigente, wake dos jobs do mesmo ambiente e host), os hosts observados, os pendentes, o histórico e
+`GET /internal/v1/rfb-credentials/usable` (`unusable_credentials` e `credential_check_down`).
 """
 import copy
 import hashlib
@@ -17,7 +26,8 @@ from typing import Any
 from cbs.batches import BatchRegistration, SourceBatchIn
 from cbs.coverage import Declaration
 from cbs.jobs import ClaimedJob, JobLease
-from cbs.persistence import Conflict, NotFound, Persistence, PersistenceError, QuotaExhausted
+from cbs.persistence import Conflict, NotFound, Persistence, PersistenceError, QuotaExhausted, Rejected
+from cbs.rfb_config import HOST_NOT_CONFIRMED, MAX_HOSTS, valid_api_path, valid_download_host, valid_token_path
 from cbs.syncs import OpenIntent, QuotaView, SyncCreateIn, SyncRegistration, SyncView, TransitionIn
 
 # Seed v1 da migration 202612150001 (SPEC 06F): QAS ativo, caminhos padrão da 06E e nenhum host autorizado.
@@ -42,8 +52,28 @@ TRANSITIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+MAX_FALHAS = 4
+ESGOTADAS = "RFB_TENTATIVAS_ESGOTADAS"
+OPEN_STATES = ("SOLICITADA", "COTA_ESGOTADA", "PENDENTE", "EM_PROCESSAMENTO")
+
+
 def clamp(seconds: int) -> int:
     return min(max(seconds, 30), 300)
+
+
+def falhas_of(job: dict[str, Any]) -> int:
+    value = (job.get("checkpoint") or {}).get("falhas", 0)
+    return value if type(value) is int and value >= 0 else 0
+
+
+def set_falhas(job: dict[str, Any], value: int | None) -> None:
+    """None = zera (remove a chave)."""
+    checkpoint = dict(job.get("checkpoint") or {})
+    if value is None:
+        checkpoint.pop("falhas", None)
+    else:
+        checkpoint["falhas"] = value
+    job["checkpoint"] = checkpoint
 
 
 class FakeSyncStore(Persistence):
@@ -66,6 +96,15 @@ class FakeSyncStore(Persistence):
         self.config_down = False
         self.config_reads: list[int | None] = []
         self.claim_environments: list[tuple[tuple[str, ...], str | None]] = []
+        # SPEC 06F-2: credencial utilizável por (ambiente, referência); padrão = utilizável.
+        self.unusable_credentials: set[tuple[str, str]] = set()
+        self.credential_check_down = False
+        self.usable_checks: list[tuple[str, str]] = []
+        self.user_names: dict[str, str] = {SYNTHETIC_ADMIN: "Admin sintético"}
+        # SPEC 06G: o que o worker enviou (transições, falhas e status do lote) para conferir HTTP e motivo.
+        self.transitions: list[TransitionIn] = []
+        self.fails: list[dict[str, Any]] = []
+        self.batch_http: list[int | None] = []
 
     # ---- configuração da Receita (SPEC 06F) ----
 
@@ -78,6 +117,129 @@ class FakeSyncStore(Persistence):
         row["createdAt"] = self.now.isoformat().replace("+00:00", "Z")
         self.config_versions.append(row)
         return row
+
+    def assert_current_config(self, version: int | None, environment: str) -> None:
+        """Mesma regra de rfbConfig.assertCurrentConfig: versão vigente e ambiente ativo, senão CONFIG_DESATUALIZADA."""
+        if version is None:
+            return
+        current = self.config_versions[-1]
+        if current["version"] != version or current["activeEnvironment"] != environment:
+            raise Conflict("CONFIG_DESATUALIZADA")
+
+    async def rfb_config_set_environment(self, expected_version: int, environment: str, actor_user_id: str
+                                         ) -> dict[str, Any]:
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        current = self.config_versions[-1]
+        if current["version"] != expected_version:
+            raise Conflict("CONFIG_DESATUALIZADA")
+        if current["activeEnvironment"] == environment:
+            return copy.deepcopy(current)
+        return copy.deepcopy(self.add_config(activeEnvironment=environment, change="AMBIENTE",
+                                             subjectEnvironment=environment, actorUserId=actor_user_id))
+
+    async def _config_write(self, expected_version: int, plan: Any, after: Any = None) -> dict[str, Any]:
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        current = self.config_versions[-1]
+        if current["version"] != expected_version:
+            raise Conflict("CONFIG_DESATUALIZADA")
+        patch = plan(current)
+        if patch is None:
+            return copy.deepcopy(current)
+        row = self.add_config(**patch)
+        if after is not None:
+            after()
+        return copy.deepcopy(row)
+
+    async def rfb_config_set_paths(self, expected_version: int, environment: str, api_path: str, token_path: str,
+                                   actor_user_id: str) -> dict[str, Any]:
+        if not valid_api_path(environment, api_path) or not valid_token_path(token_path):
+            raise Rejected("PATH_INVALID")
+
+        def plan(current: dict[str, Any]) -> dict[str, Any] | None:
+            if current[f"{environment}ApiPath"] == api_path and current[f"{environment}TokenPath"] == token_path:
+                return None
+            return {f"{environment}ApiPath": api_path, f"{environment}TokenPath": token_path, "change": "ENDERECOS",
+                    "subjectEnvironment": environment, "actorUserId": actor_user_id}
+        return await self._config_write(expected_version, plan)
+
+    def _observed(self, environment: str) -> set[str]:
+        return {r["downloadHost"] for r in self.requests.values()
+                if r["environment"] == environment and r.get("downloadHost")}
+
+    def _waiting(self, environment: str, host: str) -> list[dict[str, Any]]:
+        return [job for job in self.jobs.values()
+                if job["environment"] == environment and job["state"] == "QUEUED"
+                and job.get("errorCode") == HOST_NOT_CONFIRMED
+                and self.requests[job["syncRequestId"]].get("downloadHost") == host]
+
+    async def rfb_config_authorize_host(self, expected_version: int, environment: str, host: str,
+                                        actor_user_id: str) -> dict[str, Any]:
+        if not valid_download_host(host):
+            raise Rejected("HOST_NOT_OBSERVED")
+        key = f"{environment}DownloadHosts"
+
+        def plan(current: dict[str, Any]) -> dict[str, Any] | None:
+            if host in current[key]:
+                return None
+            if host not in self._observed(environment):
+                raise Rejected("HOST_NOT_OBSERVED")
+            if len(current[key]) >= MAX_HOSTS:
+                raise Conflict("HOST_LIMIT")
+            return {key: sorted([*current[key], host]), "change": "HOST_AUTORIZADO",
+                    "subjectEnvironment": environment, "subjectHost": host, "actorUserId": actor_user_id}
+
+        def wake() -> None:
+            for job in self._waiting(environment, host):
+                job["nextAttemptAt"] = self.now
+                self.requests[job["syncRequestId"]]["nextAttemptAt"] = self.now
+        return await self._config_write(expected_version, plan, wake)
+
+    async def rfb_config_revoke_host(self, expected_version: int, environment: str, host: str,
+                                     actor_user_id: str) -> dict[str, Any]:
+        key = f"{environment}DownloadHosts"
+
+        def plan(current: dict[str, Any]) -> dict[str, Any] | None:
+            if host not in current[key]:
+                return None
+            return {key: [item for item in current[key] if item != host], "change": "HOST_REVOGADO",
+                    "subjectEnvironment": environment, "subjectHost": host, "actorUserId": actor_user_id}
+        return await self._config_write(expected_version, plan)
+
+    async def rfb_config_observed_hosts(self, environment: str) -> list[dict[str, Any]]:
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        authorized = self.config_versions[-1][f"{environment}DownloadHosts"]
+        hosts = sorted(self._observed(environment) | set(authorized))
+        return [{"host": host, "authorized": host in authorized, "authorizable": valid_download_host(host),
+                 "waiting": len(self._waiting(environment, host))} for host in hosts]
+
+    async def rfb_config_pending(self) -> dict[str, Any]:
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        counts = {"homologacao": 0, "producao": 0}
+        for job in self.jobs.values():
+            if job["state"] in ("QUEUED", "RUNNING") and job["environment"] in counts:
+                counts[job["environment"]] += 1
+        return counts
+
+    async def rfb_config_history(self, before: int | None, limit: int) -> dict[str, Any]:
+        if self.config_down:
+            raise PersistenceError("Persistência indisponível")
+        rows = [row for row in reversed(self.config_versions) if before is None or row["version"] < before]
+        page = rows[:limit]
+        items = [{"version": row["version"], "createdAt": row["createdAt"], "change": row["change"],
+                  "activeEnvironment": row["activeEnvironment"], "subjectEnvironment": row["subjectEnvironment"],
+                  "subjectHost": row["subjectHost"], "actorName": self.user_names.get(row["actorUserId"] or "")}
+                 for row in page]
+        return {"items": items, "next": page[-1]["version"] if len(rows) > limit else None}
+
+    async def rfb_credential_usable(self, environment: str, credential_ref: str) -> bool:
+        self.usable_checks.append((environment, credential_ref))
+        if self.credential_check_down:
+            raise PersistenceError("Persistência indisponível")
+        return (environment, credential_ref) not in self.unusable_credentials
 
     async def rfb_config_current(self) -> dict[str, Any]:
         self.config_reads.append(None)
@@ -140,6 +302,7 @@ class FakeSyncStore(Persistence):
                 raise Conflict("IDEMPOTENCY_CONFLICT")
             return SyncRegistration(requestId=found["id"], jobId=self.job_of(found["id"])["id"], state=found["state"],
                                     created=False)
+        self.assert_current_config(body.configVersion, body.environment)
         candidate = {"environment": body.environment, "credentialRef": body.credentialRef, "feed": body.feed}
         pending = sum(1 for r in self.requests.values() if r["state"] == "SOLICITADA"
                       and all(r[k] == v for k, v in candidate.items()))
@@ -151,6 +314,7 @@ class FakeSyncStore(Persistence):
             "id": request_id, **candidate, "baseCnpj": body.baseCnpj, "idempotencyKey": body.idempotencyKey,
             "state": "SOLICITADA", "ticket": None, "etaSeconds": None, "errorCode": None, "remoteOpenedAt": None,
             "concludedAt": None, "nextAttemptAt": self.now, "updatedAt": self.now, "remoteErrorCode": None,
+            "configVersion": body.configVersion,
         }
         self.jobs[job_id] = {
             "id": job_id, "kind": "SYNC_FEED", "environment": body.environment, "baseCnpj": body.baseCnpj,
@@ -159,7 +323,7 @@ class FakeSyncStore(Persistence):
             "attempts": 0, "maxAttempts": 64, "nextAttemptAt": self.now, "leaseOwner": None, "leaseUntil": None,
             "step": None, "checkpoint": None, "stagingSha256": None, "result": None, "errorCode": None,
             "retryable": None, "finishedAt": None, "correlationId": correlation_id, "syncRequestId": request_id,
-            "createdAt": self.now, "updatedAt": self.now, "configVersion": None,
+            "createdAt": self.now, "updatedAt": self.now, "configVersion": body.configVersion,
         }
         return SyncRegistration(requestId=request_id, jobId=job_id, state="SOLICITADA", created=True)
 
@@ -176,7 +340,8 @@ class FakeSyncStore(Persistence):
             "elapsedSeconds": None if opened is None else int((self.now - opened).total_seconds()),
             "downloadElapsedSeconds": None if request["concludedAt"] is None
             else int((self.now - request["concludedAt"]).total_seconds()),
-            "nextAttemptAt": job["nextAttemptAt"] if job["state"] == "QUEUED" else None,
+            "nextAttemptAt": job["nextAttemptAt"] if job["state"] == "QUEUED"
+            else request["nextAttemptAt"] if request["errorCode"] == "RFB_TOKEN_COTA_ENCERRADA" else None,
             "updatedAt": request["updatedAt"],
             "job": {key: job[key] for key in ("state", "attempts", "maxAttempts", "version", "step", "errorCode",
                                                "retryable", "correlationId")},
@@ -206,9 +371,15 @@ class FakeSyncStore(Persistence):
         environments = None if environment is None else {environment}
         for job in self.jobs.values():
             expired = job["state"] == "RUNNING" and job["leaseUntil"] < self.now
-            if expired and job["attempts"] >= job["maxAttempts"]:
+            sync = job["kind"] == "SYNC_FEED"
+            exhausted = sync and falhas_of(job) >= MAX_FALHAS - 1
+            if expired and (job["attempts"] >= job["maxAttempts"] or exhausted):
+                if sync:
+                    set_falhas(job, falhas_of(job) + 1)
                 job.update(state="FAILED", errorCode="JOB_ABANDONED", retryable=False, leaseOwner=None, leaseUntil=None,
                            finishedAt=self.now, version=job["version"] + 1)
+                if sync:
+                    self._encerrar(job, ESGOTADAS if exhausted else "JOB_ABANDONED")
         eligible = [job for job in self.jobs.values() if job["kind"] in kinds
                     and (environments is None or job["environment"] in environments) and (
             (job["state"] == "QUEUED" and job["nextAttemptAt"] <= self.now)
@@ -216,6 +387,8 @@ class FakeSyncStore(Persistence):
         if not eligible:
             return None
         job = min(eligible, key=lambda j: (j["nextAttemptAt"], j["createdAt"]))
+        if job["state"] == "RUNNING" and job["kind"] == "SYNC_FEED":
+            set_falhas(job, falhas_of(job) + 1)
         job.update(state="RUNNING", leaseOwner=worker_id, leaseUntil=self.now + timedelta(seconds=lease_seconds),
                    attempts=job["attempts"] + 1, version=job["version"] + 1, updatedAt=self.now)
         return ClaimedJob.model_validate(job)
@@ -241,15 +414,44 @@ class FakeSyncStore(Persistence):
         job.update(state="FAILED", errorCode=code, retryable=False, finishedAt=self.now, version=job["version"] + 1,
                    leaseOwner=None, leaseUntil=None, updatedAt=self.now)
 
-    async def fail_job(self, lease: JobLease, error_code: str, retryable: bool):
+    def _encerrar(self, job: dict[str, Any], code: str) -> None:
+        """Mesma regra de encerrarSolicitacao (jobs.ts)."""
+        request = self.requests.get(job.get("syncRequestId") or "")
+        if request is None:
+            return
+        if request["state"] == "ABRINDO":
+            request.update(state="ABERTURA_INCERTA", errorCode="ABERTURA_INCERTA", nextAttemptAt=None, updatedAt=self.now)
+            self._resolve(request, "UNCERTAIN")
+        elif request["state"] in OPEN_STATES:
+            request.update(state="ERRO", errorCode=code, nextAttemptAt=None, updatedAt=self.now)
+        elif request["state"] == "CONCLUIDA":
+            request.update(errorCode=code, nextAttemptAt=None, updatedAt=self.now)
+
+    async def fail_job(self, lease: JobLease, error_code: str, retryable: bool, *, http_status: int | None = None,
+                       motivo: str | None = None, adiar_ate: datetime | None = None):
         job = self._holding(lease)
-        if retryable and job["attempts"] < job["maxAttempts"]:
+        self.fails.append({"code": error_code, "http_status": http_status, "motivo": motivo, "adiar_ate": adiar_ate})
+        sync = job["kind"] == "SYNC_FEED"
+        if adiar_ate is not None:
+            if not sync or not retryable:
+                raise PersistenceError("Persistência respondeu 400")
+            when = min(max(adiar_ate, self.now + timedelta(seconds=30)), self.now + timedelta(days=1))
+            job.update(state="QUEUED", nextAttemptAt=when, leaseOwner=None, leaseUntil=None, errorCode=error_code,
+                       retryable=True, attempts=max(job["attempts"] - 1, 0), updatedAt=self.now)
+            return
+        exhausted = False
+        if sync and retryable:
+            set_falhas(job, falhas_of(job) + 1)
+            exhausted = falhas_of(job) >= MAX_FALHAS
+        if retryable and not exhausted and job["attempts"] < job["maxAttempts"]:
             delay = min(30 * 2 ** (job["attempts"] - 1), 900)
             job.update(state="QUEUED", nextAttemptAt=self.now + timedelta(seconds=delay), leaseOwner=None,
                        leaseUntil=None, errorCode=error_code, retryable=True, updatedAt=self.now)
         else:
             job.update(state="FAILED", finishedAt=self.now, version=job["version"] + 1, leaseOwner=None,
                        leaseUntil=None, errorCode=error_code, retryable=retryable, updatedAt=self.now)
+            if sync:
+                self._encerrar(job, ESGOTADAS if exhausted else error_code)
 
     async def complete_job(self, lease: JobLease, result: dict[str, Any] | None = None):
         job = self._holding(lease)
@@ -275,8 +477,10 @@ class FakeSyncStore(Persistence):
         job["leaseUntil"] = self.now + timedelta(seconds=lease_seconds)
         self.heartbeats = [*getattr(self, "heartbeats", []), lease_seconds]
 
-    async def register_source_batch(self, batch: SourceBatchIn, lease: JobLease | None = None):
+    async def register_source_batch(self, batch: SourceBatchIn, lease: JobLease | None = None, *,
+                                    http_status: int | None = None):
         job = self._holding(lease) if lease is not None else None
+        self.batch_http.append(http_status)
         if lease is not None and job["syncRequestId"] != str(batch.requestId):
             raise Conflict("SCOPE_MISMATCH")
         if self.batch_conflicts:
@@ -361,6 +565,7 @@ class FakeSyncStore(Persistence):
 
     async def transition_sync(self, lease: JobLease, transition: TransitionIn) -> SyncView:
         job = self._holding(lease)
+        self.transitions.append(transition)
         request = self.requests[job["syncRequestId"]]
         outcome = transition.outcome
         if request["state"] not in TRANSITIONS[outcome]:
@@ -370,6 +575,17 @@ class FakeSyncStore(Persistence):
         if outcome == "OPENED" and any(r["ticket"] == transition.ticket and r["credentialRef"] == request["credentialRef"]
                                        for r in self.requests.values()):
             raise Conflict("TICKET_CONFLICT")
+        if transition.liberaEm is not None and not (
+                outcome == "LOCAL_REJECTED" and transition.errorCode == "RFB_TOKEN_COTA_ENCERRADA"):
+            raise PersistenceError("Persistência respondeu 400")
+        prior = falhas_of(job)
+        mode, cause = "keep", ""
+        if outcome in ("OPENED", "SITUACAO_CONCLUIDA") or (outcome == "POLLED" and transition.httpStatus != 429):
+            mode = "zero"
+        elif outcome in ("RATE_LIMITED", "POLLED"):
+            mode, cause = "count", "RFB_LIMITE_REQUISICOES"
+        elif outcome == "DOWNLOAD_RETRY" and transition.errorCode != HOST_NOT_CONFIRMED:
+            mode, cause = "count", transition.errorCode
         eta = None if transition.etaSeconds is None or transition.etaSeconds < 0 else transition.etaSeconds
         request["updatedAt"] = self.now
         if transition.remoteErrorCode is not None:
@@ -421,7 +637,7 @@ class FakeSyncStore(Persistence):
                 request["rejectedSha256"] = transition.rejectedSha256
             self._fail(job, transition.errorCode)
         elif outcome == "LOCAL_REJECTED":
-            request.update(state="ERRO", errorCode=transition.errorCode, nextAttemptAt=None)
+            request.update(state="ERRO", errorCode=transition.errorCode, nextAttemptAt=transition.liberaEm)
             self._fail(job, transition.errorCode)
         elif outcome == "DOWNLOAD_EXPIRED":
             if transition.errorCode == "RFB_DOWNLOAD_PRAZO_EXCEDIDO" and (
@@ -436,4 +652,11 @@ class FakeSyncStore(Persistence):
             state = "EXPIRADA" if outcome == "SITUACAO_EXPIRADA" else "ERRO"
             request.update(state=state, etaSeconds=None, errorCode=code, nextAttemptAt=None)
             self._fail(job, code)
+        if mode == "zero":
+            set_falhas(job, None)
+        elif mode == "count":
+            set_falhas(job, prior + 1)
+            if prior + 1 >= MAX_FALHAS:
+                self._fail(job, cause)
+                self._encerrar(job, ESGOTADAS)
         return self.view(job["id"])

@@ -6,11 +6,13 @@ um único POST, host de download fora da lista sem GET ao objeto e retomada pelo
 SPEC 06F: ambiente, caminhos e hosts de download vêm da configuração no banco (fake), resolvidos por job.
 """
 import asyncio
+import hashlib
 import importlib.util
 import logging
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 from sync_fakes import FakeSyncStore
 
 from cbs.cofre import SegredoAusente
@@ -59,7 +61,7 @@ class Reservations:
         self.count += 1
         return f"00000000-0000-4000-8000-{self.count:012d}"
 
-    async def resolve_rfb_token(self, reservation_id, outcome, holder):
+    async def resolve_rfb_token(self, reservation_id, outcome, holder, **http):
         return None
 
 
@@ -94,7 +96,8 @@ def test_token_test_ok_then_query_reuses_token_and_reaches_promotion_only_after_
     worker = make_worker(store, stub, tmp_path)
     teste = store.add_token_test(REF, environment=AMBIENTE)
     assert run(worker.run_once()) == "teste_ok"
-    assert store.jobs[teste]["result"] == {"codigo": "OK"}
+    # SPEC 06G: houve pedido de token nesta execução, então o OK leva o status.
+    assert store.jobs[teste]["result"] == {"codigo": "OK", "httpStatus": 200}
 
     reg = create(store)
     assert run(worker.run_once()) == "aberta"
@@ -229,3 +232,55 @@ def test_real_worker_never_claims_demo_jobs(tmp_path):
     assert store.jobs[demo.jobId]["state"] == "QUEUED" and store.jobs[demo.jobId]["attempts"] == 0
     assert [environment for _kinds, environment in store.claim_environments] == ["homologacao", "producao"]
     assert stub.token_posts == 0 and stub.prefixes == []
+
+
+class CnpjNiStub(ReceitaStub):
+    """QAS observada (ADR 013): o arquivo traz `ni` com o CNPJ de 14 dígitos em vez da raiz de 8."""
+
+    def __init__(self, ni: str):
+        super().__init__()
+        self.ni = ni
+        self.served: list[bytes] = []
+
+    async def _object(self, request):
+        response = await super()._object(request)
+        if response.status_code != 200:
+            return response
+        body = response.content.replace(b'"ni": "99900001"', f'"ni": "{self.ni}"'.encode(), 1)
+        assert body != response.content
+        self.served.append(body)
+        return httpx.Response(200, content=body)
+
+
+def download_with(store, stub, tmp_path):
+    reg = create(store)
+    authorize_host(store)
+    worker = make_worker(store, stub, tmp_path)
+    assert run(worker.run_once()) == "aberta"
+    store.advance(30)
+    assert run(worker.run_once()) == "consultada"
+    store.advance(60)
+    assert run(worker.run_once()) == "concluida"
+    return reg, run(worker.run_once())
+
+
+def test_ni_with_14_digits_of_the_root_is_ingested_and_raw_is_untouched(tmp_path):
+    store, stub = FakeSyncStore(), CnpjNiStub("99900001000191")
+    _, outcome = download_with(store, stub, tmp_path)
+    assert outcome == "baixada"
+    [batch] = store.batches.values()
+    [served] = stub.served
+    assert batch.sha256 == hashlib.sha256(served).hexdigest(), "hash do bruto recebido, não do normalizado"
+    stored = list(Path(tmp_path).rglob(f"*{batch.sha256}*"))
+    assert stored and all(path.read_bytes() == served for path in stored if path.is_file())
+
+
+def test_ni_with_14_digits_of_another_root_is_rejected_as_scope_divergence(tmp_path):
+    store, stub = FakeSyncStore(), CnpjNiStub("99900002000191")
+    reg, outcome = download_with(store, stub, tmp_path)
+    assert outcome == "arquivo_rejeitado"
+    request = store.requests[reg.requestId]
+    assert store.jobs[reg.jobId]["errorCode"] == "ARQUIVO_ESCOPO_DIVERGENTE"
+    assert request["rejectionPath"] == "/ni"
+    assert request["rejectedSha256"] == hashlib.sha256(stub.served[0]).hexdigest()
+    assert not store.batches

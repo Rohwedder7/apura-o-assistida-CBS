@@ -103,8 +103,8 @@ def test_timeout_scenario_counts_the_post_and_is_uncertain():
 
 @pytest.mark.parametrize("root, expected", [
     ("99900005", RateLimited(retry_after_seconds=600)),
-    ("99900006", OpenRejected(error_code="RFB_ACESSO_NEGADO", remote_code="ACESSO_NEGADO")),
-    ("99900007", OpenRejected(error_code="RFB_REQUISICAO_INVALIDA", remote_code="REQUISICAO_INVALIDA")),
+    ("99900006", OpenRejected(error_code="RFB_ACESSO_NEGADO", remote_code="ACESSO_NEGADO", http_status=403)),
+    ("99900007", OpenRejected(error_code="RFB_REQUISICAO_INVALIDA", remote_code="REQUISICAO_INVALIDA", http_status=400)),
 ])
 def test_definitive_scenarios(root, expected):
     assert open_(simulator(), root) == expected

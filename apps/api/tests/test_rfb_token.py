@@ -64,7 +64,7 @@ class FakeReservations:
         self.rows.append({"id": reservation, "scope": (environment, credential_ref), "at": now, "outcome": "RESERVED"})
         return reservation
 
-    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str) -> None:
+    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str, **http: object) -> None:
         row = next(row for row in self.rows if row["id"] == reservation_id)
         assert row["outcome"] == "RESERVED"
         row["outcome"] = outcome
@@ -285,7 +285,8 @@ def test_logs_and_reservation_payloads_never_carry_secret_or_token(credentials, 
     assert len(persisted) == 2
     for body in persisted:
         decoded = json.loads(body)
-        assert set(decoded) <= {"environment", "credentialRef", "holder", "outcome"}
+        # SPEC 06G: o desfecho pode levar httpStatus, motivo e jobId (nunca token, segredo ou corpo).
+        assert set(decoded) <= {"environment", "credentialRef", "holder", "outcome", "httpStatus", "motivo", "jobId"}
     joined = b"".join(persisted).decode() + caplog.text + repr(tokens)
     for secret in (CLIENT_SECRET, ACCESS_TOKEN, CLIENT_ID):
         assert secret not in joined

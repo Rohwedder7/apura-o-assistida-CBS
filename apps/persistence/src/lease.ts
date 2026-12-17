@@ -1,4 +1,5 @@
 import type { Prisma } from "./generated/client.js";
+import { recordEvent } from "./rfbEvents.js";
 
 /**
  * Fencing da promoção (SPEC 01B, ADR 005). Usado dentro da transação de POST /source-batches, depois do
@@ -48,9 +49,20 @@ export function promotedBatchId(job: LockedJob): string | null {
   return typeof batchId === "string" ? batchId : null;
 }
 
-/** Conclui o job na mesma transação da gravação do lote. A linha já está travada e validada. */
-export async function finishPromotedJob(tx: Prisma.TransactionClient, lease: PromotionLease, batchId: string): Promise<void> {
+/**
+ * Conclui o job na mesma transação da gravação do lote. A linha já está travada e validada.
+ * SPEC 06F-3: grava junto o evento CONSULTA_INGERIDA (job da Receita; demo é ignorado), nunca o id do lote.
+ */
+export async function finishPromotedJob(
+  tx: Prisma.TransactionClient, lease: PromotionLease, batchId: string, correlationId: string,
+  httpStatus: number | null = null,
+): Promise<void> {
   await finishLeasedJob(tx, lease, { batchId });
+  // SPEC 06G: status do GET do arquivo (fora do hash e da identidade do lote).
+  await recordEvent(tx, {
+    tipo: "CONSULTA_INGERIDA", origem: "worker", codigo: "PROMOVIDA", resultado: "SUCESSO", correlationId,
+    job: { id: lease.jobId, desde: "remoteOpenedAt" }, httpStatus,
+  });
 }
 
 /** Conclui o job travado com `result` (objeto simples) na transação do chamador; SPEC 01B e 03A. */

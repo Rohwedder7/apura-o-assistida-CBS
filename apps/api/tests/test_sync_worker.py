@@ -423,7 +423,9 @@ def test_invalid_payload_fails_the_job_without_post():
     job(store, reg)["payload"] = {"feed": "OUTRO", "credentialRef": "cred-sintetica-01"}
     assert run(worker(store, sim).run_once()) == "payload_invalido"
     assert job(store, reg)["state"] == "FAILED" and job(store, reg)["errorCode"] == "PAYLOAD_INVALIDO"
-    assert state(store, reg)["state"] == "SOLICITADA" and sim.post_count == 0
+    # Job SYNC_FEED que termina FAILED encerra a solicitação (não fica SOLICITADA ocupando a cota pendente).
+    assert state(store, reg)["state"] == "ERRO" and state(store, reg)["errorCode"] == "PAYLOAD_INVALIDO"
+    assert sim.post_count == 0
 
 
 # ---- SPEC 02C · fatos e declaração de cobertura enviados na promoção (AT-08) ----
@@ -667,7 +669,8 @@ def test_token_error_fails_job_before_open_intent(retryable):
     client = RfbClient(SIMULATED_BASE_URL, sim.transport(), FailingTokens(TokenError("RFB_TOKEN_COTA_ESGOTADA",
                                                                                      retryable)))
     assert run(SyncWorker(store, client, "w1", jitter=lambda: 0.0).run_once()) == "sem_token"
-    assert state(store, reg)["state"] == "SOLICITADA"
+    # Não retentável: o job FAILED encerra a solicitação (ERRO), em vez de deixá-la SOLICITADA.
+    assert state(store, reg)["state"] == ("SOLICITADA" if retryable else "ERRO")
     assert store.reservations == []
     assert job(store, reg)["errorCode"] == "RFB_TOKEN_COTA_ESGOTADA"
     assert job(store, reg)["state"] == ("QUEUED" if retryable else "FAILED")

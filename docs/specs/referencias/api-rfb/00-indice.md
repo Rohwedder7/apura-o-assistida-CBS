@@ -52,6 +52,8 @@ Validamos oito exemplos oficiais contra os seis schemas com Python jsonschema, D
 
 Conferir também o CNPJ de 8 versus 14 dígitos no exemplo RAD e a diferença entre date e date-time para vencimentos. O aceite documental não substitui teste do comportamento no ambiente autorizado.
 
+Lacuna do `ni` de topo: o schema pede 8 dígitos, mas o arquivo de débitos da QAS veio com 14 em 16/12/2026. Por decisão do usuário para QAS e PRD, o parser aceita 14 dígitos ASCII cuja raiz seja a consultada e normaliza o valor em memória, sem alterar o arquivo bruto nem o schema. A PRD ainda não foi observada. Ver ADR 013, divergência 4.
+
 ## Primeira tarefa para os agentes
 
 **Scout/Haiku** identifica a rota e o schema da fase e informa ambiguidades. **Planner/Sonnet** escolhe os dados SAP equivalentes, define identidade, retry e critério de cobertura. **Build/Opus** implementa no adaptador Python com persistência transacional via serviço TypeScript/Prisma e demonstra um caso válido e um inválido por entrada.

@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma, type PrismaClient } from "./generated/client.js";
 import { jobPayloadHash } from "./canonical.js";
-import { JobRejection, correlationOf, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
+import {
+  JobRejection, MAX_FALHAS_SEGUIDAS, TENTATIVAS_ESGOTADAS, correlationOf, encerrarSolicitacao, falhasOf, jobErrorHandler,
+  sendError, strictJobBody,
+} from "./jobs.js";
 import { VERSION, WORKER_ID, leaseHolds, lockJobForPromotion } from "./lease.js";
+import { assertCurrentConfig } from "./rfbConfig.js";
+import {
+  type EventResult, eventChanged, httpStatusSchema, type Motivo, motivoSchema, recordEvent,
+} from "./rfbEvents.js";
 
 /**
  * Sincronização com a Receita (SPEC 02A, ADR 006). O serviço TypeScript é dono das tabelas, do relógio (now() do
@@ -60,6 +67,10 @@ const createBody = {
   properties: {
     environment, credentialRef, baseCnpj, feed, correlationId,
     idempotencyKey: { type: "string", pattern: "^[!-~]{1,128}$" },
+    // SPEC 06F-1: versão vigente da configuração da Receita (igual a rfbConfig.ts); ausente = sem conferência.
+    configVersion: { type: "integer", minimum: 1, maximum: 2_147_483_647 },
+    // SPEC 06F-3: ADMIN que pediu (sempre do servidor); só vai ao evento, fora da identidade da solicitação.
+    actorUserId: uuid,
   },
 } as const;
 
@@ -76,7 +87,7 @@ const OUTCOMES = [
 type Outcome = typeof OUTCOMES[number];
 const OPTIONAL_FIELDS = [
   "ticket", "etaSeconds", "delaySeconds", "retryAfterSeconds", "situacao", "errorCode", "remoteErrorCode",
-  "rejectionPath", "rejectedSha256", "downloadHost",
+  "rejectionPath", "rejectedSha256", "downloadHost", "liberaEm",
 ] as const;
 type OptionalField = typeof OPTIONAL_FIELDS[number];
 
@@ -98,6 +109,12 @@ const transitionBody = {
     rejectedSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
     // SPEC 06D: só o hostname validado do link (minúsculo, sem porta); a URL assinada nunca chega aqui.
     downloadHost: { type: "string", maxLength: 253, pattern: DOWNLOAD_HOST },
+    // Só LOCAL_REJECTED RFB_TOKEN_COTA_ENCERRADA: instante em que o orçamento de tokens libera (vai a nextAttemptAt).
+    liberaEm: { type: "string", format: "date-time" },
+    // SPEC 06G: código HTTP da última resposta do passo e motivo fechado. Admitidos em qualquer outcome (fora de
+    // OPTIONAL_FIELDS); só vão ao evento, nunca à solicitação. Fora da faixa ou da lista = 400 sem transição.
+    httpStatus: httpStatusSchema,
+    motivo: motivoSchema,
   },
 } as const;
 
@@ -115,14 +132,20 @@ const OUTCOME_FIELDS: Record<Outcome, { required: OptionalField[]; optional?: Op
   DOWNLOAD_RETRY: { required: ["errorCode", "delaySeconds"], optional: ["downloadHost"] },
   DOWNLOAD_REJECTED: { required: ["errorCode"], optional: ["rejectionPath", "rejectedSha256"] },
   DOWNLOAD_EXPIRED: { required: ["errorCode"] },
-  LOCAL_REJECTED: { required: ["errorCode"] },
+  LOCAL_REJECTED: { required: ["errorCode"], optional: ["liberaEm"] },
 };
 
 const OPENING = ["ABRINDO"];
+const TOKEN_COTA_ENCERRADA = "RFB_TOKEN_COTA_ENCERRADA";
 /** SPEC 06D: recusas locais terminais antes de qualquer HTTP de abertura (não reservam nem prendem cota). */
 const LOCAL_REJECTIONS: ReadonlySet<string> = new Set([
   "RAIZ_NAO_SUPORTADA_RFB", "RFB_TOKEN_RECUSADO", "RFB_CREDENCIAL_INDISPONIVEL", "CONFIRMACAO_EXPIRADA",
+  // Orçamento de 2 tokens/h só libera depois do prazo de 15 min da confirmação: encerrada sem nenhuma requisição.
+  TOKEN_COTA_ENCERRADA,
 ]);
+/** Espera de host não autorizado (ação humana, janela de 48 h): não conta como falha seguida. */
+const HOST_NOT_CONFIRMED = "RFB_HOST_DOWNLOAD_NAO_CONFIRMADO";
+const RATE_LIMIT_CAUSE = "RFB_LIMITE_REQUISICOES";
 const POLLING = ["PENDENTE", "EM_PROCESSAMENTO"];
 
 const idParams = { type: "object", required: ["jobId"], properties: { jobId: uuid } } as const;
@@ -136,12 +159,14 @@ const quotaQuery = {
 type Feed = typeof FEEDS[number];
 interface CreateIn {
   environment: string; credentialRef: string; baseCnpj: string; feed: Feed; idempotencyKey: string; correlationId?: string;
+  configVersion?: number; actorUserId?: string;
 }
 interface LeaseIn { leaseOwner: string; version: number }
 interface TransitionIn extends LeaseIn {
   outcome: Outcome; ticket?: string; etaSeconds?: number; delaySeconds?: number; retryAfterSeconds?: number;
   situacao?: "PENDENTE" | "EM_PROCESSAMENTO"; errorCode?: string; remoteErrorCode?: string;
   rejectionPath?: string; rejectedSha256?: string; downloadHost?: string;
+  httpStatus?: number; motivo?: Motivo; liberaEm?: string;
 }
 interface Bucket { environment: string; credentialRef: string; feed: string }
 interface BucketStats {
@@ -227,7 +252,8 @@ const VIEW = Prisma.sql`
       ELSE floor(extract(epoch from (now() - s."remoteOpenedAt")))::int END AS "elapsedSeconds",
     CASE WHEN s."concludedAt" IS NULL THEN NULL
       ELSE floor(extract(epoch from (now() - s."concludedAt")))::int END AS "downloadElapsedSeconds",
-    CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt" END AS "nextAttemptAt",
+    CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt"
+      WHEN s."errorCode" = 'RFB_TOKEN_COTA_ENCERRADA' THEN s."nextAttemptAt" END AS "nextAttemptAt",
     s."updatedAt", j."state" AS "jobState", j."attempts", j."maxAttempts", j."version", j."step",
     j."errorCode" AS "jobErrorCode", j."retryable", j."correlationId"
   FROM "Job" AS j JOIN "SyncRequest" AS s ON s."id" = j."syncRequestId"`;
@@ -295,6 +321,8 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
         }
         return { requestId: found.requestId, jobId: found.jobId, state: found.state, created: false };
       }
+      // SPEC 06F-1: depois da repetição idempotente e antes da cota (versão velha não consome nem informa cota).
+      if (body.configVersion !== undefined) await assertCurrentConfig(tx, body.configVersion, body.environment);
       const stats = await bucketStats(tx, bucket, tz);
       const blockedUntil = nextEligible(stats, stats.used + stats.pending, dailyLimit);
       if (blockedUntil) throw new QuotaRejection(429, blockedUntil);
@@ -303,16 +331,21 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
       const payload = { feed: body.feed, credentialRef: body.credentialRef };
       await tx.$executeRaw`
         INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey", "state",
-          "openedAt", "updatedAt", "nextAttemptAt")
+          "configVersion", "openedAt", "updatedAt", "nextAttemptAt")
         VALUES (${requestId}::uuid, ${body.environment}, ${body.credentialRef}, ${body.baseCnpj}, ${body.feed}::"Feed",
-          ${body.idempotencyKey}, 'SOLICITADA', now(), now(), now())`;
+          ${body.idempotencyKey}, 'SOLICITADA', ${body.configVersion ?? null}::int, now(), now(), now())`;
       const jobs = await tx.$queryRaw<{ id: string }[]>`
         INSERT INTO "Job" ("id", "kind", "environment", "baseCnpj", "idempotencyKey", "payloadHash", "payload",
-          "maxAttempts", "correlationId", "syncRequestId", "nextAttemptAt", "createdAt", "updatedAt")
+          "maxAttempts", "correlationId", "syncRequestId", "configVersion", "nextAttemptAt", "createdAt", "updatedAt")
         VALUES (gen_random_uuid(), 'SYNC_FEED', ${body.environment}, ${body.baseCnpj}, ${`sync-${requestId}`},
           ${jobPayloadHash(payload, requestId)}, ${JSON.stringify(payload)}::jsonb, ${SYNC_MAX_ATTEMPTS}::int,
-          ${correlation}, ${requestId}::uuid, now(), now(), now())
+          ${correlation}, ${requestId}::uuid, ${body.configVersion ?? null}::int, now(), now(), now())
         RETURNING "id"::text AS "id"`;
+      // SPEC 06F-3: consulta pedida (só na criação; demo é ignorado pelo recordEvent).
+      await recordEvent(tx, {
+        tipo: "CONSULTA_SOLICITADA", origem: "api", codigo: body.feed, resultado: "PENDENTE", correlationId: correlation,
+        atorId: body.actorUserId ?? null, job: { id: jobs[0].id },
+      });
       return { requestId, jobId: jobs[0].id, state: "SOLICITADA", created: true };
     }, TX_OPTIONS);
     return reply.code(outcome.created ? 201 : 200).send(outcome);
@@ -372,6 +405,11 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
           UPDATE "Job" SET "state" = 'QUEUED', "leaseOwner" = NULL, "leaseUntil" = NULL, "nextAttemptAt" = ${retryAt},
             "attempts" = GREATEST("attempts" - 1, 0), "step" = 'AGUARDA_COTA', "updatedAt" = now()
           WHERE "id" = ${jobId}::uuid`;
+        // SPEC 06F-3: bloqueio local da cota (nenhum POST à Receita); a consulta continua pendente.
+        await recordEvent(tx, {
+          tipo: "CONSULTA_ESTADO", origem: "worker", codigo: "COTA_ESGOTADA", resultado: "PENDENTE",
+          correlationId: correlationOf(request), job: { id: jobId },
+        });
         return { blocked: true as const, blockedUntil };
       }
       const slot = stats.maxSlot + 1;
@@ -406,6 +444,15 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
       if (!job || job.kind !== "SYNC_FEED" || job.syncRequestId === null) throw new JobRejection(404, "NOT_FOUND");
       if (!leaseHolds(job, lease)) throw new JobRejection(409, "LEASE_LOST");
       const requestId = job.syncRequestId;
+      const [previous] = await tx.$queryRaw<{ errorCode: string | null }[]>`
+        SELECT "errorCode" FROM "SyncRequest" WHERE "id" = ${requestId}::uuid`;
+      // Falhas seguidas (linha do job já travada): a 4ª que conta encerra o job com a causa e a solicitação.
+      const [counter] = await tx.$queryRaw<{ falhas: number }[]>`
+        SELECT ${falhasOf(`"checkpoint"`)} AS "falhas" FROM "Job" WHERE "id" = ${jobId}::uuid`;
+      const falhas = plan.falhas.mode === "count" ? counter.falhas + 1 : plan.falhas.mode === "zero" ? 0 : counter.falhas;
+      const esgotou = plan.falhas.mode === "count" && falhas >= MAX_FALHAS_SEGUIDAS;
+      const jobPlan: Plan["job"] = esgotou && plan.falhas.mode === "count"
+        ? { kind: "fail", code: plan.falhas.cause } : plan.job;
       let changed: { id: string }[];
       try {
         changed = await tx.$queryRaw<{ id: string }[]>`
@@ -419,7 +466,8 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
             "rejectionPath" = COALESCE(${body.rejectionPath ?? null}::text, "rejectionPath"),
             "rejectedSha256" = COALESCE(${body.rejectedSha256 ?? null}::text, "rejectedSha256"),
             "downloadHost" = COALESCE(${body.downloadHost ?? null}::text, "downloadHost"),
-            "nextAttemptAt" = CASE WHEN ${plan.nextSeconds}::int IS NULL THEN NULL
+            "nextAttemptAt" = CASE WHEN ${plan.nextAt}::timestamptz IS NOT NULL THEN ${plan.nextAt}::timestamptz
+              WHEN ${plan.nextSeconds}::int IS NULL THEN NULL
               ELSE now() + make_interval(secs => ${plan.nextSeconds}::int) END,
             "updatedAt" = now()
           WHERE "id" = ${requestId}::uuid AND "state" = ANY(string_to_array(${plan.from.join(",")}, ','))
@@ -442,25 +490,63 @@ export function registerSyncRoutes(server: FastifyInstance, prisma: PrismaClient
       }
       const holding = Prisma.sql`"id" = ${jobId}::uuid AND "state" = 'RUNNING' AND "leaseOwner" = ${lease.owner}
         AND "version" = ${lease.version}::int`;
-      const updated = plan.job.kind === "fail"
-        ? await tx.$executeRaw`
-            UPDATE "Job" SET "state" = 'FAILED', "errorCode" = ${plan.job.code}, "retryable" = false, "finishedAt" = now(),
-              "version" = "version" + 1, "leaseOwner" = NULL, "leaseUntil" = NULL, "updatedAt" = now()
-            WHERE ${holding}`
-        : await tx.$executeRaw`
-            UPDATE "Job" SET "state" = 'QUEUED', "leaseOwner" = NULL, "leaseUntil" = NULL,
-              "nextAttemptAt" = now() + make_interval(secs => ${plan.job.seconds}::int),
-              "attempts" = GREATEST("attempts" - 1, 0), "step" = ${plan.job.step},
-              "checkpoint" = CASE ${plan.job.checkpoint}
+      const counted = Prisma.sql`jsonb_set(COALESCE("checkpoint", '{}'::jsonb), '{falhas}', to_jsonb(${falhas}::int), true)`;
+      let updated: number;
+      if (jobPlan.kind === "fail") {
+        updated = await tx.$executeRaw`
+            UPDATE "Job" SET "state" = 'FAILED', "errorCode" = ${jobPlan.code}, "retryable" = false, "finishedAt" = now(),
+              "version" = "version" + 1, "leaseOwner" = NULL, "leaseUntil" = NULL, "updatedAt" = now(),
+              "checkpoint" = CASE WHEN ${esgotou}::boolean THEN ${counted} ELSE "checkpoint" END
+            WHERE ${holding}`;
+      } else {
+        const base = Prisma.sql`CASE ${jobPlan.checkpoint}
                 WHEN 'reset' THEN '{"polls":0}'::jsonb
                 WHEN 'poll' THEN jsonb_set(COALESCE("checkpoint", '{}'::jsonb), '{polls}',
                   to_jsonb(COALESCE(("checkpoint"->>'polls')::int, 0) + 1), true)
                 WHEN 'download' THEN jsonb_set(COALESCE("checkpoint", '{}'::jsonb), '{downloadTries}',
                   to_jsonb(COALESCE(("checkpoint"->>'downloadTries')::int, 0) + 1), true)
-                ELSE "checkpoint" END,
-              "errorCode" = ${plan.job.errorCode}, "retryable" = ${plan.job.retryable}, "updatedAt" = now()
+                ELSE "checkpoint" END`;
+        // Contagem aplicada sobre o checkpoint do passo: zera (remove a chave), grava o novo valor ou mantém.
+        updated = await tx.$executeRaw`
+            UPDATE "Job" SET "state" = 'QUEUED', "leaseOwner" = NULL, "leaseUntil" = NULL,
+              "nextAttemptAt" = now() + make_interval(secs => ${jobPlan.seconds}::int),
+              "attempts" = GREATEST("attempts" - 1, 0), "step" = ${jobPlan.step},
+              "checkpoint" = CASE ${plan.falhas.mode}
+                WHEN 'zero' THEN (${base}) - 'falhas'
+                WHEN 'count' THEN jsonb_set(COALESCE(${base}, '{}'::jsonb), '{falhas}', to_jsonb(${falhas}::int), true)
+                ELSE ${base} END,
+              "errorCode" = ${jobPlan.errorCode}, "retryable" = ${jobPlan.retryable}, "updatedAt" = now()
             WHERE ${holding}`;
+      }
       if (updated !== 1) throw new Error("Job travado mudou dentro da transação");
+      const http = { httpStatus: body.httpStatus ?? null, motivo: body.motivo ?? null };
+      if (esgotou) {
+        // 4ª falha seguida: solicitação encerrada (RATE_LIMITED já passou a COTA_ESGOTADA e a reserva a REJECTED).
+        await encerrarSolicitacao(tx, jobId, TENTATIVAS_ESGOTADAS);
+        await recordEvent(tx, {
+          tipo: "CONSULTA_ESTADO", origem: "persistence", codigo: TENTATIVAS_ESGOTADAS, resultado: "FALHA",
+          correlationId: correlationOf(request), job: { id: jobId, desde: "remoteOpenedAt" }, ...http,
+        });
+        await recordEvent(tx, {
+          tipo: "JOB_FALHOU", origem: "persistence", codigo: jobPlan.kind === "fail" ? jobPlan.code : TENTATIVAS_ESGOTADAS,
+          resultado: "FALHA", correlationId: correlationOf(request), job: { id: jobId, desde: "createdAt" }, ...http,
+        });
+        return { environment: job.environment, baseCnpj: job.baseCnpj };
+      }
+      const event = transitionEvent(body, plan);
+      // SPEC 06G (sem inundar): POLLED só quando a tripla (código, HTTP, motivo) muda; DOWNLOAD_RETRY quando o código
+      // da solicitação ou a tripla do último CONSULTA_ESTADO deste job mudam.
+      const news = event !== null && (
+        event.dedupe === "none"
+        || (event.dedupe === "code" && previous?.errorCode !== plan.errorCode)
+        || await eventChanged(tx, jobId, "CONSULTA_ESTADO", { codigo: event.codigo, ...http }));
+      if (event && news) {
+        await recordEvent(tx, {
+          tipo: "CONSULTA_ESTADO", origem: "worker", codigo: event.codigo, resultado: event.resultado,
+          correlationId: correlationOf(request), job: { id: jobId, desde: event.timed ? "remoteOpenedAt" : null },
+          ...http,
+        });
+      }
       return { environment: job.environment, baseCnpj: job.baseCnpj };
     }, TX_OPTIONS);
     return reply.send(await readView(jobId, scope.environment, scope.baseCnpj));
@@ -472,10 +558,35 @@ interface Plan {
   concluded: boolean; errorCode: string | null; nextSeconds: number | null; deadline: boolean; localExpiry: boolean;
   downloadWindow: boolean;
   reservation: "ACCEPTED" | "UNCERTAIN" | "REJECTED" | null; suspendSeconds: number | null;
+  /** Instante explícito de nextAttemptAt (só RFB_TOKEN_COTA_ENCERRADA); vence nextSeconds. */
+  nextAt: string | null;
+  /** Falhas seguidas (Job.checkpoint.falhas): conta, zera ou mantém. `cause` = Job.errorCode se a 4ª encerrar. */
+  falhas: { mode: "count"; cause: string } | { mode: "zero" | "keep" };
   job: { kind: "fail"; code: string } | {
     kind: "requeue"; seconds: number; step: string; checkpoint: "reset" | "poll" | "download" | "keep";
     errorCode: string | null; retryable: boolean | null;
   };
+}
+
+/**
+ * SPEC 06F-3: evento de uma transição. OPENED e SITUACAO_CONCLUIDA = SUCESSO; RATE_LIMITED, DOWNLOAD_RETRY e POLLED
+ * = PENDENTE; o resto (terminal) = FALHA. Terminal e conclusão medem a duração desde a abertura na Receita.
+ * SPEC 06G: POLLED sem HTTP nem motivo continua sem evento; com eles, código = situação e só se a tripla mudar
+ * (`dedupe: "triple"`). DOWNLOAD_RETRY: código da solicitação mudou ou tripla mudou (`"code"`, com a tripla em seguida).
+ */
+function transitionEvent(body: TransitionIn, plan: Plan):
+  { codigo: string; resultado: EventResult; timed: boolean; dedupe: "none" | "code" | "triple" } | null {
+  const outcome = body.outcome;
+  if (outcome === "POLLED") {
+    if (body.httpStatus === undefined && body.motivo === undefined) return null;
+    return { codigo: body.situacao!, resultado: "PENDENTE", timed: false, dedupe: "triple" };
+  }
+  const codigo = plan.errorCode ?? outcome;
+  if (outcome === "DOWNLOAD_RETRY") return { codigo, resultado: "PENDENTE", timed: false, dedupe: "code" };
+  if (outcome === "OPENED") return { codigo, resultado: "SUCESSO", timed: false, dedupe: "none" };
+  if (outcome === "SITUACAO_CONCLUIDA") return { codigo, resultado: "SUCESSO", timed: true, dedupe: "none" };
+  if (outcome === "RATE_LIMITED") return { codigo, resultado: "PENDENTE", timed: false, dedupe: "none" };
+  return { codigo, resultado: "FALHA", timed: plan.job.kind === "fail", dedupe: "none" };
 }
 
 /** Tabela única estado × outcome (ADR 006). O UPDATE condicional por `from` é a validação no banco. */
@@ -483,7 +594,7 @@ function planTransition(body: TransitionIn): Plan {
   const none = {
     ticket: null, setEta: false, eta: null, opened: false, concluded: false, errorCode: null, nextSeconds: null,
     deadline: false, localExpiry: false, downloadWindow: false,
-    reservation: null, suspendSeconds: null,
+    reservation: null, suspendSeconds: null, nextAt: null, falhas: { mode: "keep" },
   } as const;
   const eta = body.etaSeconds === undefined || body.etaSeconds < 0 ? null : body.etaSeconds;
   const fail = (code: string) => ({ kind: "fail", code }) as const;
@@ -492,7 +603,7 @@ function planTransition(body: TransitionIn): Plan {
       const seconds = clampDelay(body.delaySeconds!);
       return {
         ...none, from: OPENING, state: "PENDENTE", ticket: body.ticket!, setEta: true, eta, opened: true,
-        nextSeconds: seconds, reservation: "ACCEPTED",
+        nextSeconds: seconds, reservation: "ACCEPTED", falhas: { mode: "zero" },
         job: {
           kind: "requeue", seconds, step: "AGUARDA_SITUACAO", checkpoint: "reset", errorCode: null, retryable: null,
         },
@@ -509,6 +620,7 @@ function planTransition(body: TransitionIn): Plan {
       const seconds = body.retryAfterSeconds!;
       return {
         ...none, from: OPENING, state: "COTA_ESGOTADA", nextSeconds: seconds, reservation: "REJECTED", suspendSeconds: seconds,
+        falhas: { mode: "count", cause: RATE_LIMIT_CAUSE },
         job: {
           kind: "requeue", seconds, step: "AGUARDA_COTA", checkpoint: "keep", errorCode: null, retryable: null,
         },
@@ -518,6 +630,8 @@ function planTransition(body: TransitionIn): Plan {
       const seconds = clampDelay(body.delaySeconds!);
       return {
         ...none, from: POLLING, state: body.situacao!, setEta: true, eta, nextSeconds: seconds,
+        // 429 na consulta da situação conta; qualquer outra resposta é progresso e zera.
+        falhas: body.httpStatus === 429 ? { mode: "count", cause: RATE_LIMIT_CAUSE } : { mode: "zero" },
         job: {
           kind: "requeue", seconds, step: "AGUARDA_SITUACAO", checkpoint: "poll", errorCode: null, retryable: null,
         },
@@ -526,6 +640,7 @@ function planTransition(body: TransitionIn): Plan {
     case "SITUACAO_CONCLUIDA":
       return {
         ...none, from: POLLING, state: "CONCLUIDA", setEta: true, eta: null, concluded: true, nextSeconds: 0,
+        falhas: { mode: "zero" },
         job: {
           kind: "requeue", seconds: 0, step: "AGUARDA_DOWNLOAD", checkpoint: "keep", errorCode: null, retryable: null,
         },
@@ -547,6 +662,7 @@ function planTransition(body: TransitionIn): Plan {
       return {
         ...none, from: ["CONCLUIDA"], state: "CONCLUIDA", errorCode: body.errorCode!, nextSeconds: seconds,
         downloadWindow: true,
+        falhas: body.errorCode === HOST_NOT_CONFIRMED ? { mode: "keep" } : { mode: "count", cause: body.errorCode! },
         job: {
           kind: "requeue", seconds, step: "AGUARDA_DOWNLOAD", checkpoint: "download",
           errorCode: body.errorCode!, retryable: true,
@@ -562,8 +678,11 @@ function planTransition(body: TransitionIn): Plan {
       // SPEC 02D (D11) e 06D: recusa local antes de qualquer HTTP de abertura (raiz não numérica, credencial recusada
       // ou indisponível, confirmação vencida). Sem reserva de cota envolvida; tira a solicitação de SOLICITADA.
       if (!LOCAL_REJECTIONS.has(body.errorCode!)) throw new JobRejection(400, "INVALID");
+      // liberaEm só acompanha RFB_TOKEN_COTA_ENCERRADA (horário para pedir de novo); em outro código = 400.
+      if (body.liberaEm !== undefined && body.errorCode !== TOKEN_COTA_ENCERRADA) throw new JobRejection(400, "INVALID");
       return {
         ...none, from: ["SOLICITADA", "COTA_ESGOTADA"], state: "ERRO", errorCode: body.errorCode!,
+        nextAt: body.liberaEm ?? null,
         job: fail(body.errorCode!),
       };
     case "DOWNLOAD_EXPIRED": {

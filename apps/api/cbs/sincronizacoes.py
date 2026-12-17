@@ -8,10 +8,11 @@ import json
 import math
 import os
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
@@ -88,13 +89,35 @@ def cursor_uuid(value: str | None) -> str | None:
         raise ValidationFailure("CURSOR_INVALIDO") from None
 
 
-def erro_publico(sync_code: str | None, job_state: str, job_code: str | None, correlation: str) -> ErroPublico | None:
-    """Mesma regra do detalhe: só desfechos terminais viram erro público (desconhecido = INTERNAL)."""
+COTA_ENCERRADA_CODE = "RFB_TOKEN_COTA_ENCERRADA"
+
+
+def _brasilia() -> timezone | ZoneInfo:
+    """Fuso de Brasília; sem base IANA na imagem, UTC-3 fixo (sem horário de verão desde 2019)."""
+    try:
+        return ZoneInfo("America/Sao_Paulo")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=-3))
+
+
+def libera_texto(libera_em: datetime) -> str:
+    """Sufixo da mensagem de RFB_TOKEN_COTA_ENCERRADA: dia e hora em que o orçamento de tokens libera."""
+    local = libera_em.astimezone(_brasilia())
+    return f" Peça novamente após {local:%d/%m} às {local:%H:%M} (horário de Brasília)."
+
+
+def erro_publico(sync_code: str | None, job_state: str, job_code: str | None, correlation: str,
+                 libera_em: datetime | None = None) -> ErroPublico | None:
+    """Mesma regra do detalhe: só desfechos terminais viram erro público (desconhecido = INTERNAL).
+    `libera_em` (nextAttemptAt da visão) completa a mensagem de RFB_TOKEN_COTA_ENCERRADA com o horário de liberação."""
     code = sync_code or (job_code if job_state == "FAILED" else None)
     if code is None:
         return None
     public = public_error(code, correlation)
-    return ErroPublico(code=public.code, message=public.message, retryable=False)
+    message = public.message
+    if public.code == COTA_ENCERRADA_CODE and libera_em is not None and libera_em.tzinfo is not None:
+        message += libera_texto(libera_em)
+    return ErroPublico(code=public.code, message=message, retryable=False)
 
 
 def _retry_after(next_eligible_at: datetime | None) -> dict[str, str]:
@@ -155,7 +178,7 @@ async def listar(
                                       correlation_id=correlation)
     except CursorNotFound:
         raise ValidationFailure("CURSOR_INVALIDO") from None
-    itens = [resumo(item, erro_publico(item.errorCode, item.jobState, item.jobErrorCode, correlation))
+    itens = [resumo(item, erro_publico(item.errorCode, item.jobState, item.jobErrorCode, correlation, item.nextAttemptAt))
              for item in page.items]
     return PaginaSincronizacoes(itens=itens, proximo=page.nextAfter, simulated=simulated(), correlationId=correlation)
 
@@ -173,7 +196,7 @@ async def consultar(
     except NotFound:
         return error_response(request, 404, "NOT_FOUND")
     # Só desfechos terminais viram erro público (código estável do catálogo; desconhecido = INTERNAL).
-    error = erro_publico(view.errorCode, view.job.state, view.job.errorCode, correlation)
+    error = erro_publico(view.errorCode, view.job.state, view.job.errorCode, correlation, view.nextAttemptAt)
     return SincronizacaoOut(
         jobId=view.jobId, situacao=view.state, terminal=view.state in TERMINAL_STATES, feed=view.feed,
         ticket=view.ticket, etaSeconds=view.etaSeconds, etaKnown=view.etaSeconds is not None,

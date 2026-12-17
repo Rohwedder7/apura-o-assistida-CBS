@@ -42,6 +42,8 @@ model SyncRequest {
   concludedAt    DateTime? @db.Timestamptz(6)
   /// SPEC 06D: só o hostname validado do link de download (nunca a URL assinada).
   downloadHost   String?   @db.VarChar(253)
+  /// SPEC 06F (ADR 018): versão da configuração da Receita em que a solicitação nasceu (nulo = 1).
+  configVersion  Int?
   batch          SourceBatch?
   /// Relação só do lado de Job (Job.syncRequestId).
   job            Job?
@@ -414,6 +416,8 @@ model Job {
   syncRequestId  String?      @unique @db.Uuid
   syncRequest    SyncRequest? @relation(fields: [syncRequestId], references: [id], onDelete: Restrict)
   sapDraft       SapImportDraft?
+  /// SPEC 06F (ADR 018): versão da configuração da Receita em que o job nasceu (nulo = 1); trava os caminhos.
+  configVersion  Int?
   createdAt      DateTime     @default(now()) @db.Timestamptz(6)
   updatedAt      DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
 
@@ -458,7 +462,8 @@ model RfbTokenReservation {
   reservedAt    DateTime  @default(now()) @db.Timestamptz(6)
   resolvedAt    DateTime? @db.Timestamptz(6)
 
-  @@index([environment, credentialRef, reservedAt])
+  /// ADR 018 D5: a cota de 2 tokens/h conta por credentialRef somando os ambientes.
+  @@index([credentialRef, reservedAt])
 }
 
 enum UserRole {
@@ -477,6 +482,7 @@ model User {
   updatedAt    DateTime @updatedAt @db.Timestamptz(6)
   sessions     Session[]
   rfbCredentials RfbCredential[]
+  rfbConfigVersions RfbConfigVersion[]
 }
 
 model Session {
@@ -534,4 +540,60 @@ model RfbCredential {
   revokedAt       DateTime? @db.Timestamptz(6)
 
   @@index([credentialRef, state])
+}
+
+/// SPEC 06F (ADR 018): configuração da Receita em versões imutáveis (gatilhos append-only e CHECKs na migration
+/// 202612150001). Só CAMINHOS; o host da API e do token é constante no código. Seed v1 = QAS ativo.
+model RfbConfigVersion {
+  version                  Int       @id
+  /// homologacao | producao
+  activeEnvironment        String    @db.VarChar(16)
+  homologacaoApiPath       String    @db.VarChar(64)
+  homologacaoTokenPath     String    @db.VarChar(128)
+  producaoApiPath          String    @db.VarChar(64)
+  producaoTokenPath        String    @db.VarChar(128)
+  homologacaoDownloadHosts String[]  @default([])
+  producaoDownloadHosts    String[]  @default([])
+  /// SEED | AMBIENTE | ENDERECOS | HOST_AUTORIZADO | HOST_REVOGADO
+  change                   String    @db.VarChar(16)
+  /// Nulo só no seed.
+  actorUserId              String?   @db.Uuid
+  actor                    User?     @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  subjectEnvironment       String?   @db.VarChar(16)
+  subjectHost              String?   @db.VarChar(253)
+  createdAt                DateTime  @default(now()) @db.Timestamptz(6)
+}
+
+/// SPEC 06F-3 (ADR 018 D6): eventos da integração com a Receita, append-only (gatilhos e CHECKs na migration
+/// 202612170001). Sem texto livre, JSON, payload, raiz, CNPJ, token, ticket, host ou URL; sem chave estrangeira.
+/// Gravado só por src/rfbEvents.ts (recordEvent), na transação do fato e sob SAVEPOINT. id = cursor.
+model RfbEvent {
+  id            Int      @id @default(autoincrement())
+  ocorridoEm    DateTime @default(now()) @db.Timestamptz(6)
+  correlationId String   @db.VarChar(64)
+  /// api | worker | persistence
+  origem        String   @db.VarChar(16)
+  /// CONFIG_ALTERADA | CREDENCIAL_ALTERADA | TOKEN_DESFECHO | TESTE_SOLICITADO | TESTE_CONCLUIDO |
+  /// CONSULTA_SOLICITADA | CONSULTA_ESTADO | CONSULTA_INGERIDA | JOB_ADIADO | JOB_FALHOU
+  tipo          String   @db.VarChar(32)
+  /// homologacao | producao (demo nunca gera evento)
+  ambiente      String   @db.VarChar(16)
+  versaoConfig  Int?
+  jobId         String?  @db.Uuid
+  empresaId     String?  @db.Uuid
+  atorId        String?  @db.Uuid
+  codigo        String   @db.VarChar(64)
+  /// SUCESSO | FALHA | PENDENTE
+  resultado     String   @db.VarChar(16)
+  duracaoMs     Int?
+  /// SPEC 06G: código HTTP da última resposta (100..599); nulo = sem resposta ou evento anterior à 06G
+  httpStatus    Int?     @db.SmallInt
+  /// SPEC 06G: TIMEOUT | TRANSPORTE | RESPOSTA_INVALIDA | HTTP_INESPERADO | SEM_TIQUETE | SITUACAO_DESCONHECIDA |
+  /// TICKET_CONFLICT | REIVINDICADA | OBJETO_HTTP
+  motivo        String?  @db.VarChar(32)
+
+  @@index([ambiente, id])
+  @@index([tipo, id])
+  @@index([jobId])
+  @@index([correlationId])
 }

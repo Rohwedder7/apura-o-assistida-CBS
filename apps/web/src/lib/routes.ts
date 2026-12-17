@@ -1,6 +1,6 @@
 import { can, type Capability, type Role } from "./permissions.ts";
 
-export type PageId = "conciliacoes" | "sincronizacoes" | "execucoes" | "relatorios" | "receita" | "empresas" | "chaves" | "usuarios" | "sistema";
+export type PageId = "conciliacoes" | "sincronizacoes" | "execucoes" | "relatorios" | "receita" | "empresas" | "chaves" | "conexao" | "usuarios" | "sistema";
 type PageDef = { id: PageId; path: string; title: string; capability: Capability; fiscal: boolean; section?: string };
 
 export const PAGES: readonly PageDef[] = [
@@ -16,6 +16,8 @@ export const PAGES: readonly PageDef[] = [
   { id: "receita", path: "/receita", title: "Receita Federal", capability: "apiKeys.manage", fiscal: false },
   { id: "empresas", path: "/configuracoes/empresas", title: "Empresas", capability: "companies.view", fiscal: false, section: "Configurações" },
   { id: "chaves", path: "/configuracoes/chaves", title: "Credenciais da Receita", capability: "apiKeys.manage", fiscal: false, section: "Configurações" },
+  // SPEC 06F-2: ambiente ativo (QAS/PRD), endereços, hosts de download e histórico da configuração da Receita.
+  { id: "conexao", path: "/configuracoes/receita", title: "Conexão com a Receita", capability: "rfbConfig.manage", fiscal: false, section: "Configurações" },
   { id: "usuarios", path: "/configuracoes/usuarios", title: "Usuários", capability: "users.manage", fiscal: false, section: "Configurações" },
   { id: "sistema", path: "/configuracoes/sistema", title: "Sistema", capability: "system.view", fiscal: false, section: "Configurações" },
 ];
@@ -58,7 +60,7 @@ export function navItems(role: Role): NavItem[] {
     const page = PAGES.find((item) => item.id === id);
     return page !== undefined && can(role, page.capability);
   };
-  const settings = (["empresas", "chaves", "usuarios", "sistema"] as const)
+  const settings = (["empresas", "chaves", "conexao", "usuarios", "sistema"] as const)
     .filter(visible)
     .map((id) => {
       const page = PAGES.find((item) => item.id === id)!;

@@ -1,0 +1,41 @@
+# SPEC 06G · Código HTTP da Receita e trilha de auditoria por consulta
+
+[Mapa das entregas](SPEC.md) · [Requisitos do produto](PRD.md)
+
+**Entrega.** Cada evento da integração com a Receita (`RfbEvent`) passa a registrar o **código HTTP da última resposta** do passo e um **motivo** fechado quando o desfecho é incerto ou não houve resposta. Cada consulta da tela "Receita Federal" ganha uma **trilha de auditoria** (eventos do job em ordem cronológica) que o administrador abre ali mesmo.
+
+**Entrada.** [06F · Ambiente, endereços, eventos e monitoramento](SPEC-06F-ambiente-e-endpoints.md) e o [ADR 018](../decisions/018-configuracao-receita.md) (D6, eventos). Pedido do usuário: "registre o código HTTP da resposta, e precisamos de uma rota de logs, que conseguiremos auditar essas consultas".
+
+**Rastreabilidade.** RF-02, RF-08. A trilha é observabilidade (ADR 018, nota 06G): um evento pode faltar sem desfazer o fato.
+
+## Contrato desta entrega
+
+- **Nunca gravado.** Corpo, cabeçalho, URL, token, raiz, CNPJ, tíquete. Sem backfill: eventos anteriores ficam com `httpStatus` nulo e a tela mostra "HTTP não registrado".
+- **Banco** (migration `202612180001_rfb_http`, rollback `test/fixtures/rollback-0017.sql`, rodar antes do `rollback-0016`). `RfbEvent.httpStatus SMALLINT NULL` (CHECK 100..599) e `RfbEvent.motivo VARCHAR(32) NULL` (CHECK na lista `TIMEOUT, TRANSPORTE, RESPOSTA_INVALIDA, HTTP_INESPERADO, SEM_TIQUETE, SITUACAO_DESCONHECIDA, TICKET_CONFLICT, REIVINDICADA, OBJETO_HTTP`; a mesma lista em TS, Pydantic e schemas). A prontidão da persistência seleciona as duas colunas.
+- **Semântica.** Um status por passo = o da última resposta. Download concluído = status do GET do arquivo; armazenamento com resposta diferente de 200 = `OBJETO_HTTP`; link 404 seguido de consulta da situação grava o 404. Abertura reivindicada em `ABRINDO` = `REIVINDICADA` sem status; conflito de tíquete = 201 + `TICKET_CONFLICT`; sem resposta HTTP = status nulo.
+- **Sem inundar** (comparação com o último evento do mesmo job e tipo, na transação do fato): `POLLED` só gera `CONSULTA_ESTADO` (código = situação, `PENDENTE`) quando vier status ou motivo e a tripla (código, status, motivo) mudar; `DOWNLOAD_RETRY` e `JOB_ADIADO` geram quando código, status ou motivo mudam. `POLLED` sem status nem motivo continua sem evento.
+- **Token.** O desfecho leva `httpStatus`, `motivo` e `jobId`; `TOKEN_DESFECHO` vira evento do job (ambiente, versão, empresa e correlationId do job; duração da reserva). O correlationId vem do cliente e pode repetir: não é chave. Token em cache não gera evento. Evento legado sem `jobId` entra na trilha só se existir exatamente um job com aquele correlationId e ambiente, marcado `associacao: "PROTOCOLO"` (os demais `CONSULTA`). O `jobId` corrente fica num ContextVar de `observability.py`, restaurado ao fim de `run_once`.
+- **Persistência.** Campos opcionais `httpStatus`/`motivo` em `POST /syncs/:id/transition` (qualquer outcome), `POST /jobs/:id/fail`, `POST /rfb-token/reservations/:id/outcome` (mais `jobId`) e `POST /source-batches` (só `httpStatus`, fora do hash e da identidade do lote, vai ao `CONSULTA_INGERIDA`). `TESTE_CONCLUIDO` lê `httpStatus`/`motivo` do `result`, validando (inválido = nulo). Valor inválido (99, 600, `"200"`, motivo fora da lista) = 400 sem transição. `GET /internal/v1/rfb-events` devolve as colunas novas; nova `GET /internal/v1/rfb-audit/:jobId?baseCnpj=` (só leitura; job `SYNC_FEED` real da raiz; 404 senão; id ascendente; limite 200 + `truncado`).
+- **API.** `GET /api/v1/rfb/consultas/{job_id}/auditoria?companyId=` (ADMIN). Não filtra pelo ambiente ativo: raiz da empresa + `SYNC_FEED` + ambiente real. Corpo `{jobId, ambiente, feed, situacao, tentativas, correlationId, solicitadaEm, truncado, correlationIdRequisicao, eventos: [{id, ocorridoEm, origem, tipo, codigo, resultado, duracaoMs, httpStatus, motivo, versaoConfig, correlationId, atorId, associacao}]}`. 401; 403 OPERADOR; 404 `EMPRESA_NAO_ENCONTRADA` / `CONSULTA_NAO_ENCONTRADA` (outra empresa, SAP, demo); 422; 503. `EventoOut` de `/eventos` ganha `httpStatus` e `motivo` (com `extra=forbid`, sem isso os itens sumiriam). `TesteOut` ganha `motivo`.
+- **Worker e cliente.** `Opened`, `UncertainOpen`, `OpenRejected`, `RateLimited`, `Status`, `RfbStatusError`, `DownloadLink`/`DownloadFailure` e `TokenError` carregam `http_status` e `motivo`; `status()` e `download_link()` separam `TimeoutException` (`TIMEOUT`) de transporte; corpo inválido em 2xx mantém o status com `RESPOSTA_INVALIDA`. O worker repassa em abertura, situação, download, retentativa, expiração, espera de host, `fail_job` e lote. O teste de conexão inclui `httpStatus` no OK quando houve pedido de token nesta execução.
+- **UI (U1).** Em cada consulta de `/receita`, botão "Ver trilha de auditoria"/"Ocultar trilha" (`outline sm`, `aria-expanded`/`aria-controls`, o foco fica no botão). Região inline (`border-t border-regua`, sem diálogo nem card) com `<ol>` cronológica: data e hora, tipo, resultado (ícone + palavra), "HTTP 500" ou "HTTP não registrado", motivo em pt-BR, duração, código, origem e protocolo (`font-mono break-all`); cabeçalho com tentativas, ambiente, protocolo e "Lido em"; nota "Consultas anteriores a esta atualização não têm o código HTTP registrado."; "Associado pelo protocolo". Sem polling (o timer de 15 s da lista não relê a trilha); "Atualizar trilha" com `aria-disabled`; resposta marcada com jobId e empresa e descartada se não casar. `components/rfb-evento.tsx` concentra o ícone do resultado e o HTTP/motivo, também usados na linha do tempo do monitoramento. O teste de conexão mostra o HTTP no OK.
+
+## Critérios de aceite
+
+- [x] Abertura sintética HTTP 500 gera `ABERTURA_INCERTA` com `httpStatus=500` e `motivo=HTTP_INESPERADO`; 201, 400, 429 gravam o próprio status; timeout e transporte com um único POST e status nulo.
+- [x] Token 200/401/timeout com `jobId`; dois jobs com o mesmo correlationId não se misturam; legado associado só por protocolo único.
+- [x] `POLLED` só nas mudanças; 500→503 geram dois `JOB_ADIADO`; download 200 e `OBJETO_HTTP` sem mudar hash nem idempotência do lote; teste de conexão com HTTP.
+- [x] Trilha cronológica, legado, truncado; 403, outra empresa 404, SAP/demo 404, 503; 99/600/`"200"`/motivo inválido = 400; marcadores sintéticos nunca vazam; linhas antigas nulas; `/eventos` não perde itens.
+- [x] Migration, rollback e append-only em PostgreSQL real (`test:db`); guardas puras da UI.
+- [x] `gate qualidade`, `gate seguranca`, `smoke_rfb` e `smoke_cofre` (com a auditoria) em stacks descartáveis próprias.
+- [ ] Inspeção da trilha em navegador (390/768/1440, dados sintéticos).
+
+## Fora do escopo
+
+Backfill, exportação da trilha, filtro por status na linha do tempo, retenção/expurgo de eventos, alerta.
+
+## Andamento (para retomada)
+
+- **Plano (2026-12-16).** Aprovado pelo usuário via orquestrador; classe UI U1.
+- **Implementação (2026-12-16).** Migration `202612180001_rfb_http` + `rollback-0017.sql` (encadeado antes do 0016 em todos os testes de migration); `recordEvent`/`eventChanged`/`httpOf` em `src/rfbEvents.ts`; campos opcionais em transição, `fail`, desfecho de token (`jobId`), lote e `TESTE_CONCLUIDO`; `GET /internal/v1/rfb-audit/:jobId`; `cbs/rfb_http.py`, cliente (`rfb.py`, `rfb_download.py`), worker, `persistence.py`, `cbs/rfb_auditoria.py`; `EventoOut`/`TesteOut` com os campos novos; UI em `pages/receita/auditoria.tsx`, `components/rfb-evento.tsx` (também na linha do tempo) e `lib/receita-auditoria.ts`. Resultados desta execução: `test_rfb_http_status.py` vermelho (import) → 23/23; `rfbHttp.db.test.mjs` 11/11; `test:db` 258/258 em `compose.test.yaml` (derrubado); pytest 1472; persistência 393; web 240; `gate qualidade` e `gate seguranca` (0 achados em 1053 caminhos, 0 vulnerabilidades) aprovados no código final; `smoke_rfb` em `cbs-smoke06g-rfb` (porta 18196) e `smoke_cofre` com a auditoria em `cbs-smoke06g-cofre` (porta 18197, cofre `mktemp` em `$HOME`) aprovados e derrubados com `down -v` (cofre temporário removido).
+- **Pendente.** Inspeção da trilha no navegador (390/768/1440, console, rede, a11y): sem Chrome para o MCP `chrome-devtools` nesta execução. `cbs-local` não atualizado (orquestrador: backup e migration `202612180001`).

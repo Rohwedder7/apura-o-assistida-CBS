@@ -419,7 +419,10 @@ def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
         {"environment": "demo", "rotulo": "Demonstração", "fonte": "Simulador"},
         {"environment": "homologacao", "rotulo": "Produção Restrita (QAS)", "fonte": "Receita Federal"},
     ]}
-    monkeypatch.setattr(rfb_credenciais, "active_environment", lambda: "producao")
+    async def producao(_store):
+        return "producao"
+
+    monkeypatch.setattr(rfb_credenciais, "active_environment", producao)
     monkeypatch.setenv("CBS_RFB_REAL_UI", "false")
     data = ok(real.call("GET", f"{BASE}/ambientes"))
     assert [a["environment"] for a in data["ambientes"]] == ["demo", "homologacao"], \

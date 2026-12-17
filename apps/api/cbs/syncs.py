@@ -10,11 +10,13 @@ import secrets
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 from cbs.batches import BaseCnpj, Environment
-from cbs.jobs import CorrelationId, ErrorCode, IdempotencyKey
+from cbs.jobs import ConfigVersion, CorrelationId, ErrorCode, IdempotencyKey
+from cbs.rfb_http import HttpStatus, Motivo
 
 Feed = Literal["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"]
 SyncState = Literal[
@@ -83,6 +85,10 @@ class SyncCreateIn(_Strict):
     feed: Feed
     idempotencyKey: IdempotencyKey
     correlationId: CorrelationId | None = None
+    # SPEC 06F-1: versão vigente da configuração da Receita (gravada na solicitação e no job; nulo = 1).
+    configVersion: ConfigVersion | None = None
+    # SPEC 06F-3: ADMIN que pediu, sempre `admin.id` do servidor; só vai ao evento (fora da identidade da solicitação).
+    actorUserId: UUID | None = None
 
 
 class TransitionIn(_Strict):
@@ -98,6 +104,11 @@ class TransitionIn(_Strict):
     rejectedSha256: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     # SPEC 06D: só o hostname do link (validado); a URL assinada nunca é gravada.
     downloadHost: Annotated[StrictStr, Field(pattern=DOWNLOAD_HOST.pattern, max_length=253)] | None = None
+    # SPEC 06G: código HTTP da última resposta do passo e motivo fechado (admitidos em qualquer outcome).
+    httpStatus: HttpStatus | None = None
+    motivo: Motivo | None = None
+    # Só LOCAL_REJECTED RFB_TOKEN_COTA_ENCERRADA: quando o orçamento de tokens libera (gravado em nextAttemptAt).
+    liberaEm: AwareDatetime | None = None
 
 
 class _Out(BaseModel):

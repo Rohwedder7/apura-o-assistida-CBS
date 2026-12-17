@@ -38,7 +38,7 @@ test("rota desconhecida é não encontrada (N9)", () => {
 
 test("navegação esconde o que o perfil não usa (P1, P2)", () => {
   const labels = (role: "ADMIN" | "OPERADOR") => navItems(role).flatMap((item) => [item.label, ...(item.children ?? []).map((child) => child.label)]);
-  assert.deepEqual(labels("ADMIN"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Receita Federal", "Configurações", "Empresas", "Credenciais da Receita", "Usuários", "Sistema"]);
+  assert.deepEqual(labels("ADMIN"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Receita Federal", "Configurações", "Empresas", "Credenciais da Receita", "Conexão com a Receita", "Usuários", "Sistema"]);
   assert.deepEqual(labels("OPERADOR"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Configurações", "Empresas", "Sistema"]);
 });
 
@@ -73,4 +73,18 @@ test("SPEC 06D/06E: /receita só para ADMIN, sem a barra da demonstração; o en
   assert.equal(resolveRoute("/receita", "OPERADOR").kind, "restricted");
   assert.deepEqual(resolveRoute("/receita-producao", "ADMIN"), { kind: "redirect", to: "/receita" });
   assert.equal(resolveRoute("/configuracoes/chaves", "OPERADOR").kind, "restricted");
+});
+
+test("SPEC 06F-2: /configuracoes/receita é 'Conexão com a Receita', em Configurações, só ADMIN", () => {
+  const admin = resolveRoute("/configuracoes/receita", "ADMIN");
+  assert.equal(admin.kind, "page");
+  if (admin.kind === "page") {
+    assert.equal(admin.id, "conexao"); assert.equal(admin.title, "Conexão com a Receita");
+    assert.equal(admin.section, "Configurações"); assert.equal(admin.fiscal, false);
+  }
+  assert.equal(resolveRoute("/configuracoes/receita/", "ADMIN").kind, "page");
+  assert.equal(resolveRoute("/configuracoes/receita", "OPERADOR").kind, "restricted");
+  const settings = navItems("ADMIN").find((item) => item.children)!.children!;
+  assert.deepEqual(settings.find((item) => item.to === "/configuracoes/receita"), { to: "/configuracoes/receita", label: "Conexão com a Receita", icon: "conexao" });
+  assert.equal(navItems("OPERADOR").flatMap((item) => item.children ?? []).some((item) => item.to === "/configuracoes/receita"), false);
 });

@@ -48,11 +48,15 @@ async function company() {
 }
 
 const post = (path, payload) => app.inject({ method: "POST", url: `/internal/v1/rfb-credentials${path}`, headers: AUTH, payload });
-const reserve = (companyId, credentialRef, last4 = "0001") => post("/reservations", {
-  companyId, environment: "producao", credentialRef, clientIdLast4: last4, createdByUserId: userId,
+const reserve = (companyId, credentialRef, last4 = "0001", environment = "producao") => post("/reservations", {
+  companyId, environment, credentialRef, clientIdLast4: last4, createdByUserId: userId,
 });
-const active = (companyId) => app.inject({
-  method: "GET", url: `/internal/v1/rfb-credentials/active?companyId=${companyId}&environment=producao`, headers: AUTH,
+const active = (companyId, environment = "producao") => app.inject({
+  method: "GET", url: `/internal/v1/rfb-credentials/active?companyId=${companyId}&environment=${environment}`, headers: AUTH,
+});
+const usable = async (environment, credentialRef) => app.inject({
+  method: "GET", url: `/internal/v1/rfb-credentials/usable?environment=${environment}&credentialRef=${credentialRef}`,
+  headers: AUTH,
 });
 
 describe("SPEC 06D · referência da credencial", () => {
@@ -114,7 +118,7 @@ describe("SPEC 06D · referência da credencial", () => {
     await assert.rejects(db(`INSERT INTO "RfbCredential" ("id", "companyId", "environment", "credentialRef", "clientIdLast4",
       "state", "createdByUserId") VALUES (gen_random_uuid(), $1, 'producao', $2, '0003', 'ATIVA', $3)`,
     [empresa, ref("d3"), userId]), /RfbCredential_one_active_key/);
-    await assert.rejects(db(`UPDATE "RfbCredential" SET "environment" = 'homologacao' WHERE "id" = $1`, [reserved.id]),
+    await assert.rejects(db(`UPDATE "RfbCredential" SET "environment" = 'demo' WHERE "id" = $1`, [reserved.id]),
       /RfbCredential_environment_check/);
     await assert.rejects(db(`UPDATE "RfbCredential" SET "state" = 'REVOGADA' WHERE "id" = $1`, [reserved.id]),
       /RfbCredential_revoked_check/);
@@ -160,14 +164,15 @@ describe("SPEC 06D · teste de conexão e recusas locais", () => {
     const blocked = await createSync(app, syncBody({ ...bucket, idempotencyKey: "f1-c" }));
     assert.equal(blocked.statusCode, 429, "duas pendentes esgotam o limite 2");
 
-    // Antes da 06D: o worker chamava fail_job não retentável; a solicitação continuava SOLICITADA.
+    // Antes da 06D o worker chamava fail_job não retentável e a solicitação continuava SOLICITADA. Agora a própria
+    // persistência encerra a solicitação de todo SYNC_FEED que termina FAILED (ERRO com o código), liberando a cota.
     let job = (await claim(app, { workerId: "rfb-worker-1", kinds: ["SYNC_FEED"], environment: "producao" })).json();
     await jobOp(app, job.id, "fail", { leaseOwner: job.leaseOwner, version: job.version, errorCode: "RFB_TOKEN_RECUSADO",
       retryable: false });
     const [stuck] = await db(`SELECT s."state" FROM "SyncRequest" s JOIN "Job" j ON j."syncRequestId" = s."id"
       WHERE j."id" = $1`, [job.id]);
-    assert.equal(stuck.state, "SOLICITADA");
-    assert.equal((await createSync(app, syncBody({ ...bucket, idempotencyKey: "f1-d" }))).statusCode, 429);
+    assert.equal(stuck.state, "ERRO");
+    assert.equal((await createSync(app, syncBody({ ...bucket, idempotencyKey: "f1-d" }))).statusCode, 201);
 
     // Agora: LOCAL_REJECTED com o código de token tira a outra solicitação de SOLICITADA, sem reserva de cota.
     job = (await claim(app, { workerId: "rfb-worker-1", kinds: ["SYNC_FEED"], environment: "producao" })).json();
@@ -240,5 +245,48 @@ describe("SPEC 06D · host de download", () => {
     assert.equal(typeof list.json().items[0].attempts, "number");
     await assert.rejects(db(`UPDATE "SyncRequest" SET "downloadHost" = 'Maiusculo.Example' WHERE "id" = $1`,
       [sync.requestId]), /SyncRequest_download_host_check/);
+  });
+});
+
+describe("SPEC 06F-2 · credencial por ambiente", () => {
+  test("gravar em homologacao não toca a de producao; cada ambiente tem a sua ATIVA", async () => {
+    const empresa = await company();
+    const prd = (await reserve(empresa, ref("c01"), "0001", "producao")).json();
+    await post(`/${prd.id}/activate`);
+    const qas = await reserve(empresa, ref("c02"), "0002", "homologacao");
+    assert.equal(qas.statusCode, 201, qas.body);
+    assert.equal((await active(empresa, "homologacao")).json().credential, null, "GRAVANDO não é ativa");
+    const activated = await post(`/${qas.json().id}/activate`);
+    assert.equal(activated.statusCode, 200, activated.body);
+    assert.deepEqual(activated.json().orphanRefs, []);
+    assert.equal((await active(empresa, "homologacao")).json().credential.clientIdLast4, "0002");
+    assert.equal((await active(empresa, "producao")).json().credential.clientIdLast4, "0001", "producao intacta");
+    assert.equal((await reserve(empresa, ref("c03"), "0003", "demo")).statusCode, 400);
+  });
+
+  test("revogar PRD com o mesmo ref ATIVO em QAS: orphanRefs [] e o ref deixa de ser utilizável só em PRD", async () => {
+    const empresa = await company();
+    const shared = ref("c11");
+    for (const environment of ["producao", "homologacao"]) {
+      const reserved = (await reserve(empresa, shared, "0001", environment)).json();
+      await post(`/${reserved.id}/activate`);
+    }
+    assert.deepEqual((await usable("producao", shared)).json(), { usable: true });
+    const revoked = await post("/revoke", { companyId: empresa, environment: "producao" });
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.deepEqual(revoked.json().orphanRefs, [], "o segredo continua servindo à QAS");
+    assert.deepEqual((await usable("producao", shared)).json(), { usable: false });
+    assert.deepEqual((await usable("homologacao", shared)).json(), { usable: true });
+    const last = await post("/revoke", { companyId: empresa, environment: "homologacao" });
+    assert.deepEqual(last.json().orphanRefs, [shared], "sem uso em nenhum ambiente: órfã");
+    assert.deepEqual((await usable("homologacao", shared)).json(), { usable: false });
+  });
+
+  test("usable: GRAVANDO não é utilizável; parâmetros fora do contrato = 400", async () => {
+    const empresa = await company();
+    await reserve(empresa, ref("c21"), "0001", "homologacao");
+    assert.deepEqual((await usable("homologacao", ref("c21"))).json(), { usable: false });
+    assert.equal((await usable("demo", ref("c21"))).statusCode, 400);
+    assert.equal((await usable("producao", "rfb-curto")).statusCode, 400);
   });
 });

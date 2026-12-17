@@ -17,6 +17,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -25,6 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from cbs import rfb_config
+from cbs.observability import current_job, log_event
 from cbs.rfb_config import AMBIENTES, ConfigInvalida, RfbConfig, api_base_url, parse_config, token_url
 from cbs.rfb_download import (
     SIMULATED_OBJECT_HOST,
@@ -58,29 +60,42 @@ DEFAULT_RETRY_AFTER = 3600
 MAX_RETRY_AFTER = 86400
 
 
+# SPEC 06G: cada desfecho carrega o código HTTP da última resposta (None = nenhuma resposta) e um motivo fechado
+# (cbs.rfb_http.MOTIVOS) quando o desfecho é incerto ou não houve resposta. Nunca corpo, cabeçalho ou URL.
 @dataclass(frozen=True)
 class Opened:
     ticket: str
     eta_seconds: int | None
+    http_status: int | None = 201
+    motivo: str | None = None
 
 
 @dataclass(frozen=True)
 class UncertainOpen:
-    """O POST pode ter sido aceito: nunca repetir automaticamente."""
+    """O POST pode ter sido aceito: nunca repetir automaticamente. `reason` = motivo (TIMEOUT, TRANSPORTE…)."""
 
     reason: str
     remote_code: str | None = None
+    http_status: int | None = None
+
+    @property
+    def motivo(self) -> str:
+        return self.reason
 
 
 @dataclass(frozen=True)
 class OpenRejected:
     error_code: str
     remote_code: str | None = None
+    http_status: int | None = None
+    motivo: str | None = None
 
 
 @dataclass(frozen=True)
 class RateLimited:
     retry_after_seconds: int
+    http_status: int | None = 429
+    motivo: str | None = None
 
 
 OpenOutcome = Opened | UncertainOpen | OpenRejected | RateLimited
@@ -91,16 +106,21 @@ class Status:
     situacao: str
     eta_seconds: int | None
     remote_code: str | None = None
+    http_status: int | None = 200
+    motivo: str | None = None
 
 
 class RfbStatusError(Exception):
     """Falha ao consultar a situação. A mensagem é só o código estável."""
 
-    def __init__(self, code: str, remote_code: str | None = None, retry_after: int | None = None):
+    def __init__(self, code: str, remote_code: str | None = None, retry_after: int | None = None, *,
+                 http_status: int | None = None, motivo: str | None = None):
         super().__init__(code)
         self.code = code
         self.remote_code = remote_code
         self.retry_after = retry_after
+        self.http_status = http_status
+        self.motivo = motivo
 
 
 class RfbRealDisabled(RuntimeError):
@@ -118,13 +138,18 @@ class RfbConfigError(ValueError):
 class TokenError(Exception):
     """Falha ao obter o token. A mensagem é só o código estável; retryable decide o destino do job."""
 
-    def __init__(self, code: str, retryable: bool, http_status: int | None = None, oauth_error: str | None = None):
+    def __init__(self, code: str, retryable: bool, http_status: int | None = None, oauth_error: str | None = None,
+                 motivo: str | None = None, next_eligible_at: datetime | None = None):
         super().__init__(code)
         self.code = code
         self.retryable = retryable
         # Só para diagnóstico: status HTTP e o `error` padronizado do OAuth2, nunca o corpo.
         self.http_status = http_status
         self.oauth_error = oauth_error
+        # SPEC 06G: TIMEOUT, TRANSPORTE, HTTP_INESPERADO ou RESPOSTA_INVALIDA (None nas recusas 400/401/403).
+        self.motivo = motivo
+        # Orçamento de 2 tokens/h esgotado: instante (relógio do banco) em que um novo pedido cabe. None = desconhecido.
+        self.next_eligible_at = next_eligible_at
 
 
 class TokenProvider(Protocol):
@@ -142,7 +167,21 @@ class TokenReservations(Protocol):
 
     async def reserve_rfb_token(self, environment: str, credential_ref: str, holder: str) -> str: ...
 
-    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str) -> None: ...
+    async def resolve_rfb_token(self, reservation_id: str, outcome: str, holder: str, *, http_status: int | None = None,
+                                motivo: str | None = None, job_id: str | None = None) -> None: ...
+
+
+# SPEC 06G: status do último pedido de token FEITO neste contexto (None = token em cache ou nenhum pedido). O teste de
+# conexão o zera antes e o lê depois para incluir `httpStatus` no OK.
+_token_request_status: ContextVar[int | None] = ContextVar("cbs_token_request_status", default=None)
+
+
+def last_token_status() -> int | None:
+    return _token_request_status.get()
+
+
+def clear_token_status() -> None:
+    _token_request_status.set(None)
 
 
 class SimulatedTokenProvider:
@@ -208,10 +247,14 @@ class RealTokenProvider:
             reservation = await self._reserve()
             try:
                 token, validity = await self._request(client_id, secret)
+            except TokenError as error:
+                await self._resolve(reservation, "FAILED", error.http_status, error.motivo)
+                raise
             except BaseException:
                 await self._resolve(reservation, "FAILED")
                 raise
-            await self._resolve(reservation, "ISSUED")
+            await self._resolve(reservation, "ISSUED", 200)
+            _token_request_status.set(200)
             self._token = token
             self._valid_until = self._clock() + validity
             return token
@@ -222,7 +265,7 @@ class RealTokenProvider:
         try:
             return await self._reservations.reserve_rfb_token(self.environment, self.credential_ref, self._holder)
         except TokenBudgetExhausted as error:
-            raise TokenError("RFB_TOKEN_COTA_ESGOTADA", True) from error
+            raise TokenError("RFB_TOKEN_COTA_ESGOTADA", True, next_eligible_at=error.next_eligible_at) from error
         except Conflict as error:
             if error.code == "TOKEN_RENEWAL_IN_PROGRESS":
                 raise TokenError("RFB_TOKEN_RENOVACAO_EM_CURSO", True) from error
@@ -230,14 +273,17 @@ class RealTokenProvider:
         except PersistenceError as error:
             raise TokenError("RFB_TOKEN_INDISPONIVEL", True) from error
 
-    async def _resolve(self, reservation: str, outcome: str) -> None:
+    async def _resolve(self, reservation: str, outcome: str, http_status: int | None = None,
+                       motivo: str | None = None) -> None:
         from cbs.persistence import PersistenceError
 
         try:
-            await self._reservations.resolve_rfb_token(reservation, outcome, self._holder)
+            # SPEC 06G: o jobId do passo (contexto do worker) vira a chave do evento; o correlationId pode repetir.
+            await self._reservations.resolve_rfb_token(reservation, outcome, self._holder, http_status=http_status,
+                                                       motivo=motivo, job_id=current_job())
         except PersistenceError:
             # A reserva continua RESERVED e segue contando no orçamento (conservador). Sem token no log.
-            logger.warning("rfb_token action=desfecho_nao_gravado code=PERSISTENCIA_INDISPONIVEL")
+            log_event(logger, logging.WARNING, "rfb_token", action="desfecho_nao_gravado", code="PERSISTENCIA_INDISPONIVEL")
 
     async def _credentials(self) -> tuple[str, str]:
         from cbs.cofre import CofreErro, CofreIndisponivel
@@ -268,22 +314,27 @@ class RealTokenProvider:
                         "Content-Type": "application/x-www-form-urlencoded",
                     },
                 )
-        except httpx.HTTPError:
+        except httpx.TimeoutException:
             # Sem encadear a exceção do httpx: só o código estável segue adiante.
-            raise TokenError("RFB_TOKEN_INDISPONIVEL", True) from None
-        if response.status_code in (400, 401, 403):
-            raise TokenError("RFB_TOKEN_RECUSADO", False, response.status_code, _oauth_error(_json(response)))
-        if response.status_code != 200:
-            raise TokenError("RFB_TOKEN_INDISPONIVEL", True, response.status_code)
+            raise TokenError("RFB_TOKEN_INDISPONIVEL", True, motivo="TIMEOUT") from None
+        except httpx.HTTPError:
+            raise TokenError("RFB_TOKEN_INDISPONIVEL", True, motivo="TRANSPORTE") from None
+        status = response.status_code
+        _token_request_status.set(status)
+        if status in (400, 401, 403):
+            raise TokenError("RFB_TOKEN_RECUSADO", False, status, _oauth_error(_json(response)))
+        if status != 200:
+            raise TokenError("RFB_TOKEN_INDISPONIVEL", True, status, motivo="HTTP_INESPERADO")
+        invalid = TokenError("RFB_TOKEN_INDISPONIVEL", True, status, motivo="RESPOSTA_INVALIDA")
         body = _json(response)
         if not isinstance(body, dict):
-            raise TokenError("RFB_TOKEN_INDISPONIVEL", True)
+            raise invalid
         token = body.get("access_token")
         token_type = body.get("token_type")
         if not isinstance(token, str) or not ACCESS_TOKEN.fullmatch(token):
-            raise TokenError("RFB_TOKEN_INDISPONIVEL", True)
+            raise invalid
         if token_type is not None and (not isinstance(token_type, str) or token_type.lower() != "bearer"):
-            raise TokenError("RFB_TOKEN_INDISPONIVEL", True)
+            raise invalid
         expires_in = body.get("expires_in")
         validity = TOKEN_MAX_SECONDS
         if type(expires_in) is int and expires_in > 0:
@@ -357,24 +408,25 @@ class RfbClient:
             return UncertainOpen("TIMEOUT")
         except httpx.HTTPError:
             return UncertainOpen("TRANSPORTE")
-        if response.status_code in (400, 401, 403):
+        status = response.status_code
+        if status in (400, 401, 403):
             code = {400: "RFB_REQUISICAO_INVALIDA", 401: "RFB_NAO_AUTORIZADO", 403: "RFB_ACESSO_NEGADO"}
-            return OpenRejected(code[response.status_code], remote_code_of(_json(response)))
-        if response.status_code == 429:
-            return RateLimited(_retry_after(response))
-        if response.status_code != 201:
+            return OpenRejected(code[status], remote_code_of(_json(response)), status)
+        if status == 429:
+            return RateLimited(_retry_after(response), status)
+        if status != 201:
             # D7: 404/500/inesperado = desfecho desconhecido, nunca repetido.
-            return UncertainOpen("HTTP_INESPERADO", remote_code_of(_json(response)))
+            return UncertainOpen("HTTP_INESPERADO", remote_code_of(_json(response)), status)
         body = _json(response)
         if not isinstance(body, dict):
-            return UncertainOpen("RESPOSTA_INVALIDA")
+            return UncertainOpen("RESPOSTA_INVALIDA", http_status=status)
         ticket = body.get("tiqueteSolicitacao")
         situacao = body.get("situacao")
         if not isinstance(ticket, str) or not TICKET.fullmatch(ticket):
-            return UncertainOpen("SEM_TIQUETE")
+            return UncertainOpen("SEM_TIQUETE", http_status=status)
         if situacao is not None and situacao not in SITUACOES:
-            return UncertainOpen("SITUACAO_DESCONHECIDA")
-        return Opened(ticket=ticket, eta_seconds=_eta(body.get("tEASegundos")))
+            return UncertainOpen("SITUACAO_DESCONHECIDA", http_status=status)
+        return Opened(ticket=ticket, eta_seconds=_eta(body.get("tEASegundos")), http_status=status)
 
     async def status(self, ticket: str, token: str) -> Status:
         if not isinstance(ticket, str) or not TICKET.fullmatch(ticket) or ticket in (".", ".."):
@@ -384,24 +436,30 @@ class RfbClient:
                 response = await client.get(
                     f"{self.base_url}/situacao/{ticket}", headers={"Authorization": f"Bearer {token}"},
                 )
-        except httpx.HTTPError as error:
-            raise RfbStatusError("RFB_INDISPONIVEL") from error
-        if response.status_code != 200:
+        except httpx.TimeoutException:
+            raise RfbStatusError("RFB_INDISPONIVEL", motivo="TIMEOUT") from None
+        except httpx.HTTPError:
+            raise RfbStatusError("RFB_INDISPONIVEL", motivo="TRANSPORTE") from None
+        status = response.status_code
+        if status != 200:
             remote = remote_code_of(_json(response))
-            if response.status_code == 429:
+            if status == 429:
                 raise RfbStatusError("RFB_LIMITE_REQUISICOES", remote, min(_retry_after(response),
-                                                                           MAX_STATUS_RETRY_AFTER))
-            code = {
+                                                                           MAX_STATUS_RETRY_AFTER), http_status=status)
+            known = {
                 400: "RFB_REQUISICAO_INVALIDA", 401: "RFB_NAO_AUTORIZADO", 403: "RFB_ACESSO_NEGADO",
                 404: "RFB_TIQUETE_DESCONHECIDO",
-            }.get(response.status_code, "RFB_INDISPONIVEL")
-            raise RfbStatusError(code, remote)
+            }
+            if status in known:
+                raise RfbStatusError(known[status], remote, http_status=status)
+            raise RfbStatusError("RFB_INDISPONIVEL", remote, http_status=status, motivo="HTTP_INESPERADO")
         body = _json(response)
         if not isinstance(body, dict) or body.get("situacao") not in SITUACOES:
             # Situação desconhecida: evidência fica no job (retentável), nada é promovido.
-            raise RfbStatusError("RFB_RESPOSTA_INVALIDA")
+            raise RfbStatusError("RFB_RESPOSTA_INVALIDA", http_status=status, motivo="RESPOSTA_INVALIDA")
         remote = remote_code_of(body) if body["situacao"] == "ERRO" else None
-        return Status(situacao=body["situacao"], eta_seconds=_eta(body.get("tEASegundos")), remote_code=remote)
+        return Status(situacao=body["situacao"], eta_seconds=_eta(body.get("tEASegundos")), remote_code=remote,
+                      http_status=status)
 
     async def download_link(self, ticket: str, token: str) -> DownloadLink:
         if not isinstance(ticket, str) or not TICKET.fullmatch(ticket) or ticket in (".", ".."):
@@ -412,28 +470,33 @@ class RfbClient:
                     f"{self.base_url}/download/{ticket}",
                     headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                 )
-        except httpx.HTTPError as error:
-            raise RfbDownloadError("RFB_LINK_INDISPONIVEL") from error
-        if response.status_code == 404:
-            raise RfbDownloadError("RFB_ARQUIVO_INDISPONIVEL", not_found=True)
-        if response.status_code != 200:
+        except httpx.TimeoutException:
+            raise RfbDownloadError("RFB_LINK_INDISPONIVEL", motivo="TIMEOUT") from None
+        except httpx.HTTPError:
+            raise RfbDownloadError("RFB_LINK_INDISPONIVEL", motivo="TRANSPORTE") from None
+        status = response.status_code
+        if status == 404:
+            raise RfbDownloadError("RFB_ARQUIVO_INDISPONIVEL", not_found=True, http_status=status)
+        if status != 200:
             code = {401: "RFB_NAO_AUTORIZADO", 403: "RFB_ACESSO_NEGADO", 429: "RFB_LIMITE_REQUISICOES"}
-            raise RfbDownloadError(code.get(response.status_code, "RFB_LINK_INDISPONIVEL"), retryable=True)
+            raise RfbDownloadError(code.get(status, "RFB_LINK_INDISPONIVEL"), retryable=True, http_status=status,
+                                   motivo=None if status in code else "HTTP_INESPERADO")
+        invalid = RfbDownloadError("RFB_LINK_INDISPONIVEL", http_status=status, motivo="RESPOSTA_INVALIDA")
         body = _json(response)
         if not isinstance(body, dict) or not isinstance(body.get("urlAssinada"), str):
-            raise RfbDownloadError("RFB_LINK_INDISPONIVEL")
+            raise invalid
         expires_raw = body.get("urlAssinadaExpiraEm")
         expires_at = None
         if expires_raw is not None:
             if not isinstance(expires_raw, str):
-                raise RfbDownloadError("RFB_LINK_INDISPONIVEL")
+                raise invalid
             try:
                 expires_at = datetime.fromisoformat(expires_raw)
-            except ValueError as error:
-                raise RfbDownloadError("RFB_LINK_INDISPONIVEL") from error
+            except ValueError:
+                raise invalid from None
             if expires_at.tzinfo is None:
-                raise RfbDownloadError("RFB_LINK_INDISPONIVEL")
-        return DownloadLink(body["urlAssinada"], expires_at)
+                raise invalid
+        return DownloadLink(body["urlAssinada"], expires_at, http_status=status)
 
 
 # Referência derivada do client_id (ADR 016 D3): rfb- + 32 hex.

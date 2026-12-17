@@ -42,6 +42,14 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    # SPEC 06F-5: saudável = prontidão 200 (banco e schema). A prontidão exige Bearer: o token vem do ambiente do próprio
+    # container (nunca do comando) e nada é impresso. Sem porta publicada.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/internal/v1/readiness',{headers:{Authorization:'Bearer '+process.env.CBS_PERSISTENCE_TOKEN},signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
     networks: [interno, dados]
 
   api:
@@ -59,7 +67,14 @@ services:
       - sap_raw_data:/var/lib/cbs/sap
     depends_on:
       persistence:
-        condition: service_started
+        condition: service_healthy
+    # SPEC 06F-5: saudável = /api/ready 200 (a API alcança a persistência pronta). Sem proxy do ambiente.
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/api/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
     networks: [web, interno]
 
   # SPEC 02A: worker de sincronização. Só transporte simulado (rfb.simulado.invalid, em processo) e só a rede interna
@@ -81,7 +96,7 @@ services:
       - raw_data:/var/lib/cbs/raw
     depends_on:
       persistence:
-        condition: service_started
+        condition: service_healthy
     networks: [interno]
 
   # SPEC 03A: worker da leitura SAP (job SAP_IMPORT). Lê só o volume SAP privado, sem o bruto da Receita, e só a rede
@@ -100,7 +115,7 @@ services:
       - sap_raw_data:/var/lib/cbs/sap
     depends_on:
       persistence:
-        condition: service_started
+        condition: service_healthy
     networks: [interno]
 
   web:
@@ -108,7 +123,9 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     ports: ["127.0.0.1:${CBS_WEB_PORT:-8080}:8080"]
-    depends_on: [api]
+    depends_on:
+      api:
+        condition: service_healthy
     networks: [web]
 
 networks:

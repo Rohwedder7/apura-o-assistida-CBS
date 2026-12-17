@@ -75,7 +75,10 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
       SELECT j."id"::text AS "jobId", s."feed"::text AS "feed", s."state", s."openedAt", s."updatedAt", s."concludedAt",
         s."errorCode", s."remoteErrorCode", s."rejectionPath", s."rejectedSha256", s."downloadHost", j."attempts",
         j."state" AS "jobState",
-        j."errorCode" AS "jobErrorCode", CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt" END AS "nextAttemptAt",
+        j."errorCode" AS "jobErrorCode",
+        -- RFB_TOKEN_COTA_ENCERRADA: horário em que o orçamento de tokens libera (para pedir de novo).
+        CASE WHEN j."state" = 'QUEUED' THEN j."nextAttemptAt"
+          WHEN s."errorCode" = 'RFB_TOKEN_COTA_ENCERRADA' THEN s."nextAttemptAt" END AS "nextAttemptAt",
         CASE WHEN j."state" = 'SUCCEEDED' AND jsonb_typeof(j."result" -> 'batchId') = 'string'
           THEN j."result" ->> 'batchId' END AS "resultBatchId"
       FROM "Job" AS j JOIN "SyncRequest" AS s ON s."id" = j."syncRequestId"
