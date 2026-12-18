@@ -11,15 +11,17 @@ Regras (premissas NAO_APROVADA pelo Fiscal, ADR 014):
   natureza; senão COBERTURA_PENDENTE com o lado observado.
 - Ausência x zero (ADR 013 D9): opcional omitido em registro existente = 0,00 OMITIDO_ZERO; sem registro ou sem linha
   = None ("Não informado"); indicador sem nenhum documento com valor = None, nunca 0,00.
-- Todo total é calculado pela aplicação (o retorno da Receita é por documento). Nunca soma estágios entre si nem
-  compensa crédito com débito: não há indicador líquido.
-- Filtro e composição existem num só lugar (`filtrar` e `composicao`); resumo e lista usam as mesmas funções.
+- Todo total é calculado pela aplicação (o retorno da Receita é por documento). Nunca soma estágios entre si; o único
+  indicador líquido é o saldo líquido da SPEC 04E · S4 (`cbs.relatorios_saldo`, decisão do Fiscal revisável), mostrado
+  à parte e nunca somado com as parcelas.
+- Filtro e composição existem num só lugar (`aceita`/`filtrar` e `composicao`); resumo, lista e exportação (inclusive a
+  contínua da SPEC 04E · S6, documento a documento) usam as mesmas funções.
 
 `motor_debitos` não é generalizado (mudaria hash e testes); a paridade de débitos é coberta por teste.
 """
 import hashlib
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -28,6 +30,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cbs.coverage import iso_z
 from cbs.motor_debitos import Status
+from cbs.relatorios_metricas import (
+    METRICAS,
+    SOMA_CAMPO,  # noqa: F401 - reexportado (05H)
+)
 from cbs.rfb_oficial import DOCUMENT_METRICS, OfficialFact
 from cbs.sap_relatorio import LinhaSap, LoteSapCarregado
 
@@ -195,6 +201,17 @@ class Relatorio:
         natureza = NATUREZA[operacao]
         return (self.cobertura["receita"][natureza].situacao == "COMPLETA",
                 self.cobertura["sap"][natureza].situacao == "COMPLETA")
+
+
+@dataclass(frozen=True)
+class Percurso:
+    """Leitura contínua de um escopo: `relatorio` sem documentos (escopo, corte, cobertura e procedência) e
+    `documentos()`, que entrega TODOS os documentos do escopo pela chave de acesso (na direção pedida), um a um, e
+    confere Σ lista = agregação ao terminar (falha = exceção, nunca arquivo parcial)."""
+
+    relatorio: Relatorio
+    documentos: Callable[[], AsyncIterator[Documento]]
+    direcao: str = "asc"
 
 
 def doc_id(base_cnpj: str, pa: str, natureza: str, chave: str) -> str:
@@ -386,9 +403,11 @@ def _dia(instante: datetime) -> date:
     return instante.astimezone(FUSO_BRASILIA).date()
 
 
-def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
-              cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
-              ambiente: str = AMBIENTE_DEMO) -> Relatorio:
+def relatorio_base(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
+                   cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
+                   ambiente: str = AMBIENTE_DEMO) -> Relatorio:
+    """Escopo, cobertura e procedência do relatório, ainda sem documentos (SPEC 04E · S6: a exportação contínua monta
+    os documentos um a um sobre esta base)."""
     if ambiente not in PROCEDENCIA_RECEITA or (ambiente != AMBIENTE_DEMO and lote is not None):
         raise ValueError("ambiente desconhecido ou SAP sintético fora da demonstração")
     receita = dict(receita or {"DEBITOS": None, "CREDITOS": None})
@@ -402,78 +421,77 @@ def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str,
             sap_cobertura[natureza] = Cobertura("COMPLETA", (), SAP_ORIGEM)
         else:
             sap_cobertura[natureza] = Cobertura("INCOMPLETA", ("SAP_ABRANGENCIA_INCOMPLETA",), SAP_ORIGEM)
-    relatorio = Relatorio(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=receita, lote=lote,
-                          cobertura={"receita": dict(cobertura_receita), "sap": sap_cobertura}, ambiente=ambiente)
+    return Relatorio(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=receita, lote=lote,
+                     cobertura={"receita": dict(cobertura_receita), "sap": sap_cobertura}, ambiente=ambiente)
+
+
+def linhas_sap(lote: LoteSapCarregado | None) -> dict[tuple[str, str], list[tuple[int, LinhaSap]]]:
+    """Linhas do SAP por (operação, chave), com o índice original no lote."""
     linhas_por_doc: dict[tuple[str, str], list[tuple[int, LinhaSap]]] = defaultdict(list)
     if lote is not None:
         for index, linha in enumerate(lote.lote.linhas):
             operacao = "entrada" if linha.tipoOperacao == "ENTRADA" else "saida"
             linhas_por_doc[(operacao, linha.chaveAcesso)].append((index, linha))
+    return linhas_por_doc
+
+
+def agrupar_fatos(facts: Iterable[OfficialFact]) -> dict[str, dict[tuple[int, int], list[OfficialFact]]]:
+    """Fatos de documento por chave e (origem, modelo)."""
+    return _registros(facts)
+
+
+def documento(relatorio: Relatorio, operacao: str, chave: str,
+              grupos: Mapping[tuple[int, int], list[OfficialFact]], lotes: Mapping[str, LoteRef], conflito: bool,
+              linhas_doc: Iterable[tuple[int, LinhaSap]]) -> Documento:
+    """Um documento (matriz, PA, natureza, chave): mesma regra para o relatório inteiro e para a exportação contínua."""
+    registros = () if conflito else tuple(
+        _registro(origem, modelo, facts, lotes) for (origem, modelo), facts in sorted(grupos.items()))
+    ordenadas = tuple(sorted(linhas_doc, key=lambda par: (par[1].itemId, par[1].valorCbs, par[0])))
+    linhas = [linha for _, linha in ordenadas]
+    cobertura = relatorio.completa(operacao)
+    parceiro, parceiro_motivo = _parceiro(operacao, chave, relatorio.base_cnpj, registros, linhas)
+    apuracao = _apuracao(operacao, registros, linhas, cobertura, conflito)
+    apropriacao = (_apropriacao(apuracao, registros, linhas, relatorio.lote, relatorio.corte, cobertura)
+                   if operacao == "entrada" else None)
+    return Documento(
+        doc_id=doc_id(relatorio.base_cnpj, relatorio.pa, NATUREZA[operacao], chave), operacao=operacao, chave=chave,
+        registros=registros, linhas=ordenadas, numero=_numero(operacao, chave, registros, linhas),
+        parceiro=parceiro, apuracao=apuracao, apropriacao=apropriacao,
+        estagios=_estagios(operacao, registros),
+        ressalva_receita=len(registros) > 1 or any(r.origem != 0 for r in registros),
+        parceiro_motivo=parceiro_motivo,
+    )
+
+
+def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
+              cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
+              ambiente: str = AMBIENTE_DEMO) -> Relatorio:
+    relatorio = relatorio_base(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=receita,
+                               cobertura_receita=cobertura_receita, lote=lote, ambiente=ambiente)
+    linhas_por_doc = linhas_sap(lote)
     docs: list[Documento] = []
     for operacao in ("entrada", "saida"):
-        feed = receita.get(FEED[operacao])
+        feed = relatorio.receita.get(FEED[operacao])
         grupos = _registros(feed.facts if feed is not None else ())
         lotes = feed.lotes if feed is not None else {}
         conflitos = feed.conflitos if feed is not None else frozenset()
         chaves = set(grupos) | set(conflitos) | {k for (op, k) in linhas_por_doc if op == operacao}
-        cobertura = relatorio.completa(operacao)
         for chave in chaves:
-            registros = () if chave in conflitos else tuple(
-                _registro(origem, modelo, facts, lotes)
-                for (origem, modelo), facts in sorted(grupos.get(chave, {}).items()))
-            ordenadas = tuple(sorted(linhas_por_doc.get((operacao, chave), []),
-                                     key=lambda par: (par[1].itemId, par[1].valorCbs, par[0])))
-            linhas = [linha for _, linha in ordenadas]
-            parceiro, parceiro_motivo = _parceiro(operacao, chave, base_cnpj, registros, linhas)
-            apuracao = _apuracao(operacao, registros, linhas, cobertura, chave in conflitos)
-            apropriacao = (_apropriacao(apuracao, registros, linhas, lote, corte, cobertura)
-                           if operacao == "entrada" else None)
-            docs.append(Documento(
-                doc_id=doc_id(base_cnpj, pa, NATUREZA[operacao], chave), operacao=operacao, chave=chave,
-                registros=registros, linhas=ordenadas, numero=_numero(operacao, chave, registros, linhas),
-                parceiro=parceiro, apuracao=apuracao, apropriacao=apropriacao,
-                estagios=_estagios(operacao, registros),
-                ressalva_receita=len(registros) > 1 or any(r.origem != 0 for r in registros),
-                parceiro_motivo=parceiro_motivo,
-            ))
+            docs.append(documento(relatorio, operacao, chave, grupos.get(chave, {}), lotes, chave in conflitos,
+                                  linhas_por_doc.get((operacao, chave), [])))
     return Relatorio(**{**relatorio.__dict__, "documentos": tuple(sorted(docs, key=_ordem))})
 
 
 # ---- indicadores ----
 
+# SPEC 04E · S0: rótulos, grupos, campos, fórmulas e visões vêm do dicionário (`cbs.relatorios_metricas`).
+_DA_RECEITA = tuple(m for m in METRICAS.values() if m.fonte == "RECEITA" and m.situacao == "IMPLEMENTADA")
 ROTULOS: dict[str, tuple[str, str, str, str]] = {
     # métrica: (id, rótulo, grupo, campo)
-    "CREDITO_APURADO": ("credito_apurado", "Crédito apurado", "apuracao", "cbs.apurado"),
-    "CREDITO_EXCEDENTE": ("credito_excedente", "Excedente", "apuracao", "cbs.excedente"),
-    "CREDITO_APROPRIADO": ("credito_apropriado", "Apropriado pela Receita", "apropriacao",
-                           "cbs.apropriacao.apropriado"),
-    "CREDITO_A_APROPRIAR": ("credito_a_apropriar", "A apropriar", "apropriacao", "cbs.apropriacao.aApropriar"),
-    "CREDITO_SUSPENSO": ("credito_suspenso", "Suspenso", "apropriacao", "cbs.apropriacao.suspenso"),
-    "CREDITO_INAPROPRIAVEL": ("credito_inapropriavel", "Inapropriável", "apropriacao",
-                              "cbs.apropriacao.inapropriavel"),
-    "CREDITO_PRESCRITO": ("credito_prescrito", "Prescrito", "apropriacao", "cbs.apropriacao.prescrito"),
-    "CREDITO_UTILIZADO": ("credito_utilizado", "Utilizado", "utilizacao", "cbs.apropriacao.utilizacao.utilizado"),
-    "CREDITO_INUTILIZAVEL": ("credito_inutilizavel", "Inutilizável", "utilizacao",
-                             "cbs.apropriacao.utilizacao.inutilizavel"),
-    "CREDITO_RESTABELECIDO": ("credito_restabelecido", "Restabelecido", "utilizacao",
-                              "cbs.apropriacao.utilizacao.restabelecido"),
-    "CREDITO_SALDO": ("credito_saldo", "Saldo disponível para utilização (saldo credor)", "nao_utilizado",
-                      "cbs.apropriacao.utilizacao.naoUtilizado.saldoCredor"),
-    "CREDITO_PEDIDO_RESSARCIMENTO": ("credito_pedido_ressarcimento", "Pedido de ressarcimento", "nao_utilizado",
-                                     "cbs.apropriacao.utilizacao.naoUtilizado.pedidoRessarcimento"),
-    "DEBITO_APURADO": ("debito_apurado", "Débito apurado", "debito", "cbs.apurado"),
-    "DEBITO_EXTINTO": ("debito_extinto", "Extinto", "debito", "cbs.extinto"),
-    "DEBITO_SUSPENSO": ("debito_suspenso", "Suspenso", "debito", "cbs.suspenso"),
-    "DEBITO_SALDO": ("debito_saldo", "Saldo devedor", "debito", "cbs.saldoDevedor"),
-    "DEBITO_EXCEDENTE": ("debito_excedente", "Excedente", "debito", "cbs.excedente"),
-    "DEBITO_INEXIGIVEL": ("debito_inexigivel", "Inexigível", "debito", "cbs.inexigivel"),
-    "DEBITO_PGTO_ANTECIPADO": ("debito_pgto_antecipado", "Pagamento antecipado", "debito", "cbs.pgtoAntecipado"),
+    str(m.metrica_eav): (m.id, m.nome, m.grupo, m.campo_oficial) for m in _DA_RECEITA
 }
-ORDEM_CREDITOS = ("CREDITO_APURADO", "CREDITO_EXCEDENTE", "CREDITO_APROPRIADO", "CREDITO_A_APROPRIAR",
-                  "CREDITO_SUSPENSO", "CREDITO_INAPROPRIAVEL", "CREDITO_PRESCRITO", "CREDITO_UTILIZADO",
-                  "CREDITO_INUTILIZAVEL", "CREDITO_RESTABELECIDO", "CREDITO_SALDO", "CREDITO_PEDIDO_RESSARCIMENTO")
-ORDEM_DEBITOS = ("DEBITO_APURADO", "DEBITO_EXTINTO", "DEBITO_SUSPENSO", "DEBITO_SALDO", "DEBITO_EXCEDENTE",
-                 "DEBITO_INEXIGIVEL", "DEBITO_PGTO_ANTECIPADO")
+ORDEM_CREDITOS = tuple(str(m.metrica_eav) for m in _DA_RECEITA if m.operacao == "entrada")
+ORDEM_DEBITOS = tuple(str(m.metrica_eav) for m in _DA_RECEITA if m.operacao == "saida")
 METRICA_POR_ROTULO = {metric: values[1] for metric, values in ROTULOS.items()}
 GRUPO_POR_METRICA = {metric: values[2] for metric, values in ROTULOS.items()}
 CAMPO_POR_METRICA = {metric: values[3] for metric, values in ROTULOS.items()}
@@ -513,38 +531,30 @@ def _so(operacao: str, inner: Callable[[Documento], Decimal | None]) -> Callable
     return lambda doc: inner(doc) if doc.operacao == operacao else None
 
 
-SOMA_CAMPO = "Soma do campo nos documentos do recorte com registro da Receita"
-_EXTRA_VISOES = {"CREDITO_APURADO": ("conciliacao",), "CREDITO_APROPRIADO": ("conciliacao",),
-                 "CREDITO_SALDO": ("saldo",), "DEBITO_APURADO": ("conciliacao",), "DEBITO_SALDO": ("saldo",)}
+_PARES = ("conciliado", "divergente")
+# Função de valor por indicador implementado em Python (a fórmula e os rótulos ficam no dicionário).
+_VALOR_CALCULADO: dict[str, Callable[[Documento], Decimal | None]] = {
+    "entrada_sap_cbs": _so("entrada", _par("apuracao", "sap", ())),
+    "saida_sap_cbs": _so("saida", _par("apuracao", "sap", ())),
+    "entrada_delta": _so("entrada", _par("apuracao", "delta", _PARES)),
+    "saida_delta": _so("saida", _par("apuracao", "delta", _PARES)),
+    "apropriacao_sap": _par("apropriacao", "sap", ("apropriacao_conciliada", "apropriacao_divergente", "so_sap",
+                                                   "cobertura_pendente", "nao_comparavel")),
+    "apropriacao_delta": _par("apropriacao", "delta", ("apropriacao_conciliada", "apropriacao_divergente")),
+}
 
 
 def _indicadores() -> dict[str, Indicador]:
     result: dict[str, Indicador] = {}
-    for operacao, ordem, visao in (("entrada", ORDEM_CREDITOS, "creditos"), ("saida", ORDEM_DEBITOS, "debitos")):
-        for metric in ordem:
-            ident, rotulo, grupo, campo = ROTULOS[metric]
-            result[ident] = Indicador(ident, rotulo, grupo, operacao, "RECEITA", campo, SOMA_CAMPO,
-                                      (visao, *_EXTRA_VISOES.get(metric, ())), _so(operacao, _receita(metric)), metric)
-    pares = ("conciliado", "divergente")
-    for operacao, nome in (("entrada", "entradas"), ("saida", "saídas")):
-        result[f"{operacao}_sap_cbs"] = Indicador(
-            f"{operacao}_sap_cbs", f"CBS no SAP ({nome})", "sap", operacao, "SAP", "valorCbs",
-            "Soma N:1 de valorCbs por chave; documentos ambíguos não entram", ("conciliacao",),
-            _so(operacao, _par("apuracao", "sap", ())))
-        result[f"{operacao}_delta"] = Indicador(
-            f"{operacao}_delta", f"Diferença SAP − Receita ({nome})", "diferenca", operacao, "APLICACAO",
-            "valorCbs − cbs.apurado", "Soma de (SAP − Receita) dos documentos conciliados ou divergentes",
-            ("conciliacao",), _so(operacao, _par("apuracao", "delta", pares)))
-    result["apropriacao_sap"] = Indicador(
-        "apropriacao_sap", "Crédito apropriado no SAP", "sap", "entrada", "SAP", "creditoApropriado",
-        "Soma de creditoApropriado quando todas as linhas do documento informam o valor", ("conciliacao",),
-        _par("apropriacao", "sap", ("apropriacao_conciliada", "apropriacao_divergente", "so_sap",
-                                    "cobertura_pendente", "nao_comparavel")))
-    result["apropriacao_delta"] = Indicador(
-        "apropriacao_delta", "Diferença de apropriação (SAP − Receita)", "diferenca", "entrada", "APLICACAO",
-        "creditoApropriado − cbs.apropriacao.apropriado",
-        "Soma de (SAP − apropriado pela Receita) dos documentos com apropriação conciliada ou divergente",
-        ("conciliacao",), _par("apropriacao", "delta", ("apropriacao_conciliada", "apropriacao_divergente")))
+    for item in METRICAS.values():
+        if item.situacao != "IMPLEMENTADA" or item.operacao == "ambas":
+            continue
+        if item.fonte == "RECEITA":
+            valor = _so(item.operacao, _receita(str(item.metrica_eav)))
+        else:
+            valor = _VALOR_CALCULADO[item.id]
+        result[item.id] = Indicador(item.id, item.nome, item.grupo, item.operacao, item.fonte, item.campo_oficial,
+                                    item.formula, item.visoes, valor, item.metrica_eav)
     return result
 
 
@@ -697,76 +707,84 @@ def _no_intervalo(dia: date, de: date | None, ate: date | None) -> bool:
     return (de is None or dia >= de) and (ate is None or dia <= ate)
 
 
+def validar_filtros(visao: str, filtros: Filtros) -> str | None:
+    """Valida visão e filtros e devolve a operação efetiva (`FiltroInvalido` sem citar o valor)."""
+    return _validar(visao, filtros)
+
+
+def aceita(visao: str, filtros: Filtros, operacao: str | None, doc: Documento, sem: dict[str, int]) -> bool:
+    """Predicado único dos filtros sobre um documento (`filtros` já validados por `validar_filtros`). Atributo ausente
+    exclui o documento e soma em `sem` (SPEC 05J · F2: nunca casa por omissão)."""
+    if operacao and doc.operacao != operacao:
+        return False
+    if filtros.situacao in SITUACOES_APROPRIACAO:
+        if doc.apropriacao is None or doc.apropriacao.status != filtros.situacao:
+            return False
+    elif filtros.situacao is not None and doc.apuracao.status != filtros.situacao:
+        return False
+    if filtros.chave and filtros.chave.casefold() not in doc.chave.casefold():
+        return False
+    if filtros.parceiro:
+        if doc.parceiro is None:
+            sem["parceiro"] += 1
+            return False
+        if filtros.parceiro not in doc.parceiro.cnpj:
+            return False
+    if filtros.nota:
+        if doc.numero is None:
+            sem["nota"] += 1
+            return False
+        if _sem_zeros(doc.numero.valor) != _sem_zeros(filtros.nota):
+            return False
+    if filtros.origem is not None:
+        if not doc.registros:
+            sem["origem"] += 1
+            return False
+        if all(r.origem != filtros.origem for r in doc.registros):
+            return False
+    if filtros.modelo is not None:
+        if not doc.registros:
+            sem["modelo"] += 1
+            return False
+        if all(r.modelo != filtros.modelo for r in doc.registros):
+            return False
+    if filtros.serie is not None:
+        serie = serie_doc(doc)
+        if serie is None:
+            sem["serie"] += 1
+            return False
+        if _sem_zeros(serie) != _sem_zeros(filtros.serie):
+            return False
+    if filtros.emissao_de is not None or filtros.emissao_ate is not None:
+        emissao = emissao_doc(doc)
+        if emissao is None:
+            sem["emissao"] += 1
+            return False
+        if not _no_intervalo(_dia(emissao[1]), filtros.emissao_de, filtros.emissao_ate):
+            return False
+    if filtros.atualizacao_de is not None or filtros.atualizacao_ate is not None:
+        atualizacao = atualizacao_doc(doc)
+        if atualizacao is None:
+            sem["atualizacao"] += 1
+            return False
+        if not _no_intervalo(_dia(atualizacao), filtros.atualizacao_de, filtros.atualizacao_ate):
+            return False
+    if filtros.valor_campo is not None:
+        valor = valor_coluna(visao, filtros.valor_campo, doc)
+        if valor is None:
+            sem["valor"] += 1
+            return False
+        if (filtros.valor_min is not None and valor < filtros.valor_min) or (
+                filtros.valor_max is not None and valor > filtros.valor_max):
+            return False
+    return True
+
+
 def filtrar(relatorio: Relatorio, visao: str, filtros: Filtros) -> Recorte:
     operacao = _validar(visao, filtros)
     sem = dict.fromkeys(SEM_ATRIBUTO, 0)
-    docs: list[Documento] = []
-    for doc in relatorio.documentos:
-        if operacao and doc.operacao != operacao:
-            continue
-        if filtros.situacao in SITUACOES_APROPRIACAO:
-            if doc.apropriacao is None or doc.apropriacao.status != filtros.situacao:
-                continue
-        elif filtros.situacao is not None and doc.apuracao.status != filtros.situacao:
-            continue
-        if filtros.chave and filtros.chave.casefold() not in doc.chave.casefold():
-            continue
-        if filtros.parceiro:
-            if doc.parceiro is None:
-                sem["parceiro"] += 1
-                continue
-            if filtros.parceiro not in doc.parceiro.cnpj:
-                continue
-        if filtros.nota:
-            if doc.numero is None:
-                sem["nota"] += 1
-                continue
-            if _sem_zeros(doc.numero.valor) != _sem_zeros(filtros.nota):
-                continue
-        # SPEC 05J · F2: atributo ausente exclui o documento e conta em semAtributo (nunca casa por omissão).
-        if filtros.origem is not None:
-            if not doc.registros:
-                sem["origem"] += 1
-                continue
-            if all(r.origem != filtros.origem for r in doc.registros):
-                continue
-        if filtros.modelo is not None:
-            if not doc.registros:
-                sem["modelo"] += 1
-                continue
-            if all(r.modelo != filtros.modelo for r in doc.registros):
-                continue
-        if filtros.serie is not None:
-            serie = serie_doc(doc)
-            if serie is None:
-                sem["serie"] += 1
-                continue
-            if _sem_zeros(serie) != _sem_zeros(filtros.serie):
-                continue
-        if filtros.emissao_de is not None or filtros.emissao_ate is not None:
-            emissao = emissao_doc(doc)
-            if emissao is None:
-                sem["emissao"] += 1
-                continue
-            if not _no_intervalo(_dia(emissao[1]), filtros.emissao_de, filtros.emissao_ate):
-                continue
-        if filtros.atualizacao_de is not None or filtros.atualizacao_ate is not None:
-            atualizacao = atualizacao_doc(doc)
-            if atualizacao is None:
-                sem["atualizacao"] += 1
-                continue
-            if not _no_intervalo(_dia(atualizacao), filtros.atualizacao_de, filtros.atualizacao_ate):
-                continue
-        if filtros.valor_campo is not None:
-            valor = valor_coluna(visao, filtros.valor_campo, doc)
-            if valor is None:
-                sem["valor"] += 1
-                continue
-            if (filtros.valor_min is not None and valor < filtros.valor_min) or (
-                    filtros.valor_max is not None and valor > filtros.valor_max):
-                continue
-        docs.append(doc)
-    return Recorte(tuple(docs), sem, operacao)
+    docs = tuple(doc for doc in relatorio.documentos if aceita(visao, filtros, operacao, doc, sem))
+    return Recorte(docs, sem, operacao)
 
 
 def composicao(docs: Iterable[Documento], indicador: Indicador) -> list[tuple[Documento, Decimal]]:
@@ -856,13 +874,19 @@ def opcoes(relatorio: Relatorio, visao: str) -> dict[str, list[Any]]:
 def resumo(relatorio: Relatorio, visao: str, filtros: Filtros) -> dict[str, Any]:
     recorte = filtrar(relatorio, visao, filtros)
     ids = [i for i in ORDEM_VISAO[visao] if recorte.operacao is None or INDICADORES[i].operacao == recorte.operacao]
-    return {
+    dados: dict[str, Any] = {
         "contexto": contexto(relatorio), "visao": visao,
         "recorte": "RECORTE_FILTRADO" if filtros.recortado(visao) else "PERIODO_COMPLETO",
         "indicadores": [_indicador(relatorio, recorte, INDICADORES[i]) for i in ids],
         "contagens": _contagens(recorte.docs), "semAtributo": recorte.sem_atributo,
         "opcoes": opcoes(relatorio, visao),
     }
+    if visao == "saldo":
+        # SPEC 04E · S4: saldo líquido do PERÍODO inteiro (os filtros da tabela não se aplicam), à parte das parcelas.
+        from cbs.relatorios_saldo import saldo_liquido  # import tardio: relatorios_saldo depende deste módulo
+
+        dados["saldoLiquido"] = saldo_liquido(relatorio.documentos, relatorio)
+    return dados
 
 
 # ---- documentos e detalhe ----

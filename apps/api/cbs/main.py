@@ -26,6 +26,7 @@ from cbs import (
     lotes_rfb,
     lotes_sap,
     relatorios_api,
+    relatorios_fontes,
     rfb_auditoria,
     rfb_configuracao,
     rfb_credenciais,
@@ -60,6 +61,8 @@ def configure_logging() -> None:
 
 
 configure_logging()
+# SPEC 04E · S3: CBS_RELATORIOS_LEITURA inválida impede o boot (sem adivinhar a fonte dos relatórios).
+relatorios_fontes.modo_leitura()
 app = FastAPI(title="Apuração Assistida CBS", version="0.1.0")
 app.include_router(auth.router)
 app.include_router(companies.router)

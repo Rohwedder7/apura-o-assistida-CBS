@@ -45,6 +45,7 @@ from cbs.jobs import (
     safe_correlation,
 )
 from cbs.observability import current_correlation
+from cbs.rfb_historico_leitura import Agregacao, PaginaTipada
 from cbs.rfb_http import http_fields
 from cbs.rfb_snapshot import Cabeca, Escopos, SnapshotPagina
 from cbs.sap_drafts import (
@@ -581,6 +582,38 @@ class Persistence:
         if cutoff is not None:
             params["corteConhecimento"] = utc_text(cutoff)
         return Cabeca.model_validate(await self._call("GET", "/rfb-snapshot/head", params=params))
+
+    # ---- SPEC 04E · agregação e lista tipadas (histórico da 02H). Somente leitura; a especificação é fechada. ----
+
+    async def rfb_history_aggregate(
+        self, environment: str, base_cnpj: str, pa: str, feed: str, medidas: tuple[str, ...],
+        cutoff: datetime | None = None, dimensao: str | None = None, filtros: dict[str, Any] | None = None,
+    ) -> Agregacao:
+        """Totais por medida da versão vigente no corte, documento em conflito excluído. Contrato estrito."""
+        body: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed, "pa": pa,
+                                "conflito": "EXCLUIR_DOCUMENTO", "medidas": list(medidas)}
+        if cutoff is not None:
+            body["corteConhecimento"] = utc_text(cutoff)
+        if dimensao is not None:
+            body["dimensao"] = dimensao
+        if filtros:
+            body["filtros"] = filtros
+        return Agregacao.model_validate(await self._call("POST", "/rfb-history/aggregate", body, timeout=30.0))
+
+    async def rfb_history_rows(
+        self, environment: str, base_cnpj: str, pa: str, feed: str, conflito: str = "MARCAR",
+        cutoff: datetime | None = None, cursor: str | None = None, limit: int = 1000, ordenar: str | None = None,
+        direcao: str | None = None, filtros: dict[str, Any] | None = None,
+    ) -> PaginaTipada:
+        """Registros vigentes no corte, por keyset (cursor opaco da persistência). Contrato estrito."""
+        body: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed, "pa": pa,
+                                "conflito": conflito, "limit": limit}
+        for nome, valor in (("cursor", cursor), ("ordenar", ordenar), ("direcao", direcao), ("filtros", filtros)):
+            if valor:
+                body[nome] = valor
+        if cutoff is not None:
+            body["corteConhecimento"] = utc_text(cutoff)
+        return PaginaTipada.model_validate(await self._call("POST", "/rfb-history/rows", body, timeout=30.0))
 
     async def rfb_scopes(self, environment: str) -> Escopos:
         """(raiz, PAs) com fato de documento oficial persistido no ambiente."""

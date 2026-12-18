@@ -43,7 +43,11 @@ class BancoFake:
         self.corte = datetime(2026, 12, 9, 10, 0, 0, 123456, tzinfo=UTC)
         self.lotes: dict[tuple[str, str], dict] = {}
         self.fatos: dict[tuple[str, str], list[dict]] = {}
+        # SPEC 04E: histórico tipado do mesmo arquivo (o `historico` do parser, não os fatos EAV).
+        self.historico: dict[tuple[str, str], list[dict]] = {}
+        self.sem_historico: set[tuple[str, str]] = set()
         self.chamadas: list[str] = []
+        self.cortes_head: list = []  # SPEC 04E · S5: corte pedido ao cabeça (None = relógio do banco)
         self.ambiente = ambiente  # SPEC 06E: os lotes só existem neste ambiente
         self.ambientes_lidos: list[str] = []
         self.falha: Exception | None = None
@@ -61,7 +65,9 @@ class BancoFake:
                 data = path.read_bytes()
                 lote = catalogo.parse(feed, data, json.loads(data)["tiqueteSolicitacao"], base)
                 sha, gerado, schema, facts = lote.sha256, lote.generated_at, lote.schema_version, lote.facts
+                self.historico[(base, feed)] = list(lote.historico["registros"]) if lote.historico else []
             else:
+                self.historico[(base, feed)] = []
                 sha, gerado, schema, facts = hashlib.sha256(f"vazio|{base}|{feed}".encode()).hexdigest(), \
                     capturado, catalogo.schema_version(feed), ()
             lote_id = f"00000000-0000-4000-8000-{numero:012d}"
@@ -87,6 +93,7 @@ class BancoFake:
 
     async def rfb_snapshot_head(self, environment, base_cnpj, pa, cutoff=None):
         self.chamadas.append("head")
+        self.cortes_head.append(cutoff)
         self._falhar()
         self.ambientes_lidos.append(environment)
         feeds = {}
@@ -106,6 +113,73 @@ class BancoFake:
         pagina = linhas[inicio:inicio + limit]
         proximo = pagina[-1]["id"] if inicio + limit < len(linhas) else None
         return self._pagina.model_validate({"facts": pagina, "nextAfter": proximo})
+
+    # ---- SPEC 04E · S1/S2: agregação e lista tipadas no MESMO corte do cabeça ----
+
+    def _registros_tipados(self, base_cnpj, pa, feed):
+        from cbs.batches import utc_text
+
+        lote = self.lotes[(base_cnpj, feed)]
+        linhas = []
+        for r in self.historico.get((base_cnpj, feed), []):
+            if r["pa"] != pa:
+                continue
+            linhas.append({
+                "itemKey": f"of1:{r['origem']}:{r['documento']}:{r['chave']}", "pa": r["pa"], "origem": r["origem"],
+                "documento": r["documento"], "chave": r["chave"], "emissao": r["emissao"], "registro": r["registro"],
+                "atualizacao": r["atualizacao"], "knownAt": utc_text(lote["capturedAt"]),
+                "sourcePointer": r["sourcePointer"], "loteId": lote["loteId"], "loteSha256": lote["sha256"],
+                "loteVersao": 1, "loteCapturedAt": utc_text(lote["capturedAt"]), "escritaPor": "INGESTAO",
+                "valores": {k: None if v is None else f"{v:.2f}" for k, v in r["valores"].items()},
+                "conflitoVersao": False, "documentoEmConflito": False,
+            })
+        return sorted(linhas, key=lambda linha: linha["itemKey"])
+
+    async def rfb_history_aggregate(self, environment, base_cnpj, pa, feed, medidas, cutoff=None, dimensao=None,
+                                    filtros=None):
+        from decimal import Decimal
+
+        from cbs.rfb_historico_leitura import Agregacao
+        from cbs.rfb_oficial import HISTORICO_COLUNA
+
+        self.chamadas.append("aggregate")
+        self._falhar()
+        assert cutoff == self.corte and environment == self.ambiente
+        linhas = self._registros_tipados(base_cnpj, pa, feed)
+        pendente = (base_cnpj, feed) in self.sem_historico and bool(linhas)
+        total, informados, sem_valor = {}, {}, {}
+        for medida in medidas:
+            valores = [Decimal(v) for linha in linhas if (v := linha["valores"][HISTORICO_COLUNA[medida]]) is not None]
+            total[medida] = f"{sum(valores, Decimal('0.00')):.2f}" if valores else None
+            informados[medida], sem_valor[medida] = len(valores), len(linhas) - len(valores)
+        lote = self.lotes[(base_cnpj, feed)]
+        return Agregacao.model_validate({
+            "corte": self.corte, "total": total, "informados": informados, "semValor": sem_valor,
+            "registros": 0 if pendente else len(linhas), "documentos": len({linha["chave"] for linha in linhas}),
+            "conflitos": {"registros": 0, "documentos": 0},
+            "lotes": [] if not linhas or pendente else [{"loteId": lote["loteId"], "versao": 1,
+                                                         "escritaPor": "INGESTAO", "registros": len(linhas)}],
+            "cobertura": {"lotesOficiais": 1 if linhas else 0, "semHistorico": 1 if pendente else 0,
+                          "loteIdsSemHistorico": [lote["loteId"]] if pendente else []},
+        })
+
+    async def rfb_history_rows(self, environment, base_cnpj, pa, feed, conflito="MARCAR", cutoff=None, cursor=None,
+                               limit=1000, ordenar=None, direcao=None, filtros=None):
+        from cbs.rfb_historico_leitura import PaginaTipada
+
+        self.chamadas.append("rows")
+        self._falhar()
+        assert cutoff == self.corte and environment == self.ambiente and conflito == "MARCAR"
+        assert ordenar in (None, "chave") and direcao in (None, "asc", "desc")
+        linhas = self._registros_tipados(base_cnpj, pa, feed)
+        if ordenar == "chave":
+            # SPEC 04E · S6: chave em ordem de bytes (COLLATE "C" na persistência), desempate por itemKey crescente.
+            linhas.sort(key=lambda linha: linha["itemKey"])
+            linhas.sort(key=lambda linha: linha["chave"], reverse=direcao == "desc")
+        inicio = 0 if cursor is None else int(cursor[1:])
+        pagina = linhas[inicio:inicio + limit]
+        proximo = f"c{inicio + limit}" if inicio + limit < len(linhas) else None
+        return PaginaTipada.model_validate({"corte": self.corte, "registros": pagina, "nextCursor": proximo})
 
     async def rfb_scopes(self, environment):
         self.chamadas.append("scopes")

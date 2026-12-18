@@ -36,8 +36,8 @@ const FINANCIAL_COLUMNS = ["principal", "multa", "juros", "total"] as const;
 const FINANCIAL_PREFIX: Record<"PAGAMENTOS" | "RECOLHIMENTOS", string> = {
   PAGAMENTOS: "PAGAMENTO", RECOLHIMENTOS: "RECOLHIMENTO",
 };
-const ORIGENS = [0, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55, 56];
-const DOCUMENTOS = [55, 57, 62, 63, 64, 65, 66, 67, 83, 91, 92, 93, 94, 97, 98];
+export const ORIGENS = [0, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55, 56];
+export const DOCUMENTOS = [55, 57, 62, 63, 64, 65, 66, 67, 83, 91, 92, 93, 94, 97, 98];
 const ALL_VALUE_KEYS = [...new Set([...DOCUMENT_COLUMNS.DEBITOS, ...DOCUMENT_COLUMNS.CREDITOS].map(([, key]) => key))];
 
 const amount = { type: ["string", "null"], pattern: "^-?\\d{1,16}\\.\\d{2}$" } as const;

@@ -10,7 +10,7 @@ import type { ApiError } from "@/lib/api";
 import { splitKey } from "@/lib/demo";
 import { pageItems } from "@/lib/pagination";
 import {
-  COLUMN_LABEL, compositionCloses, describeRelFilters, type Documentos, hasFilters, isPageBeyondTotal, PAGE_SIZES, type RelState,
+  COLUMN_LABEL, compositionCloses, erroRelatorio, describeRelFilters, type Documentos, hasFilters, isPageBeyondTotal, PAGE_SIZES, type RelState,
   type Resumo, semAtributoTexto, sortFields, valueText,
 } from "@/lib/relatorios";
 import { cn } from "@/lib/utils";
@@ -96,7 +96,7 @@ export function DocumentsSection({ state, resumo, lista, error, loading, columns
 
   let body: ReactNode;
   if (error?.status === 403) body = <div className="p-gutter"><RestrictedState title="Ambiente restrito">Seu perfil não pode ler este ambiente. O servidor também recusa a leitura.</RestrictedState></div>;
-  else if (error) body = <ErrorState embedded title="Não foi possível carregar os documentos" error={error} onRetry={onRetry} />;
+  else if (error) body = <ErrorState embedded {...erroRelatorio(error, "Não foi possível carregar os documentos")} onRetry={onRetry} />;
   else if (!lista) body = <LoadingState label="Carregando documentos" lines={6} className="border-t border-regua p-gutter" />;
   else if (isPageBeyondTotal(lista)) {
     body = <EmptyState embedded title="Esta página não existe mais" action={<Button variant="outline" size="sm" onClick={() => onPage(lista.totalPaginas)}>Ir para a última página ({lista.totalPaginas})</Button>}>

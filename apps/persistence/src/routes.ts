@@ -5,6 +5,7 @@ import { registerCoverageRoutes } from "./coverage.js";
 import { registerHistoricoJobRoutes } from "./historicoJobs.js";
 import { registerJobRoutes } from "./jobs.js";
 import { registerReconciliationRoutes } from "./reconciliation.js";
+import { registerRfbAggregateRoutes } from "./rfbAggregate.js";
 import { registerRfbConfigRoutes } from "./rfbConfig.js";
 import { registerRfbCredentialRoutes } from "./rfbCredentials.js";
 import { registerRfbEventRoutes } from "./rfbEventReads.js";
@@ -197,6 +198,7 @@ export function registerRoutes(
   registerRfbReadRoutes(server, prisma);
   registerRfbSnapshotRoutes(server, prisma);
   registerHistoricoJobRoutes(server, prisma);
+  registerRfbAggregateRoutes(server, prisma);
   registerRfbTokenRoutes(server, prisma);
   registerRfbCredentialRoutes(server, prisma);
   registerRfbConfigRoutes(server, prisma);

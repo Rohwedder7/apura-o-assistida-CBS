@@ -5,7 +5,7 @@
  * Chave e CNPJ são texto. Com dados reais, chave e parceiro na URL precisam de revisão (aparecem em logs).
  */
 import { z } from "zod";
-import { api, download } from "./api.ts";
+import { api, ApiError, download } from "./api.ts";
 import { formatMoney, isDecimal, parseCents } from "./money.ts";
 
 export const VISOES = ["creditos", "debitos", "saldo", "conciliacao"] as const;
@@ -255,6 +255,13 @@ export function exportacaoPath(state: RelState, formato: "csv" | "xlsx"): string
 export const detalhePath = (state: RelState, doc: string) => `/v1/relatorios/documentos/${encodeURIComponent(doc)}?${scopeParams(state)}`;
 export const escoposPath = (ambiente: AmbienteRel) => `/v1/relatorios/escopos?environment=${ambiente}`;
 export const ambientesPath = () => "/v1/relatorios/ambientes";
+/** SPEC 04E · S5: 12 PAs de calendário terminando no PA escolhido (o servidor recusa intervalo maior). */
+export function posicaoIntervalo(pa: string): { paDe: string; paAte: string } {
+  const indice = Number(pa.slice(0, 4)) * 12 + Number(pa.slice(5, 7)) - 1 - 11;
+  return { paDe: `${Math.floor(indice / 12)}-${String((indice % 12) + 1).padStart(2, "0")}`, paAte: pa };
+}
+export const posicaoPath = (state: RelState) =>
+  `/v1/relatorios/posicao?${new URLSearchParams({ environment: state.ambiente, baseCnpj: state.raiz, ...posicaoIntervalo(state.pa) })}`;
 /** Identidade da lista: tudo menos o detalhe aberto (abrir/fechar o detalhe não recarrega a lista). */
 export const listKey = (state: RelState) => documentosPath({ ...state, doc: undefined });
 export const summaryKey = (state: RelState) => resumoPath(state);
@@ -317,13 +324,47 @@ const semAtributoSchema = z.strictObject({
 });
 export type SemAtributo = z.infer<typeof semAtributoSchema>;
 
+// ---- SPEC 04E · S4: saldo líquido do período (calculado pela aplicação; regra do Fiscal revisável, NAO_APROVADA) ----
+const coberturaLiquido = z.strictObject({
+  situacao: z.enum(["COMPLETA", "INCOMPLETA"]),
+  entrada: z.strictObject({ situacao: z.enum(["COMPLETA", "INCOMPLETA", "NAO_IMPORTADA"]), motivos: z.array(code) }),
+  saida: z.strictObject({ situacao: z.enum(["COMPLETA", "INCOMPLETA", "NAO_IMPORTADA"]), motivos: z.array(code) }),
+});
+const liquidoMotivo = z.enum(["SEM_DADO_DEBITOS", "SEM_DADO_CREDITOS", "SEM_DADO_NOS_DOIS_FEEDS"]);
+const liquidoSinal = z.enum(["A_PAGAR", "SALDO_CREDOR_LIQUIDO", "ZERO"]);
+export const memoriaCalculoSchema = z.strictObject({
+  indicadorId: z.literal("saldo_liquido"), formula: z.string(), camposOficiais: z.array(z.string()),
+  escopo: z.strictObject({ ambiente: z.enum(AMBIENTES_REL), pa: z.string().regex(PA), abrangencia: z.literal("PERIODO_COMPLETO") }),
+  corte: z.string(), versaoDoMotor: z.string().max(40), cobertura: coberturaLiquido,
+  documentosIncluidos: z.strictObject({ debitos: contagem, creditos: contagem }),
+  documentosFora: z.strictObject({ conflito: contagem, semValor: contagem, ambiguo: contagem }),
+  parcelas: z.tuple([
+    z.strictObject({ medida: z.literal("debito_saldo"), valor: money.nullable() }),
+    z.strictObject({ medida: z.literal("credito_saldo"), valor: money.nullable() }),
+  ]),
+  rotulo: z.string(), aprovacaoFiscal: z.literal("NAO_APROVADA"), limitacao: z.string(),
+});
+export type MemoriaCalculo = z.infer<typeof memoriaCalculoSchema>;
+const liquidoValor = z.strictObject({
+  valor: money.nullable(), situacao: z.enum(["disponivel", "indisponivel"]), motivo: liquidoMotivo.nullable(), sinal: liquidoSinal.nullable(),
+}).refine((item) => (item.situacao === "disponivel") === (item.valor !== null)
+  && (item.valor === null) === (item.motivo !== null) && (item.valor === null) === (item.sinal === null), "saldo líquido incoerente");
+export const saldoLiquidoSchema = z.strictObject({
+  id: z.literal("saldo_liquido"), rotulo: z.string(), valor: money.nullable(), situacao: z.enum(["disponivel", "indisponivel"]),
+  motivo: liquidoMotivo.nullable(), sinal: liquidoSinal.nullable(), avisos: z.array(z.literal("COBERTURA_INCOMPLETA")),
+  ressalvas: z.array(code), origemCalculo: z.literal("CALCULADO_PELA_APLICACAO"), valorARecolher: z.literal(false),
+  memoriaCalculo: memoriaCalculoSchema,
+}).refine(({ valor, situacao, motivo, sinal }) => liquidoValor.safeParse({ valor, situacao, motivo, sinal }).success, "saldo líquido incoerente");
+export type SaldoLiquido = z.infer<typeof saldoLiquidoSchema>;
+
 export const resumoSchema = z.strictObject({
   contexto: contextoSchema, visao: z.enum(VISOES), recorte: z.enum(["PERIODO_COMPLETO", "RECORTE_FILTRADO"]),
   indicadores: z.array(indicadorSchema),
   contagens: z.strictObject({ apuracao: z.record(z.string(), z.number().int()), apropriacao: z.record(z.string(), z.number().int()) }),
   semAtributo: semAtributoSchema,
   opcoes: z.strictObject({ origens: z.array(z.number().int()), modelos: z.array(z.number().int()), series: z.array(z.string().regex(SERIE)) }),
-});
+  saldoLiquido: saldoLiquidoSchema.optional(),
+}).refine((resumo) => (resumo.visao === "saldo") === (resumo.saldoLiquido !== undefined), "saldo líquido só na visão saldo");
 export type Resumo = z.infer<typeof resumoSchema>;
 
 const situacaoSchema = z.strictObject({
@@ -398,6 +439,28 @@ export const ambientesSchema = z.strictObject({
   })),
 });
 export type Ambientes = z.infer<typeof ambientesSchema>;
+
+// ---- SPEC 04E · S5: posição por competência (estoque e movimento por PA, mesmo corte, sem total) ----
+const posicaoLinhaSchema = z.strictObject({
+  pa: z.string().regex(PA), situacao: z.enum(["com_dados", "sem_dados"]),
+  estoque: z.strictObject({ debitoSaldo: money.nullable(), creditoSaldo: money.nullable(), saldoLiquido: liquidoValor }),
+  movimento: z.strictObject({ debitoApurado: money.nullable(), creditoApurado: money.nullable() }),
+  cobertura: coberturaLiquido.nullable(), memoriaCalculo: memoriaCalculoSchema.nullable(),
+});
+export type PosicaoLinha = z.infer<typeof posicaoLinhaSchema>;
+export const posicaoSchema = z.strictObject({
+  contexto: z.strictObject({
+    environment: z.enum(AMBIENTES_REL), baseCnpj: z.string().regex(RAIZ), paDe: z.string().regex(PA), paAte: z.string().regex(PA),
+    corte: z.string(), aprovacaoFiscal: z.literal("NAO_APROVADA"), evidencia: z.enum(["SINTETICA_SOFTWARE", "RECEITA_SEM_SAP"]),
+    procedencia: procedenciaReceitaSchema,
+  }),
+  corte: z.string(), pas: z.array(posicaoLinhaSchema).max(12),
+  limitacoes: z.array(z.enum(["COBERTURA_POR_FEED_SEM_PA", "SEM_TOTAL_ENTRE_PAS"])),
+  regras: z.strictObject({ estoqueEMovimento: z.literal("NUNCA_SOMADOS"), entrePAs: z.literal("SEM_ACUMULO"), paiEFilho: z.literal("SEM_DUPLA_CONTAGEM") }),
+  origemCalculo: z.literal("CALCULADO_PELA_APLICACAO"), aprovacaoFiscal: z.literal("NAO_APROVADA"), formula: z.string(), limitacao: z.string(),
+});
+export type Posicao = z.infer<typeof posicaoSchema>;
+export const fetchPosicao = (state: RelState, signal?: AbortSignal) => api("GET", posicaoPath(state), posicaoSchema, undefined, signal);
 export const fetchAmbientes = (signal?: AbortSignal) => api("GET", ambientesPath(), ambientesSchema, undefined, signal);
 export const fetchEscopos = (ambiente: AmbienteRel, signal?: AbortSignal) =>
   api("GET", escoposPath(ambiente), escoposSchema, undefined, signal);
@@ -411,6 +474,33 @@ export const fetchDetalhe = (state: RelState, doc: string, signal?: AbortSignal)
   api("GET", detalhePath(state, doc), detalheSchema, undefined, signal);
 
 // ---- textos ----
+
+const LIQUIDO_MOTIVO_LABEL: Record<string, string> = {
+  SEM_DADO_DEBITOS: "sem documento de débito com valor", SEM_DADO_CREDITOS: "sem documento de crédito com valor",
+  SEM_DADO_NOS_DOIS_FEEDS: "sem documento com valor em débitos e créditos",
+};
+const LIQUIDO_SINAL_LABEL: Record<string, string> = {
+  A_PAGAR: "A pagar (não é valor a recolher)", SALDO_CREDOR_LIQUIDO: "Saldo credor líquido", ZERO: "Zero",
+};
+export const liquidoSinalTexto = (sinal: string | null) => (sinal ? LIQUIDO_SINAL_LABEL[sinal] ?? "Sinal não reconhecido" : "Não se aplica");
+export const liquidoMotivoTexto = (motivo: string | null) => (motivo ? LIQUIDO_MOTIVO_LABEL[motivo] ?? "motivo não reconhecido" : "");
+/** Valor exato do líquido; indisponível sempre com o motivo, nunca "0,00" por ausência. */
+export function liquidoTexto(item: Pick<SaldoLiquido, "valor" | "motivo">): string {
+  return item.valor === null ? `Indisponível: ${liquidoMotivoTexto(item.motivo)}` : formatMoney(item.valor);
+}
+export const PARCELA_LABEL: Record<string, string> = { debito_saldo: "Σ saldo devedor (débitos)", credito_saldo: "Σ saldo credor (créditos)" };
+
+/** SPEC 04E: leitura tipada com lote ainda sem histórico (503 próprio, sem cair para a leitura antiga). */
+export const historicoPendente = (error: { status: number; code?: string } | undefined) =>
+  error?.status === 503 && error.code === "HISTORICO_PENDENTE";
+export const HISTORICO_PENDENTE_TEXTO = "O histórico tipado dos arquivos da Receita ainda não foi gerado para algum lote deste escopo. "
+  + "Os totais não são exibidos para não misturar leituras. Um administrador pode recarregar o histórico em Receita Federal.";
+/** Título e mensagem do estado de erro: o histórico pendente tem texto próprio (o protocolo de suporte é mantido). */
+export function erroRelatorio(error: ApiError, title: string): { title: string; error: ApiError } {
+  if (!historicoPendente(error)) return { title, error };
+  return { title: "Histórico da Receita pendente neste escopo",
+    error: new ApiError(error.status, HISTORICO_PENDENTE_TEXTO, {}, { code: error.code, correlationId: error.correlationId, retryable: error.retryable }) };
+}
 
 /** null = sem registro/linha ("Não informado"); ambíguo = não somado; omitido = zero por omissão na fonte, visível. */
 export function valueText(value: string | null, flags: { omitido?: boolean; ambiguo?: boolean } = {}): string {

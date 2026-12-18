@@ -61,6 +61,8 @@ services:
       CBS_PERSISTENCE_TOKEN: ${CBS_PERSISTENCE_TOKEN:-local-demo-service-token-change-me}
       CBS_FIXTURES: /app/fixtures
       CBS_RFB_CREDENTIAL_REF: ${CBS_RFB_CREDENTIAL_REF:-cred-sintetica-01}
+      # SPEC 04E: fonte da Receita nos relatórios (eav | tipado | paridade); valor inválido impede o boot.
+      CBS_RELATORIOS_LEITURA: ${CBS_RELATORIOS_LEITURA:-eav}
       # SPEC 03A: bruto SAP enviado pelo operador; volume próprio, montado só na API e no sap-worker.
       CBS_SAP_RAW_DIR: /var/lib/cbs/sap
     volumes:

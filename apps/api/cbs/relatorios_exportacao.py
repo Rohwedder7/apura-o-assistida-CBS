@@ -1,7 +1,13 @@
-"""Exportação dos relatórios em CSV e XLSX (SPEC 05J · F3). Módulo puro: sem rede, banco ou relógio.
+"""Exportação dos relatórios em CSV e XLSX (SPEC 05J · F3; SPEC 04E · S6). Módulo puro: sem rede, banco ou relógio.
 
 O arquivo é o mesmo conjunto da tela: mesmos filtros, indicador e ordenação (`linhas_do_relatorio`), sem paginação e
 sem truncamento (acima de `LIMITE_EXPORTACAO` documentos a exportação é recusada inteira). Todas as colunas da visão.
+
+SPEC 04E · S6 (`exportar_continuo`): na leitura tipada, ordenada pela chave de acesso (ou sem ordenação escolhida), os
+documentos chegam um a um pelo cursor da lista tipada (`Percurso`), passam pelo MESMO predicado (`aceita`) e pela mesma
+linha, e o arquivo é escrito em disco temporário (memória limitada, sem teto de documentos). Nada é entregue antes do
+fim: a conferência Σ lista = agregação acontece no fim do percurso e qualquer falha descarta o arquivo inteiro. Na
+visão "saldo" o contexto traz o saldo líquido do período (`cbs.relatorios_saldo`).
 Dinheiro sai como texto decimal com vírgula; ausente = "Não informado", nunca 0. Texto livre que comece (inclusive
 após espaços) por `=`, `+`, `-`, `@`, tabulação, CR ou variantes de largura total recebe `'` na frente (injeção de
 fórmula); o dinheiro validado segue caminho próprio e não é alterado (−2,00 continua "-2,00").
@@ -11,29 +17,36 @@ CSV: UTF-8 com BOM, separador `;`, CRLF, contexto repetido em colunas de cada li
 """
 import csv
 import io
-from collections.abc import Iterable
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import IO, Any
 
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 
 from cbs.coverage import iso_z
 from cbs.relatorios import (
     COLUNAS_VALOR,
     INDICADORES,
     ROTULO_COLUNA,
+    SEM_ATRIBUTO,
     Documento,
     Filtros,
+    Percurso,
     Relatorio,
+    aceita,
     atualizacao_doc,
     contexto,
     emissao_doc,
+    indicador_da_visao,
     linhas_do_relatorio,
     serie_doc,
+    validar_filtros,
     valor_coluna,
 )
+from cbs.relatorios_saldo import Acumulador, saldo_liquido
 
 LIMITE_EXPORTACAO = 50_000
 NAO_INFORMADO = "Não informado"
@@ -53,6 +66,14 @@ VISAO_ROTULO = {"creditos": "Créditos", "debitos": "Débitos", "saldo": "Saldo 
                 "conciliacao": "Conciliação Receita × SAP"}
 AMBIENTE_ROTULO = {"demo": "Demonstração", "homologacao": "Produção Restrita (QAS)", "producao": "Produção"}
 COBERTURA_ROTULO = {"COMPLETA": "Completa", "INCOMPLETA": "Incompleta", "NAO_IMPORTADA": "Não importada"}
+# Arquivo em memória até este tamanho; acima, o temporário vai para o disco (memória limitada em qualquer volume).
+MEMORIA_ARQUIVO = 8 * 1024 * 1024
+ORDENACOES_CONTINUAS = (None, "chave")  # ordens que o cursor da lista tipada entrega sem ordenar em memória
+SINAL_ROTULO = {"A_PAGAR": "A pagar (não é valor a recolher)", "SALDO_CREDOR_LIQUIDO": "Saldo credor líquido",
+                "ZERO": "Zero"}
+LIQUIDO_MOTIVO = {"SEM_DADO_DEBITOS": "sem documento de débito com valor",
+                  "SEM_DADO_CREDITOS": "sem documento de crédito com valor",
+                  "SEM_DADO_NOS_DOIS_FEEDS": "sem documento com valor nos dois feeds"}
 
 
 class ExportacaoAcimaDoLimite(Exception):
@@ -144,8 +165,25 @@ def _descrever_filtros(filtros: Filtros) -> str:
     return "; ".join(partes) or "Sem filtros (período completo)"
 
 
+def _saldo_contexto(saldo: dict[str, Any]) -> list[tuple[str, str]]:
+    memoria = saldo["memoriaCalculo"]
+    valor = (texto_celula(Dinheiro(Decimal(saldo["valor"]))) if saldo["valor"] is not None
+             else f"Indisponível ({LIQUIDO_MOTIVO.get(saldo['motivo'], 'motivo não reconhecido')})")
+    fora = memoria["documentosFora"]
+    incluidos = memoria["documentosIncluidos"]
+    documentos = (f"{incluidos['debitos']} de débito e {incluidos['creditos']} de crédito incluídos; fora: "
+                  f"{fora['conflito']} em conflito, {fora['semValor']} sem valor, {fora['ambiguo']} ambíguos")
+    return [
+        (saldo["rotulo"], valor),
+        ("Saldo líquido · sinal", SINAL_ROTULO.get(saldo["sinal"] or "", "Não se aplica")),
+        ("Saldo líquido · fórmula", memoria["formula"]),
+        ("Saldo líquido · cobertura", COBERTURA_ROTULO.get(memoria["cobertura"]["situacao"], "Não reconhecida")),
+        ("Saldo líquido · documentos", documentos),
+    ]
+
+
 def _contexto(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str | None, ordenar: str | None,
-              direcao: str, gerado_em: datetime) -> list[tuple[str, str]]:
+              direcao: str, gerado_em: datetime, saldo: dict[str, Any] | None = None) -> list[tuple[str, str]]:
     ctx = contexto(relatorio)
 
     def cob(lado: str) -> str:
@@ -162,6 +200,7 @@ def _contexto(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str
         ("Indicador", INDICADORES[indicador].rotulo if indicador else "Nenhum (todos os documentos)"),
         ("Ordenação", f"{ROTULO_COLUNA[ordenar]} ({'crescente' if direcao == 'asc' else 'decrescente'})"
          if ordenar else "Ordem padrão"),
+        *(_saldo_contexto(saldo) if saldo is not None else ()),
         ("Cálculo", "Calculado pela aplicação"), ("Aprovação fiscal", "Não aprovada"),
         ("Procedência Receita", ctx["procedencia"]["receita"]["rotulo"]),
         ("Procedência SAP", ctx["procedencia"]["sap"]["rotulo"]),
@@ -169,37 +208,67 @@ def _contexto(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str
     ]
 
 
-def _csv(cabecalho: list[str], linhas: Iterable[list[Celula]], ctx: list[tuple[str, str]]) -> bytes:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
-    writer.writerow([neutralizar(nome) for nome, _ in ctx] + cabecalho)
-    fixos = [neutralizar(valor) for _, valor in ctx]
-    for linha in linhas:
-        writer.writerow(fixos + [texto_celula(c) for c in linha])
-    return buffer.getvalue().encode("utf-8-sig")
+class Escritor:
+    """Escreve o arquivo inteiro num temporário (memória até `MEMORIA_ARQUIVO`, depois disco) e só então o entrega.
 
+    CSV: corpo primeiro (o contexto, que repete em cada linha, só é conhecido no fim do percurso), depois cabeçalho +
+    contexto + corpo no arquivo final. XLSX: modo de escrita contínua do openpyxl, toda célula como texto."""
 
-def _xlsx(cabecalho: list[str], linhas: Iterable[list[Celula]], ctx: list[tuple[str, str]]) -> bytes:
-    book = Workbook()
-    docs = book.active
-    docs.title = "Documentos"
+    def __init__(self, formato: str, cabecalho: list[str]):
+        self.formato, self.cabecalho, self.documentos = formato, cabecalho, 0
+        if formato == "csv":
+            # Fechado em `finalizar` ou `descartar` (vive o percurso inteiro; não cabe num `with`).
+            self._corpo: Any = tempfile.SpooledTemporaryFile(  # noqa: SIM115
+                max_size=MEMORIA_ARQUIVO, mode="w+", newline="", encoding="utf-8")
+            self._csv = csv.writer(self._corpo, delimiter=";", lineterminator="\r\n")
+        else:
+            self._livro = Workbook(write_only=True)
+            self._docs = self._livro.create_sheet("Documentos")
+            self._texto(self._docs, cabecalho)
 
-    def escrever(sheet: Any, valores: list[str]) -> None:
-        sheet.append(valores)
-        for cell in sheet[sheet.max_row]:
-            cell.data_type = "s"  # sempre texto: chave, CNPJ e dinheiro nunca viram número nem fórmula
-            cell.number_format = "@"
+    @staticmethod
+    def _texto(folha: Any, valores: list[str]) -> None:
+        celulas = []
+        for valor in valores:
+            celula = WriteOnlyCell(folha, value=valor)
+            celula.data_type = "s"  # sempre texto: chave, CNPJ e dinheiro nunca viram número nem fórmula
+            celula.number_format = "@"
+            celulas.append(celula)
+        folha.append(celulas)
 
-    escrever(docs, cabecalho)
-    for linha in linhas:
-        escrever(docs, [texto_celula(c) for c in linha])
-    aba = book.create_sheet("Contexto")
-    escrever(aba, ["Campo", "Valor"])
-    for nome, valor in ctx:
-        escrever(aba, [neutralizar(nome), neutralizar(valor)])
-    saida = io.BytesIO()
-    book.save(saida)
-    return saida.getvalue()
+    def linha(self, celulas: list[Celula]) -> None:
+        textos = [texto_celula(c) for c in celulas]
+        if self.formato == "csv":
+            self._csv.writerow(textos)
+        else:
+            self._texto(self._docs, textos)
+        self.documentos += 1
+
+    def finalizar(self, ctx: list[tuple[str, str]]) -> IO[bytes]:
+        saida: Any = tempfile.SpooledTemporaryFile(max_size=MEMORIA_ARQUIVO, mode="w+b")  # noqa: SIM115 - devolvido
+        if self.formato == "csv":
+            texto = io.TextIOWrapper(saida, encoding="utf-8-sig", newline="")
+            writer = csv.writer(texto, delimiter=";", lineterminator="\r\n")
+            writer.writerow([neutralizar(nome) for nome, _ in ctx] + self.cabecalho)
+            fixos = [neutralizar(valor) for _, valor in ctx]
+            self._corpo.seek(0)
+            for linha in csv.reader(self._corpo, delimiter=";"):
+                writer.writerow(fixos + linha)
+            texto.flush()
+            texto.detach()
+            self._corpo.close()
+        else:
+            aba = self._livro.create_sheet("Contexto")
+            self._texto(aba, ["Campo", "Valor"])
+            for nome, valor in ctx:
+                self._texto(aba, [neutralizar(nome), neutralizar(valor)])
+            self._livro.save(saida)
+        saida.seek(0)
+        return saida
+
+    def descartar(self) -> None:
+        if self.formato == "csv":
+            self._corpo.close()
 
 
 def exportar(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str | None, ordenar: str | None,
@@ -209,9 +278,44 @@ def exportar(relatorio: Relatorio, visao: str, filtros: Filtros, indicador: str 
     if len(linhas) > LIMITE_EXPORTACAO:
         raise ExportacaoAcimaDoLimite()
     com_indicador = escolhido is not None
-    cabecalho = _colunas(visao, com_indicador)
-    corpo = [_linha(visao, doc, valor, com_indicador) for doc, valor in linhas]
+    escritor = Escritor(formato, _colunas(visao, com_indicador))
+    for doc, valor in linhas:
+        escritor.linha(_linha(visao, doc, valor, com_indicador))
+    saldo = saldo_liquido(relatorio.documentos, relatorio) if visao == "saldo" else None
     ctx = _contexto(relatorio, visao, filtros, None if escolhido is None else escolhido.id, ordenar, direcao,
-                    gerado_em)
-    conteudo = _csv(cabecalho, corpo, ctx) if formato == "csv" else _xlsx(cabecalho, corpo, ctx)
-    return conteudo, len(linhas)
+                    gerado_em, saldo)
+    with escritor.finalizar(ctx) as arquivo:
+        return arquivo.read(), len(linhas)
+
+
+async def exportar_continuo(percurso: Percurso, visao: str, filtros: Filtros, indicador: str | None,
+                            ordenar: str | None, direcao: str, formato: str,
+                            gerado_em: datetime) -> tuple[IO[bytes], int]:
+    """SPEC 04E · S6: mesmo conjunto e mesmas linhas de `exportar`, sem teto e com memória limitada. Só para as ordens
+    que o cursor entrega (`ORDENACOES_CONTINUAS`); sem ordenação escolhida, a ordem é a da chave de acesso (crescente).
+    Devolve o arquivo (posicionado no início; o chamador fecha) e a contagem."""
+    if ordenar not in ORDENACOES_CONTINUAS or percurso.direcao != (direcao if ordenar else "asc"):
+        raise ValueError("ordenação fora do percurso contínuo")
+    operacao = validar_filtros(visao, filtros)
+    escolhido = indicador_da_visao(visao, indicador, operacao)
+    com_indicador = escolhido is not None
+    escritor = Escritor(formato, _colunas(visao, com_indicador))
+    relatorio = percurso.relatorio
+    acumulador = Acumulador()
+    sem = dict.fromkeys(SEM_ATRIBUTO, 0)
+    try:
+        async for doc in percurso.documentos():
+            acumulador.adicionar(doc)  # o saldo líquido é do período inteiro: antes dos filtros da tabela
+            if not aceita(visao, filtros, operacao, doc, sem):
+                continue
+            valor = None if escolhido is None else escolhido.valor(doc)
+            if escolhido is not None and valor is None:
+                continue
+            escritor.linha(_linha(visao, doc, valor, com_indicador))
+        saldo = acumulador.resultado(relatorio) if visao == "saldo" else None
+        ctx = _contexto(relatorio, visao, filtros, None if escolhido is None else escolhido.id, "chave",
+                        percurso.direcao, gerado_em, saldo)
+        return escritor.finalizar(ctx), escritor.documentos
+    except BaseException:
+        escritor.descartar()
+        raise

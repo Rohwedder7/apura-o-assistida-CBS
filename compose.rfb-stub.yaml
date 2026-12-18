@@ -12,6 +12,8 @@ services:
     environment:
       CBS_RFB_REAL_UI: "true"
       CBS_QUOTA_DAILY_LIMIT: "4"
+      # SPEC 04E: fonte da Receita nos relatórios (eav | tipado | paridade); valor inválido impede o boot.
+      CBS_RELATORIOS_LEITURA: ${CBS_RELATORIOS_LEITURA:-eav}
 
   rfb-worker:
     build:

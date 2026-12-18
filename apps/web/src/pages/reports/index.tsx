@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/card";
 import { detailFocusPlan } from "@/lib/conciliacoes";
 import { formatPa } from "@/lib/demo";
 import {
-  AMBIENTE_REL_LABEL, applyFiltersState, buildRelSearch, changeAmbienteState, changeVisaoState, clearFiltersState, clearSortState, closeDocState,
+  AMBIENTE_REL_LABEL, applyFiltersState, erroRelatorio, buildRelSearch, changeAmbienteState, changeVisaoState, clearFiltersState, clearSortState, closeDocState,
   fetchAmbientes, fetchDetalhe, fetchDocumentos, fetchEscopos, fetchResumo, filtersFormKey, listKey, openDocState, pageSizeState,
   pageState, parseRelSearch, type RelFilters, type RelState, removeChipState, sortState, summaryKey, toggleIndicatorState, toggleSituacaoState,
   VISAO_LABEL, VISOES, type Visao,
@@ -28,6 +28,7 @@ import { FilterChips } from "./filter-chips";
 import { ReportFilters } from "./filters";
 import { Indicators, KpiRow } from "./indicators";
 import { ReportCatalog } from "./report-catalog";
+import { PosicaoCompetencia } from "./saldo-liquido";
 
 const PATH = "/relatorios";
 
@@ -171,7 +172,7 @@ export default function ReportsPage() {
         : <>
           <section aria-labelledby="indicadores-heading" className="rounded-surface border border-regua bg-folha">
             <h2 id="indicadores-heading" tabIndex={-1} className="sr-only">Indicadores calculados pela aplicação; selecione um para ver a composição</h2>
-            {resumo.error ? <ErrorState embedded title="Não foi possível carregar os indicadores" error={resumo.error} onRetry={resumo.retry} />
+            {resumo.error ? <ErrorState embedded {...erroRelatorio(resumo.error, "Não foi possível carregar os indicadores")} onRetry={resumo.retry} />
               : !resumo.data ? <LoadingState label="Carregando indicadores" lines={3} className="p-gutter" />
               : <>
                 <KpiRow resumo={resumo.data} state={state} onSelect={selectIndicator} onSituacao={setSituacao} />
@@ -184,6 +185,7 @@ export default function ReportsPage() {
                 </details>
               </>}
           </section>
+          {state.visao === "saldo" && <PosicaoCompetencia state={state} />}
           <DocumentsSection state={state} resumo={resumo.data} lista={listaVisivel} error={lista.error} loading={lista.loading} columns={columns}
             onRetry={lista.retry} onOpen={openDoc} onPage={changePage} onPageSize={(tamanho) => go(pageSizeState(state, tamanho))}
             onSort={(campo, direcao) => go(sortState(state, campo, direcao))} onClearSort={() => go(clearSortState(state))}

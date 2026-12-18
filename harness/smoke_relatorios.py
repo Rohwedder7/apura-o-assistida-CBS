@@ -1,12 +1,14 @@
 """Smoke dos relatórios lidos do banco (SPEC 05I). Só biblioteca padrão; rodar em projeto Docker descartável.
 
-Uso: python3 harness/smoke_relatorios.py [http://127.0.0.1:18090] --compose-project cbs-rel
+Uso: python3 harness/smoke_relatorios.py [http://127.0.0.1:18090] --compose-project cbs-rel [--leitura tipado]
 
 Pela borda nginx e com dados sintéticos: carga pelo fluxo real (scripts/carregar_demo_relatorios.py: simulador ->
 worker -> /source-batches); /api/v1/relatorios/* lê do banco (SPEC 06E: procedência exibida "Simulador (demonstração)" no ambiente
 demo, lote por feed, cobertura persistida); totais do cenário iguais aos da 05H; escopo sem dados = 404; /relatorios serve a SPA; no banco, todo
 SourceBatch tem procedencia RECEITA_FEDERAL. SPEC 05J: ordenação no servidor estável entre páginas, rodapé = indicador,
 exportação CSV/XLSX com o mesmo conjunto (BOM, `;`, no-store, nosniff, nome sem CNPJ) e ambiente real bloqueado (403).
+SPEC 04E: saldo líquido do período na visão saldo (573,00 − 130,00 = 443,00, com memória de cálculo e NAO_APROVADA),
+posição por competência no mesmo corte (sem total) e, na leitura tipada, exportação contínua pela chave igual à lista.
 Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
 """
 import argparse
@@ -105,8 +107,61 @@ def verificar_05j(cliente, params: dict) -> None:
     print(f"exportação: csv {len(linhas) - 1} linha(s) na ordem da tela, xlsx válido, ambiente real 403 EXPORTACAO_BLOQUEADA_ATE_06A")
 
 
-def run(base: str, project: str) -> None:
+def verificar_04e(cliente, params: dict, leitura: str) -> None:
+    """S4 saldo líquido, S5 posição por competência e S6 exportação pela chave (contínua na leitura tipada)."""
+    status, corpo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "visao": "saldo"})
+    item = (corpo or {}).get("saldoLiquido") or {}
+    memoria = item.get("memoriaCalculo") or {}
+    check(status == 200 and item.get("valor") == "443.00" and item.get("sinal") == "A_PAGAR", f"saldo líquido: {status}")
+    check(memoria.get("aprovacaoFiscal") == "NAO_APROVADA" and item.get("valorARecolher") is False, "saldo líquido aprovado")
+    check(memoria.get("corte") == corpo["contexto"]["corte"] and "saldoDevedor" in memoria.get("formula", ""),
+          "memória de cálculo sem corte ou fórmula")
+    status, posicao = cliente.chamar("GET", "/api/v1/relatorios/posicao", params={
+        "environment": "demo", "baseCnpj": params["baseCnpj"], "paDe": "2026-01", "paAte": "2026-12"})
+    check(status == 200 and "total" not in posicao, f"posição: {status}")
+    linhas = posicao["pas"]
+    check({linha["memoriaCalculo"]["corte"] for linha in linhas if linha["memoriaCalculo"]} == {posicao["corte"]},
+          "PAs em cortes diferentes")
+    agosto = next(linha for linha in linhas if linha["pa"] == "2026-08")
+    check(agosto["estoque"]["saldoLiquido"]["valor"] == "443.00" and agosto["movimento"]["debitoApurado"] == "633.00",
+          "posição de 2026-08 diverge")
+    status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos",
+                                   params={**params, "visao": "conciliacao", "ordenar": "chave", "tamanho": 100})
+    check(status == 200, f"lista por chave: {status}")
+    status, _cab, corpo_csv = baixar(cliente, {**params, "visao": "saldo", "formato": "csv", "ordenar": "chave"})
+    check(status == 200, f"exportação por chave: {status}")
+    csv_linhas = list(csv.reader(io.StringIO(corpo_csv.decode("utf-8-sig"), newline=""), delimiter=";"))
+    check(csv_linhas[1][csv_linhas[0].index("Saldo líquido do período")] == "443,00", "saldo líquido fora do contexto")
+    status, _cab, conc = baixar(cliente, {**params, "visao": "conciliacao", "formato": "csv", "ordenar": "chave"})
+    conc_linhas = list(csv.reader(io.StringIO(conc.decode("utf-8-sig"), newline=""), delimiter=";"))
+    indice = conc_linhas[0].index("Chave de acesso")
+    check(status == 200 and [linha[indice] for linha in conc_linhas[1:]] == [i["chave"] for i in lista["itens"]],
+          "exportação pela chave diferente da lista")
+    status, _cab, xlsx = baixar(cliente, {**params, "visao": "saldo", "formato": "xlsx"})
+    check(status == 200 and zipfile.is_zipfile(io.BytesIO(xlsx)), f"exportação xlsx (sem ordenação): {status}")
+    status, _cab, bloqueado = baixar(cliente, {**params, "environment": "producao", "visao": "saldo", "formato": "csv",
+                                                "ordenar": "chave"})
+    check(status == 403 and b"EXPORTACAO_BLOQUEADA_ATE_06A" in bloqueado, f"exportação real por chave: {status}")
+    print(f"04E: saldo líquido 443,00 (a pagar, NAO_APROVADA); posição {len(linhas)} PA(s) no mesmo corte, sem total;"
+          f" exportação por chave = lista ({len(conc_linhas) - 1} linhas, leitura {leitura}); real 403")
+
+
+def verificar_leitura(project: str, leitura: str) -> None:
+    """SPEC 04E · S3: a API do projeto roda com a leitura pedida e, fora do EAV, todo lote oficial tem histórico."""
+    comando = ["docker", "compose", "-p", project, "exec", "-T", "api", "printenv", "CBS_RELATORIOS_LEITURA"]
+    resultado = subprocess.run(comando, capture_output=True, text=True, timeout=60, check=False)
+    check(resultado.returncode == 0 and resultado.stdout.strip() == leitura, "CBS_RELATORIOS_LEITURA diferente")
+    if leitura != "eav":
+        pendentes = psql(project, """SELECT count(*) FROM "SourceBatch" AS b WHERE b."schemaVersion" LIKE 'rfb-%'
+            AND b."origin" IN ('RFB_DEBITOS', 'RFB_CREDITOS')
+            AND NOT EXISTS (SELECT 1 FROM "RfbArquivo" AS a WHERE a."batchId" = b."id")""")
+        check(pendentes == "0", "lote oficial sem histórico tipado")
+    print(f"leitura dos relatórios: {leitura}")
+
+
+def run(base: str, project: str, leitura: str = "eav") -> None:
     carga.carregar(base, {})
+    verificar_leitura(project, leitura)
     cliente = carga.Cliente(base)
     carga.entrar(cliente, {})
     params = {"environment": "demo", "baseCnpj": "00123456", "pa": "2026-08"}
@@ -132,6 +187,7 @@ def run(base: str, project: str) -> None:
     check(detalhe["registrosReceita"][0]["lote"] is not None, "registro sem lote")
     print(f"documentos: {lista['total']} ({pendentes} cobertura_pendente); detalhe com lote persistido")
     verificar_05j(cliente, params)
+    verificar_04e(cliente, params, leitura)
     status, corpo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "pa": "2026-01", "visao": "creditos"})
     check(status == 404 and (corpo or {}).get("code") == "RELATORIO_ESCOPO_SEM_DADOS", f"sem dados: {status}")
     status, _ = cliente.chamar("GET", "/relatorios")
@@ -148,9 +204,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("base", nargs="?", default="http://127.0.0.1:18090")
     parser.add_argument("--compose-project", required=True)
+    parser.add_argument("--leitura", choices=("eav", "tipado", "paridade"), default="eav",
+                        help="SPEC 04E: CBS_RELATORIOS_LEITURA esperada na API do projeto")
     args = parser.parse_args()
     try:
-        run(args.base, args.compose_project)
+        run(args.base, args.compose_project, args.leitura)
     except (SmokeFalhou, carga.CargaFalhou, KeyError, TypeError, IndexError) as erro:
         print(f"smoke relatórios reprovado: {erro}", file=sys.stderr)
         return 1

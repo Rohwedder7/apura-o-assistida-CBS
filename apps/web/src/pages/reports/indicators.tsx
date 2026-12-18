@@ -7,6 +7,7 @@ import {
   situacaoLabel, valueText,
 } from "@/lib/relatorios";
 import { cn } from "@/lib/utils";
+import { SaldoLiquidoBlock } from "./saldo-liquido";
 
 const GRUPO_CREDITO: [string, string][] = [
   ["apuracao", "Apuração"], ["apropriacao", "Apropriação"], ["utilizacao", "Utilização"], ["nao_utilizado", "Não utilizado"],
@@ -76,8 +77,8 @@ function Formulas({ resumo, state }: { resumo: Resumo; state: RelState }) {
         Todo valor acima é <span className="font-semibold">calculado pela aplicação</span> somando os documentos do recorte (a Receita
         devolve valores por documento). Abrangência: matriz <span className="font-mono">{state.raiz}</span>, PA{" "}
         <span className="tabular">{formatPa(state.pa)}</span>, corte <span className="tabular">{formatInstant(resumo.contexto.corte)}</span>,{" "}
-        {resumo.recorte === "RECORTE_FILTRADO" ? "recorte filtrado" : "período completo"}. Estágios não são somados entre si e crédito não é
-        compensado com débito. Tolerância <span className="tabular">{resumo.contexto.regras.tolerancia}</span>; soma de itens do SAP por chave
+        {resumo.recorte === "RECORTE_FILTRADO" ? "recorte filtrado" : "período completo"}. Estágios não são somados entre si; crédito só é
+        compensado com débito no saldo líquido do período (visão Saldo), mostrado à parte. Tolerância <span className="tabular">{resumo.contexto.regras.tolerancia}</span>; soma de itens do SAP por chave
         (regra N:1) não aprovada pelo Fiscal.
       </p>
       <dl className="m-0 grid gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
@@ -133,11 +134,12 @@ export function KpiRow({ resumo, state, onSelect, onSituacao }: {
   const items = MAIN_KPIS[resumo.visao].map((id) => resumo.indicadores.find((item) => item.id === id)).filter((item): item is IndicadorResumo => Boolean(item));
   const cols = items.length >= 4 ? "xl:grid-cols-4" : items.length === 3 ? "xl:grid-cols-3" : "xl:grid-cols-2";
   return <div>
-    {resumo.visao === "saldo" && <p className="m-0 border-b border-regua px-gutter py-2 text-[13px] text-tinta-2">Saldo devedor e saldo credor separados; crédito não é compensado com débito (sem saldo líquido).</p>}
+    {resumo.visao === "saldo" && <p className="m-0 border-b border-regua px-gutter py-2 text-[13px] text-tinta-2">Saldo devedor e saldo credor do recorte, separados; o saldo líquido do período vem abaixo, calculado à parte e nunca somado às parcelas.</p>}
     {items.length > 0 && <div className={cn("grid grid-cols-1 gap-px bg-regua sm:grid-cols-2", cols)}>
       {items.map((item) => <Tile key={item.id} item={item} pressed={state.indicador === item.id} onSelect={onSelect} />)}
       {items.length % 2 === 1 && <div aria-hidden className="hidden bg-folha sm:block xl:hidden" />}
     </div>}
+    {resumo.visao === "saldo" && resumo.saldoLiquido && <SaldoLiquidoBlock item={resumo.saldoLiquido} />}
     {resumo.visao === "conciliacao" && <div className="grid border-t border-regua md:grid-cols-2 md:divide-x md:divide-regua">
       <Counts title="Situação da apuração" counts={resumo.contagens.apuracao} order={SITUACOES_APURACAO} onSituacao={onSituacao} active={state.situacao} />
       <Counts title="Situação da apropriação (entradas)" counts={resumo.contagens.apropriacao} order={SITUACOES_APROPRIACAO} onSituacao={onSituacao} active={state.situacao} />

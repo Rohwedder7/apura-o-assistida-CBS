@@ -348,6 +348,10 @@ ERROR_MESSAGES: dict[str, str] = {
     "RELATORIO_ESCOPO_SEM_DADOS": (
         "Não há dados da Receita Federal para esta matriz e período. Sincronize os feeds de débitos e créditos."),
     "RELATORIO_DOCUMENTO_NAO_ENCONTRADO": "Documento não encontrado neste relatório e escopo.",
+    # SPEC 04E · leitura tipada dos relatórios.
+    "HISTORICO_PENDENTE": (
+        "Há arquivos da Receita deste período ainda sem histórico tipado. Recarregue o histórico em Receita e tente "
+        "novamente."),
     # SPEC 05J · exportação dos relatórios.
     "EXPORTACAO_BLOQUEADA_ATE_06A": (
         "Exportação de dados reais liberada somente após o controle de acesso por empresa (06A)."),

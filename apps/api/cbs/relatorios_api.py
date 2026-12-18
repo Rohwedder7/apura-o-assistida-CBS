@@ -15,6 +15,10 @@ Logs: só resultado, contagem e latência (nunca CNPJ, chave, valor ou hash).
 SPEC 05J: `/documentos` ordena (`ordenar`, `direcao`) e devolve os totais do rodapé; filtros novos em todas as rotas
 (`filtros_query`); `GET /exportacao` (CSV/XLSX) só na demonstração até a 06A, bloqueada antes de ler dados.
 
+SPEC 04E: `/resumo` da visão "saldo" traz o saldo líquido do período com memória de cálculo (S4); `GET /posicao`
+devolve a posição por competência de até 12 PAs no mesmo corte (S5); na leitura `tipado`, a exportação ordenada pela
+chave (ou sem ordenação escolhida) segue o cursor da lista tipada, sem teto de documentos (S6).
+
 Atenção (pendência para dados reais): chave e parceiro trafegam na query e aparecem em logs de acesso.
 """
 import logging
@@ -27,7 +31,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
 from cbs.auth import CurrentUser, UserOut
 from cbs.batches import Environment
@@ -37,22 +41,36 @@ from cbs.relatorios import (
     AMBIENTE_DEMO,
     FiltroInvalido,
     Filtros,
+    Percurso,
     Relatorio,
     contexto,
     detalhe,
     documentos,
+    indicador_da_visao,
+    procedencia_receita,
     resumo,
+    validar_filtros,
 )
-from cbs.relatorios_exportacao import FORMATOS, ExportacaoAcimaDoLimite, exportar
+from cbs.relatorios_exportacao import (
+    FORMATOS,
+    ORDENACOES_CONTINUAS,
+    ExportacaoAcimaDoLimite,
+    exportar,
+    exportar_continuo,
+)
 from cbs.relatorios_fontes import (
     CacheReceita,
     CenarioSintetico,
     FonteIndisponivel,
     FonteReceitaBanco,
     FonteSapSintetica,
+    HistoricoPendente,
     fixtures_relatorios_dir,
+    fonte_receita,
+    modo_leitura,
     montar_relatorio,
 )
+from cbs.relatorios_saldo import MAX_PAS_POSICAO, posicao
 from cbs.rfb_feeds import PA_PATTERN
 from cbs.sincronizacoes import SUPPORTED_ENVIRONMENT, ValidationFailure
 
@@ -61,16 +79,21 @@ logger = logging.getLogger("cbs.relatorios")
 
 
 class FontesRelatorio:
-    """Receita do banco (`FonteReceitaBanco`) + SAP e corte do cenário sintético. `directory=None` resolve
-    `CBS_FIXTURES` a cada uso; a Receita nunca é lida de lá."""
+    """Receita do banco + SAP e corte do cenário sintético. SPEC 04E · S3: a Receita vem do EAV (`FonteReceitaBanco`),
+    do histórico tipado (`FonteReceitaTipada`) ou dos dois em paridade, conforme `CBS_RELATORIOS_LEITURA`; os escopos
+    continuam no EAV. `directory=None` resolve `CBS_FIXTURES` a cada uso; a Receita nunca é lida de lá."""
 
-    def __init__(self, store: Any, directory: Path | None = None, cache: CacheReceita | None = None):
+    def __init__(self, store: Any, directory: Path | None = None, cache: CacheReceita | None = None,
+                 leitura: str | None = None):
         self.directory = directory
-        self._receita = FonteReceitaBanco(store, cache=cache)
+        # SPEC 04E · S3: eav (padrão), tipado ou paridade (CBS_RELATORIOS_LEITURA, validada no boot).
+        self.leitura = modo_leitura() if leitura is None else leitura
+        self._escopos = FonteReceitaBanco(store, cache=cache)
+        self._receita = fonte_receita(store, self.leitura, cache=cache)
         self._sap = FonteSapSintetica(directory)
 
     async def escopos(self, ambiente: str = AMBIENTE_DEMO) -> dict[str, list[str]]:
-        return await self._receita.escopos(ambiente)
+        return await self._escopos.escopos(ambiente)
 
     def _corte_sap(self, base_cnpj: str, pa: str):
         if not ((self.directory or fixtures_relatorios_dir()) / "cenario.json").exists():
@@ -90,6 +113,26 @@ class FontesRelatorio:
             return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente)
         corte, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
         return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte)
+
+    def exporta_continuo(self, ordenar: str | None) -> bool:
+        """SPEC 04E · S6: só a leitura tipada, e só nas ordens que o cursor da lista entrega (EAV mantém o teto)."""
+        return self.leitura == "tipado" and ordenar in ORDENACOES_CONTINUAS
+
+    async def percurso(self, base_cnpj: str, pa: str, ambiente: str, direcao: str) -> Percurso | None:
+        corte, lote = (None, None) if ambiente != AMBIENTE_DEMO else await run_in_threadpool(
+            self._lado_sap, base_cnpj, pa)
+        return await self._receita.percorrer(base_cnpj, pa, ambiente, lote, corte, direcao)
+
+    async def posicao(self, base_cnpj: str, pas: list[str], ambiente: str) -> tuple[Any, list[tuple[str, Any]]]:
+        """SPEC 04E · S5: um cabeça fixa o corte (relógio do banco); cada PA é lido nesse corte, só o lado Receita."""
+        corte = await self._escopos.corte_atual(ambiente, base_cnpj, pas[-1])
+        itens: list[tuple[str, Any]] = []
+        for pa in pas:
+            receita = await self._receita.carregar(base_cnpj, pa, ambiente, corte)
+            rel = None if receita is None else await run_in_threadpool(
+                montar_relatorio, base_cnpj, pa, receita, None, corte, None, ambiente)
+            itens.append((pa, rel))
+        return corte, itens
 
 
 def get_fontes(store: Annotated[Persistence, Depends(get_persistence)]) -> FontesRelatorio:
@@ -192,6 +235,10 @@ async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, p
     inicio = time.monotonic()
     try:
         relatorio = await fontes.relatorio(base_cnpj, pa, ambiente)
+    except HistoricoPendente:
+        # SPEC 04E: leitura tipada com lote sem histórico tipado; nunca cai para o EAV em silêncio.
+        _log("HISTORICO_PENDENTE", inicio)
+        return error_response(request, 503, "HISTORICO_PENDENTE")
     except FonteIndisponivel:
         _log("FONTE_INDISPONIVEL", inicio)
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
@@ -271,6 +318,44 @@ async def documentos_rota(
     return {"contexto": contexto(relatorio), **data}
 
 
+@router.get("/posicao")
+async def posicao_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa_de: Annotated[str, Query(alias="paDe", pattern=PA_PATTERN)],
+    pa_ate: Annotated[str, Query(alias="paAte", pattern=PA_PATTERN)],
+):
+    """SPEC 04E · S5: posição por competência (estoque e movimento por PA, mesmo corte, sem total)."""
+    try:
+        _ambiente(environment, user)
+    except PermissionError:
+        return error_response(request, 403, "FORBIDDEN")
+    meses = (int(pa_ate[:4]) - int(pa_de[:4])) * 12 + int(pa_ate[5:]) - int(pa_de[5:]) + 1
+    if not 1 <= meses <= MAX_PAS_POSICAO:  # intervalo invertido ou acima de 12 PAs de calendário
+        raise ValidationFailure("INVALID")
+    correlation_of(request)
+    inicio = time.monotonic()
+    try:
+        mapa = await fontes.escopos(environment)
+        pas = [pa for pa in mapa.get(base_cnpj, []) if pa_de <= pa <= pa_ate]
+        if not pas:
+            _log("ESCOPO_SEM_DADOS", inicio)
+            return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
+        corte, itens = await fontes.posicao(base_cnpj, sorted(pas), environment)
+    except HistoricoPendente:
+        _log("HISTORICO_PENDENTE", inicio)
+        return error_response(request, 503, "HISTORICO_PENDENTE")
+    except FonteIndisponivel:
+        _log("FONTE_INDISPONIVEL", inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    _log("OK", inicio, sum(len(rel.documentos) for _pa, rel in itens if rel is not None))
+    dados = posicao(itens, corte, environment)
+    return {"contexto": {"environment": environment, "baseCnpj": base_cnpj, "paDe": pa_de, "paAte": pa_ate,
+                         "corte": dados["corte"], "aprovacaoFiscal": "NAO_APROVADA",
+                         "evidencia": "SINTETICA_SOFTWARE" if environment == AMBIENTE_DEMO else "RECEITA_SEM_SAP",
+                         "procedencia": procedencia_receita(environment)},
+            **{k: v for k, v in dados.items() if k != "procedencia"}}
+
+
 def _log_exportacao(resultado: str, formato: str, inicio: float, documentos_: int = 0) -> None:
     logger.info("relatorio_exportacao resultado=%s formato=%s documentos=%d duracao_ms=%d", resultado, formato,
                 documentos_, int((time.monotonic() - inicio) * 1000))
@@ -293,6 +378,9 @@ async def exportacao_rota(
     if environment != AMBIENTE_DEMO:
         _log_exportacao("BLOQUEADA_ATE_06A", formato, inicio)
         return error_response(request, 403, EXPORTACAO_BLOQUEADA)
+    if fontes.exporta_continuo(ordenar):
+        return await _exportacao_continua(request, fontes, base_cnpj, pa, environment, visao, filtros, indicador,
+                                          ordenar, direcao, formato, inicio)
     relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         _log_exportacao("SEM_RELATORIO", formato, inicio)
@@ -312,6 +400,47 @@ async def exportacao_rota(
     media_type, extensao = FORMATOS[formato]
     # Nome sem CNPJ nem chave: só visão e PA (já validados por padrão).
     return Response(conteudo, media_type=media_type, headers={
+        "Content-Disposition": f'attachment; filename="relatorio-{visao}-{pa}.{extensao}"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "X-Correlation-Id": correlation_of(request),
+    })
+
+
+def _blocos(arquivo: Any, tamanho: int = 64 * 1024):
+    try:
+        while bloco := arquivo.read(tamanho):
+            yield bloco
+    finally:
+        arquivo.close()
+
+
+async def _exportacao_continua(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
+                               visao: str, filtros: Filtros, indicador: str | None, ordenar: str | None,
+                               direcao: str, formato: str, inicio: float):
+    """SPEC 04E · S6: filtros validados antes de ler; arquivo inteiro em temporário e só então entregue (nunca parcial)."""
+    try:
+        indicador_da_visao(visao, indicador, validar_filtros(visao, filtros))
+    except FiltroInvalido:
+        raise ValidationFailure("INVALID") from None
+    sentido = direcao if ordenar else "asc"
+    try:
+        percurso = await fontes.percurso(base_cnpj, pa, ambiente, sentido)
+        if percurso is None:
+            _log_exportacao("SEM_RELATORIO", formato, inicio)
+            return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
+        arquivo, quantidade = await exportar_continuo(percurso, visao, filtros, indicador, ordenar, sentido, formato,
+                                                      datetime.now(UTC))
+    except HistoricoPendente:
+        _log_exportacao("HISTORICO_PENDENTE", formato, inicio)
+        return error_response(request, 503, "HISTORICO_PENDENTE")
+    except FiltroInvalido:
+        raise ValidationFailure("INVALID") from None
+    except Exception:  # noqa: BLE001 - leitura, conferência ou arquivo: nunca entregar arquivo parcial
+        _log_exportacao("FALHA_ARQUIVO", formato, inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    _log_exportacao("OK_CONTINUA", formato, inicio, quantidade)
+    media_type, extensao = FORMATOS[formato]
+    return StreamingResponse(_blocos(arquivo), media_type=media_type, headers={
         "Content-Disposition": f'attachment; filename="relatorio-{visao}-{pa}.{extensao}"',
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "X-Correlation-Id": correlation_of(request),

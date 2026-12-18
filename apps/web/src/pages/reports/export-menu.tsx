@@ -4,7 +4,7 @@ import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/card";
 import { ApiError } from "@/lib/api";
-import { describeRelFilters, EXPORT_BLOCKED_TEXT, exportRelatorio, type RelState, VISAO_LABEL } from "@/lib/relatorios";
+import { erroRelatorio, describeRelFilters, EXPORT_BLOCKED_TEXT, exportRelatorio, type RelState, VISAO_LABEL } from "@/lib/relatorios";
 import { Modal } from "./detail-drawer";
 
 type Status = { kind: "idle" } | { kind: "exporting"; formato: "csv" | "xlsx" } | { kind: "done"; filename: string } | { kind: "error"; error: ApiError };
@@ -64,7 +64,7 @@ export function ExportMenu({ state, permitida }: { state: RelState; permitida: b
         </div>
         {status.kind === "error" && (status.error.code === "EXPORTACAO_BLOQUEADA_ATE_06A"
           ? <Alert tone="warning">{EXPORT_BLOCKED_TEXT}</Alert>
-          : <ErrorState title={status.error.code === "EXPORTACAO_ACIMA_DO_LIMITE" ? "Recorte acima do limite de exportação" : "Não foi possível exportar"} error={status.error} />)}
+          : <ErrorState {...erroRelatorio(status.error, status.error.code === "EXPORTACAO_ACIMA_DO_LIMITE" ? "Recorte acima do limite de exportação" : "Não foi possível exportar")} />)}
       </div>
     </Modal>
   </div>;
