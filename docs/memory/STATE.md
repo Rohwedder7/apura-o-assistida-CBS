@@ -507,3 +507,10 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - cbs-local (contagem lida sem identificar raízes, migration não aplicada): 1 ADMIN, 0 OPERADOR, 1 empresa (1 raiz); lotes em demo e homologação só dessa raiz. A seed dá OPERACAO ao ADMIN nessa raiz, então leitura demo/QAS e operação continuam; raízes sintéticas da demo seguem abertas; exportação real fica desligada até `CBS_EXPORTACAO_REAL=true`.
 - Próxima ação: commit pelo Orquestrador; backup e `cbs-real.sh up` no `cbs-local` conferindo `/auth/me` com `acessos`. Pendências: critérios 3º–5º; tabela de usuários em 390 px; foco inicial do diálogo; tela da trilha de acesso.
 
+
+## SPEC 05M · dashboards (2026-12-18)
+
+- Entrega ([SPEC-05M](../specs/SPEC-05M-dashboards.md)): `cbs/relatorios_dashboard.py` (série por PA, comparação com o mês anterior, estágio da apropriação, ranking/concentração/matriz/aging, conciliação), rotas `GET /api/v1/relatorios/dashboard/{serie,fornecedores,conciliacao}` (política `ESCOPO`), `FontesRelatorio.posicao(completo=True)` com SAP por PA e vínculos lidos uma vez, filtro `estagioApropriacao` em resumo/documentos/exportação; web `/dashboards` (menu próprio, filtros e aba na URL, `lib/dashboards.ts`, `pages/dashboards/*`, gráfico de uma série por `React.lazy`). DESIGN.md §3, §4 e §10 (item 16). Sem migration, rota interna, token ou motion.
+- Resultados desta execução: pytest 1895; web 295 e build; `verify.py`, `check_design`, gates qualidade e segurança aprovados; smoke `tipado` e `eav` em `cbs-smoke-05m` (porta 18097, `down -v`); CDP 30 combinações sem achado após um ciclo de correção.
+- Próxima ação: commit pelo Orquestrador; aprovação do Fiscal das regras NAO_APROVADA da 05M; ver no navegador os estados de erro, histórico pendente e "Sem SAP".
+

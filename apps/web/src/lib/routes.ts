@@ -1,6 +1,6 @@
 import { can, type Capability, type Role } from "./permissions.ts";
 
-export type PageId = "conciliacoes" | "sincronizacoes" | "execucoes" | "relatorios" | "receita" | "empresas" | "chaves" | "conexao" | "usuarios" | "sistema";
+export type PageId = "conciliacoes" | "sincronizacoes" | "execucoes" | "relatorios" | "dashboards" | "receita" | "empresas" | "chaves" | "conexao" | "usuarios" | "sistema";
 type PageDef = { id: PageId; path: string; title: string; capability: Capability; fiscal: boolean; section?: string };
 
 export const PAGES: readonly PageDef[] = [
@@ -11,6 +11,8 @@ export const PAGES: readonly PageDef[] = [
   { id: "execucoes", path: "/execucoes", title: "Execução sintética", capability: "fiscal.view", fiscal: false },
   // Relatórios (05H): faixa de contexto própria com matriz, PA, corte e cobertura do escopo filtrado (RF-01).
   { id: "relatorios", path: "/relatorios", title: "Relatórios", capability: "fiscal.view", fiscal: false },
+  // SPEC 05M: dashboards com faixa de contexto própria (ambiente, matriz, PA, janela, corte e cobertura).
+  { id: "dashboards", path: "/dashboards", title: "Dashboards", capability: "fiscal.view", fiscal: false },
   // SPEC 06D/06E: consulta real no ambiente ativo da instalação (Produção Restrita/QAS por padrão), só ADMIN, sem a
   // barra da demonstração; o selo do ambiente vem do servidor.
   { id: "receita", path: "/receita", title: "Receita Federal", capability: "apiKeys.manage", fiscal: false },
@@ -66,7 +68,7 @@ export function navItems(role: Role): NavItem[] {
       const page = PAGES.find((item) => item.id === id)!;
       return { to: page.path, label: page.title, icon: id };
     });
-  const top = (["conciliacoes", "sincronizacoes", "execucoes", "relatorios", "receita"] as const).filter(visible).map((id) => {
+  const top = (["conciliacoes", "sincronizacoes", "execucoes", "relatorios", "dashboards", "receita"] as const).filter(visible).map((id) => {
     const page = PAGES.find((item) => item.id === id)!;
     return { to: page.path, label: page.title, icon: id };
   });

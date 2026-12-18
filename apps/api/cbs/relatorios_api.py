@@ -73,6 +73,7 @@ from cbs.relatorios_caixa import (
     intervalo,
 )
 from cbs.relatorios_creditos import ORDENACOES_FORNECEDOR, evolucao, fornecedores, idade, limites_idade
+from cbs.relatorios_dashboard import conciliacao_painel, fornecedores_painel, janela_pas, serie
 from cbs.relatorios_exportacao import (
     FORMATOS,
     ORDENACOES_CONTINUAS,
@@ -93,7 +94,7 @@ from cbs.relatorios_fontes import (
     modo_leitura,
     montar_relatorio,
 )
-from cbs.relatorios_saldo import MAX_PAS_POSICAO, posicao
+from cbs.relatorios_saldo import MAX_PAS_POSICAO, cobertura_receita, posicao
 from cbs.rfb_feeds import PA_PATTERN
 from cbs.sincronizacoes import SUPPORTED_ENVIRONMENT, ValidationFailure
 
@@ -167,15 +168,30 @@ class FontesRelatorio:
                                              lambda corte_conhecimento: self.vinculos(ambiente, base_cnpj,
                                                                                       corte_conhecimento))
 
-    async def posicao(self, base_cnpj: str, pas: list[str], ambiente: str) -> tuple[Any, list[tuple[str, Any]]]:
-        """SPEC 04E · S5: um cabeça fixa o corte (relógio do banco); cada PA é lido nesse corte, só o lado Receita."""
+    async def posicao(self, base_cnpj: str, pas: list[str], ambiente: str,
+                      completo: bool = False) -> tuple[Any, list[tuple[str, Any]]]:
+        """SPEC 04E · S5: um cabeça fixa o corte (relógio do banco); cada PA é lido nesse corte, só o lado Receita.
+
+        SPEC 05M: `completo=True` monta cada PA como `relatorio()` (lote SAP e corte do cenário na demonstração,
+        fornecedores dos recolhimentos), para que cada célula do dashboard feche com o drill em /relatorios; os vínculos
+        são lidos UMA vez, no corte do cabeça, para todos os PAs (sem N+1)."""
         corte = await self._escopos.corte_atual(ambiente, base_cnpj, pas[-1])
+        vinculos = await self.vinculos(ambiente, base_cnpj, corte) if completo else None
         itens: list[tuple[str, Any]] = []
         for pa in pas:
             receita = await self._receita.carregar(base_cnpj, pa, ambiente, corte)
-            rel = None if receita is None else await run_in_threadpool(
-                montar_relatorio, base_cnpj, pa, receita, None, corte, None, ambiente)
-            itens.append((pa, rel))
+            if receita is None:
+                itens.append((pa, None))
+            elif not completo:
+                itens.append((pa, await run_in_threadpool(
+                    montar_relatorio, base_cnpj, pa, receita, None, corte, None, ambiente)))
+            elif ambiente != AMBIENTE_DEMO:
+                itens.append((pa, await run_in_threadpool(
+                    montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente, vinculos)))
+            else:
+                corte_sap, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
+                itens.append((pa, await run_in_threadpool(
+                    montar_relatorio, base_cnpj, pa, receita, lote, corte_sap, None, AMBIENTE_DEMO, vinculos)))
         return corte, itens
 
 
@@ -239,6 +255,8 @@ def filtros_query(
                                                   pattern=r"^([0-9A-Z]{12}[0-9]{2}|NAO_IDENTIFICADO)$")] = None,
     idade_faixa: Annotated[str | None, Query(alias="idadeFaixa", pattern=r"^([0-9]{1,5}_([0-9]{1,5}|mais)|SEM_IDADE)$")]
     = None,
+    estagio_apropriacao: Annotated[Literal["SEM", "PARCIAL", "TOTAL", "NAO_INFORMADO"] | None,
+                                   Query(alias="estagioApropriacao")] = None,
 ) -> Filtros:
     return Filtros(
         operacao=operacao, parceiro=parceiro, chave=chave, nota=nota, situacao=situacao, origem=origem, modelo=modelo,
@@ -248,7 +266,7 @@ def filtros_query(
         emissao_de=_data(emissao_de), emissao_ate=_data(emissao_ate),
         atualizacao_de=_data(atualizacao_de), atualizacao_ate=_data(atualizacao_ate),
         somente_positivo=somente_positivo, grupo_fornecedor=grupo_fornecedor, idade_faixa=idade_faixa,
-        idade_limites=limites_idade(),
+        estagio_apropriacao=estagio_apropriacao, idade_limites=limites_idade(),
     )
 
 
@@ -724,3 +742,95 @@ async def historico_rota(
             "regras": {"agrupamento": "REENTREGA_IDENTICA_AGRUPADA (nulo diferente de 0,00)",
                        "alteracoes": "CAMPO_A_CAMPO_CONTRA_A_VERSAO_ANTERIOR_DO_REGISTRO",
                        "fonte": "SO_RECEITA", "aprovacaoFiscal": "NAO_APROVADA"}}
+
+
+# ---- SPEC 05M · dashboards (série por PA, fornecedores e conciliação) ----
+
+JanelaQuery = Annotated[int, Query(ge=1, le=24)]
+GrupoQuery = Annotated[str | None, Query(pattern=r"^([0-9A-Z]{12}[0-9]{2}|NAO_IDENTIFICADO)$")]
+
+
+async def _janela(request: Request, fontes: FontesRelatorio, user: UserOut, ambiente: str, base_cnpj: str, pa: str,
+                  janela: int, completo: bool) -> tuple[Any, list[tuple[str, Any]], float] | Response:
+    """Meses da janela terminando em `pa`; só os PAs com lote são lidos (os demais são lacuna, nunca zero)."""
+    _ambiente(ambiente, user)
+    try:
+        pas = janela_pas(pa, janela)
+    except ValueError:
+        raise ValidationFailure("INVALID") from None
+    correlation_of(request)
+    inicio = time.monotonic()
+    try:
+        existentes = set((await fontes.escopos(ambiente)).get(base_cnpj, []))
+        lidos = [p for p in pas if p in existentes]
+        if not lidos:
+            _log("ESCOPO_SEM_DADOS", inicio)
+            return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
+        corte, itens = await fontes.posicao(base_cnpj, lidos, ambiente, completo=completo)
+    except HistoricoPendente:
+        _log("HISTORICO_PENDENTE", inicio)
+        return error_response(request, 503, "HISTORICO_PENDENTE")
+    except FonteIndisponivel:
+        _log("FONTE_INDISPONIVEL", inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    por_pa = dict(itens)
+    return corte, [(p, por_pa.get(p)) for p in pas], inicio
+
+
+def _contexto_janela(ambiente: str, base_cnpj: str, pa: str, janela: int, corte: Any,
+                     itens: list[tuple[str, Any]]) -> dict[str, Any]:
+    return {**_contexto_leitura(ambiente, base_cnpj), "pa": pa, "janela": janela, "paDe": itens[0][0],
+            "paAte": itens[-1][0], "corteConhecimento": iso_z(corte),
+            # Corte de referência de cada PA (o mesmo do /relatorios daquele PA; idade e SAP usam este).
+            "cortes": {p: None if rel is None else iso_z(rel.corte) for p, rel in itens},
+            "cobertura": {p: None if rel is None else cobertura_receita(rel)["situacao"] for p, rel in itens}}
+
+
+@router.get("/dashboard/serie")
+async def dashboard_serie_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery, janela: JanelaQuery = 6,
+):
+    """Série por PA da janela (só a Receita, um corte do banco), com a comparação do PA com o mês anterior."""
+    lido = await _janela(request, fontes, user, environment, base_cnpj, pa, janela, completo=False)
+    if not isinstance(lido, tuple):
+        return lido
+    corte, itens, inicio = lido
+    dados = serie(itens, corte, environment, pa)
+    _log("OK", inicio, sum(len(rel.documentos) for _p, rel in itens if rel is not None))
+    return {"contexto": _contexto_janela(environment, base_cnpj, pa, janela, corte, itens),
+            **{k: v for k, v in dados.items() if k not in ("corte", "ambiente")}}
+
+
+@router.get("/dashboard/fornecedores")
+async def dashboard_fornecedores_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery, janela: JanelaQuery = 6,
+    base: Annotated[Literal["saldo_credor", "a_apropriar"], Query()] = "saldo_credor",
+    top: Annotated[int, Query(ge=1, le=100)] = 10, grupo: GrupoQuery = None,
+):
+    """Ranking, concentração, matriz fornecedor × PA e aging por emissão; cada célula fecha com o drill."""
+    if top not in (10, 20):
+        raise ValidationFailure("INVALID")
+    lido = await _janela(request, fontes, user, environment, base_cnpj, pa, janela, completo=True)
+    if not isinstance(lido, tuple):
+        return lido
+    corte, itens, inicio = lido
+    dados = fornecedores_painel(itens, pa, base, top, grupo, limites_idade())
+    _log("OK", inicio, sum(len(rel.documentos) for _p, rel in itens if rel is not None))
+    return {"contexto": _contexto_janela(environment, base_cnpj, pa, janela, corte, itens), **dados}
+
+
+@router.get("/dashboard/conciliacao")
+async def dashboard_conciliacao_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery, janela: JanelaQuery = 6,
+):
+    """Contagens e % conciliado do PA (mesmos documentos do /resumo) e por PA; fora da demonstração = SEM_SAP."""
+    lido = await _janela(request, fontes, user, environment, base_cnpj, pa, janela, completo=True)
+    if not isinstance(lido, tuple):
+        return lido
+    corte, itens, inicio = lido
+    dados = conciliacao_painel(itens, pa)
+    _log("OK", inicio, sum(len(rel.documentos) for _p, rel in itens if rel is not None))
+    return {"contexto": _contexto_janela(environment, base_cnpj, pa, janela, corte, itens), **dados}

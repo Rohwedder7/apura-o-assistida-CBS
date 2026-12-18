@@ -42,7 +42,9 @@ test("rosca e ponte carregam por React.lazy com altura reservada e falha contida
 
 test("recharts só é importado pelos gráficos e pelo wrapper shadcn", () => {
   const users = sources(SRC).filter((path) => /from\s+["']recharts["']/.test(read(path))).map((path) => relative(SRC, path)).sort();
-  assert.deepEqual(users, ["components/ui/chart.tsx", "pages/reconciliations/bridge-chart.tsx", "pages/reconciliations/status-chart.tsx"]);
+  // SPEC 05M: o gráfico de uma série dos dashboards (carregado por React.lazy em chart-lazy.tsx).
+  assert.deepEqual(users, ["components/ui/chart.tsx", "pages/dashboards/serie-chart.tsx", "pages/reconciliations/bridge-chart.tsx",
+    "pages/reconciliations/status-chart.tsx"]);
 });
 
 test("os arquivos novos não convertem valores para número de ponto flutuante", () => {

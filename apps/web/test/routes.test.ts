@@ -38,8 +38,8 @@ test("rota desconhecida é não encontrada (N9)", () => {
 
 test("navegação esconde o que o perfil não usa (P1, P2)", () => {
   const labels = (role: "ADMIN" | "OPERADOR") => navItems(role).flatMap((item) => [item.label, ...(item.children ?? []).map((child) => child.label)]);
-  assert.deepEqual(labels("ADMIN"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Receita Federal", "Configurações", "Empresas", "Credenciais da Receita", "Conexão com a Receita", "Usuários", "Sistema"]);
-  assert.deepEqual(labels("OPERADOR"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Configurações", "Empresas", "Sistema"]);
+  assert.deepEqual(labels("ADMIN"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Dashboards", "Receita Federal", "Configurações", "Empresas", "Credenciais da Receita", "Conexão com a Receita", "Usuários", "Sistema"]);
+  assert.deepEqual(labels("OPERADOR"), ["Conciliações", "Sincronização", "Execução sintética", "Relatórios", "Dashboards", "Configurações", "Empresas", "Sistema"]);
 });
 
 test("sincronização simulada é rota própria, sem contexto da demonstração, para os dois perfis", () => {

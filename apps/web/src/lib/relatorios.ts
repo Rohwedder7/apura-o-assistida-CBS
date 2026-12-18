@@ -75,6 +75,12 @@ const FAIXA = /^(\d{1,5}_(\d{1,5}|mais)|SEM_IDADE)$/;
 const isSecaoLista = (secao?: Secao) => !secao || !SECOES_AGREGADAS.includes(secao);
 
 export type Direcao = "asc" | "desc";
+/** SPEC 05M: estágios da apropriação (regra no servidor; NAO_APROVADA). */
+export const ESTAGIOS_APROPRIACAO = ["SEM", "PARCIAL", "TOTAL", "NAO_INFORMADO"] as const;
+export type EstagioApropriacao = (typeof ESTAGIOS_APROPRIACAO)[number];
+export const ESTAGIO_LABEL: Record<EstagioApropriacao, string> = {
+  SEM: "Sem apropriação", PARCIAL: "Apropriação parcial", TOTAL: "Apropriação total", NAO_INFORMADO: "Apropriação não informada",
+};
 // ---- SPEC 05L: visões sem documentos (Caixa e APIs), na URL como `visao=caixa|apis` ----
 export const PAINEIS = ["caixa", "apis"] as const;
 export type Painel = (typeof PAINEIS)[number];
@@ -98,12 +104,14 @@ export type RelState = {
   ordenar?: string; direcao?: Direcao; tamanho: number;
   // SPEC 05K: seção da visão Créditos, grupo de fornecedor (CNPJ 14 ou NAO_IDENTIFICADO) e faixa de idade.
   secao?: Secao; grupoFornecedor?: string; idadeFaixa?: string;
+  // SPEC 05M: estágio da apropriação (só Créditos; drill do dashboard).
+  estagioApropriacao?: EstagioApropriacao;
   // SPEC 05L: visão sem documentos e os filtros próprios da Caixa (perspectiva, base de data, intervalo, tipo, DARF, chave).
   painel?: Painel; perspectiva?: Perspectiva; base?: BaseCaixa; de?: string; ate?: string; tipo?: "1" | "2"; darf?: string; chaveDfe?: string;
 };
 const CAIXA_KEYS = ["perspectiva", "base", "de", "ate", "tipo", "darf", "chaveDfe"] as const;
 export const FILTER_KEYS = ["operacao", "parceiro", "chave", "nota", "situacao", "origem", "modelo", "serie", "valorCampo",
-  "valorMin", "valorMax", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte", "grupoFornecedor", "idadeFaixa"] as const;
+  "valorMin", "valorMax", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte", "grupoFornecedor", "idadeFaixa", "estagioApropriacao"] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
 export type RelFilters = Partial<Pick<RelState, FilterKey>>;
 export const PAGE_SIZES = [10, 25, 50, 100] as const;
@@ -181,6 +189,8 @@ function normalize(state: RelState): RelState {
   if (secao && !isSecaoLista(secao)) indicador = undefined;
   const grupoFornecedor = creditos && state.grupoFornecedor && GRUPO.test(state.grupoFornecedor) ? state.grupoFornecedor : undefined;
   const idadeFaixa = creditos && state.idadeFaixa && FAIXA.test(state.idadeFaixa) ? state.idadeFaixa : undefined;
+  const estagioApropriacao = creditos && state.estagioApropriacao && (ESTAGIOS_APROPRIACAO as readonly string[]).includes(state.estagioApropriacao)
+    ? state.estagioApropriacao : undefined;
   // Ordenação só por campo da visão (ou dos grupos, na seção Por fornecedor); direção só com campo. Faixa de valor só
   // com campo e ao menos um limite.
   const campos: readonly string[] = secao === "fornecedores" ? GRUPO_SORT : isSecaoLista(secao) ? sortFields(state.visao, indicador) : [];
@@ -192,7 +202,7 @@ function normalize(state: RelState): RelState {
   }
   const tamanho = (PAGE_SIZES as readonly number[]).includes(state.tamanho) ? state.tamanho : DEFAULT_PAGE_SIZE;
   const next: RelState = { ...state, operacao, situacao, indicador, ordenar, direcao, valorCampo, valorMin, valorMax, tamanho, secao,
-    grupoFornecedor, idadeFaixa };
+    grupoFornecedor, idadeFaixa, estagioApropriacao };
   for (const key of CAIXA_KEYS) delete next[key];
   for (const key of Object.keys(next) as (keyof RelState)[]) if (next[key] === undefined) delete next[key];
   return next;
@@ -232,6 +242,7 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
     tamanho: Number.parseInt(params.get("tamanho") ?? "", 10),
     secao: (params.get("secao") ?? undefined) as Secao | undefined,
     grupoFornecedor: params.get("grupoFornecedor") ?? undefined, idadeFaixa: params.get("idadeFaixa") ?? undefined,
+    estagioApropriacao: (params.get("estagioApropriacao") ?? undefined) as EstagioApropriacao | undefined,
   });
   return { state, canonical: buildRelSearch(state) };
 }
@@ -328,6 +339,10 @@ export const restricaoState = (state: RelState, indicador: string): RelState =>
 /** Grupo de fornecedor -> lista de documentos do grupo (nova entrada de histórico; o chip remove o filtro). */
 export const grupoDocsState = (state: RelState, grupo: string): RelState =>
   normalize({ ...state, secao: undefined, indicador: undefined, ordenar: undefined, direcao: undefined, grupoFornecedor: grupo, pagina: 1, doc: undefined });
+/** SPEC 05M: estágio da apropriação -> lista de Créditos (Documentos) filtrada pelo estágio; o chip remove o filtro. */
+export const estagioDocsState = (state: RelState, estagio: EstagioApropriacao): RelState =>
+  normalize({ ...state, visao: "creditos", painel: undefined, secao: undefined, indicador: undefined, ordenar: undefined, direcao: undefined,
+    estagioApropriacao: estagio, pagina: 1, doc: undefined });
 /** Faixa de idade de uma base -> lista com o indicador da base, só positivos, filtrada pela faixa. */
 export const faixaDocsState = (state: RelState, base: "saldo_credor" | "a_apropriar", faixa: string): RelState =>
   normalize({ ...state, secao: base === "saldo_credor" ? "disponiveis" : "pendentes", indicador: undefined, ordenar: undefined,
@@ -840,6 +855,7 @@ export function filterChips(state: RelState): { key: FilterKey; label: string }[
   }
   if (state.emissaoDe || state.emissaoAte) chips.push({ key: state.emissaoDe ? "emissaoDe" : "emissaoAte", label: `Emissão ${faixa(state.emissaoDe, state.emissaoAte)}` });
   if (state.grupoFornecedor) chips.push({ key: "grupoFornecedor", label: state.grupoFornecedor === NAO_IDENTIFICADO ? "Fornecedor não identificado" : `Fornecedor ${formatCnpj(state.grupoFornecedor)}` });
+  if (state.estagioApropriacao) chips.push({ key: "estagioApropriacao", label: ESTAGIO_LABEL[state.estagioApropriacao] });
   if (state.idadeFaixa) chips.push({ key: "idadeFaixa", label: state.idadeFaixa === "SEM_IDADE" ? "Sem idade" : `Idade ${faixaTexto(state.idadeFaixa)}` });
   if (state.atualizacaoDe || state.atualizacaoAte) chips.push({ key: state.atualizacaoDe ? "atualizacaoDe" : "atualizacaoAte", label: `Atualização ${faixa(state.atualizacaoDe, state.atualizacaoAte)}` });
   return chips;

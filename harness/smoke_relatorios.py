@@ -17,6 +17,9 @@ divergências marcadas); Σ grupos por fornecedor = resumo; faixas de idade fech
 SPEC 05L: pagamentos carregados pelo fluxo real (RAD e PCONT) na Caixa com valores informados, linha que não fecha,
 vencimento RAD no dia de Brasília e Σ páginas = totais; recolhimentos na outra perspectiva, nunca somados; APIs com os
 quatro feeds; composição dos débitos = resumo; histórico do documento; e os totais das visões anteriores inalterados.
+SPEC 05M: dashboards (série por PA com KPIs iguais ao drill de /documentos e saldo líquido 443,00; fornecedores com
+Σ ranking + outros = total e células iguais ao drill; conciliação com contagens = /resumo; filtro estagioApropriacao;
+ambiente real sem vínculo = 404; latência medida das três rotas).
 Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
 """
 import argparse
@@ -25,6 +28,7 @@ import io
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 import zipfile
 import importlib.util
 import subprocess
@@ -267,6 +271,53 @@ def verificar_05l(cliente, params: dict) -> None:
           f"histórico {len(hist['versoes'])} versão(ões)")
 
 
+def _cronometrar(cliente, rota: str, params: dict) -> tuple[int, dict, int]:
+    inicio = time.monotonic()
+    status, corpo = cliente.chamar("GET", f"/api/v1/relatorios/dashboard/{rota}", params=params)
+    return status, corpo, int((time.monotonic() - inicio) * 1000)
+
+
+def verificar_05m(cliente, params: dict) -> None:
+    """Dashboards: cada número fecha com o drill em /documentos (mesmo indicador e filtro), na leitura configurada."""
+    janela = {**params, "janela": 12}
+    status, serie, ms_serie = _cronometrar(cliente, "serie", janela)
+    check(status == 200 and len(serie["pas"]) == 12 and "total" not in serie, f"série: {status}")
+    agosto = next(p for p in serie["pas"] if p["pa"] == "2026-08")
+    check(agosto["saldoLiquido"]["valor"] == "443.00", "saldo líquido da série diverge de 443,00")
+    check(serie["pas"][0]["situacao"] == "sem_dados" and serie["pas"][0]["debito"]["apurado"] is None, "lacuna virou zero")
+    pares = {("creditos", "credito_apurado"): agosto["credito"]["apurado"], ("creditos", "credito_saldo"): agosto["credito"]["saldoCredor"],
+             ("creditos", "credito_a_apropriar"): agosto["credito"]["aApropriar"], ("debitos", "debito_saldo"): agosto["debito"]["saldo"],
+             ("debitos", "debito_apurado"): agosto["debito"]["apurado"], ("debitos", "debito_extinto"): agosto["debito"]["extinto"]}
+    for (visao, indicador), valor in pares.items():
+        status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={**params, "visao": visao, "indicador": indicador})
+        check(status == 200 and lista["valorComposicao"] == valor, f"KPI {indicador} diverge do drill")
+    for estagio, campo in (("SEM", "sem"), ("PARCIAL", "parcial"), ("TOTAL", "total"), ("NAO_INFORMADO", "naoInformado")):
+        status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos",
+                                       params={**params, "visao": "creditos", "estagioApropriacao": estagio, "tamanho": 100})
+        check(status == 200 and lista["total"] == agosto["apropriacao"][campo], f"estágio {estagio} diverge do drill")
+    status, forn, ms_forn = _cronometrar(cliente, "fornecedores", {**params, "janela": 12, "base": "saldo_credor", "top": 10})
+    check(status == 200 and forn["total"] is not None, f"fornecedores: {status}")
+    soma = _soma([r["valor"] for r in forn["ranking"]] + ([forn["outros"]["valor"]] if forn["outros"]["valor"] else []))
+    check(soma == forn["total"], "Σ ranking + outros diverge do total")
+    for linha in forn["matriz"]["linhas"]:
+        valor = linha["valores"]["2026-08"]
+        status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={
+            **params, "visao": "creditos", "indicador": "credito_saldo", "grupoFornecedor": linha["grupo"]})
+        check(status == 200 and lista["valorComposicao"] == valor, "célula da matriz diverge do drill")
+    status, conc, ms_conc = _cronometrar(cliente, "conciliacao", janela)
+    status_r, resumo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "visao": "conciliacao"})
+    check(status == 200 and status_r == 200 and conc["disponivel"] is True, f"conciliação: {status}")
+    check({k: v for k, v in conc["contagens"].items() if v} == resumo["contagens"]["apuracao"], "contagens diferem do resumo")
+    status, _ = cliente.chamar("GET", "/api/v1/relatorios/dashboard/serie",
+                               params={**janela, "environment": "homologacao", "baseCnpj": "00999999"})
+    check(status == 404, f"dashboard real sem vínculo: {status}")
+    status, _ = cliente.chamar("GET", "/dashboards")
+    check(status == 200, f"/dashboards: {status}")
+    print(f"05M: série 12 PAs (443,00; KPIs = drill; estágios = drill), fornecedores {len(forn['ranking'])} no ranking "
+          f"(Σ + outros = total; matriz = drill), conciliação = resumo; real sem vínculo 404; /dashboards 200; "
+          f"latência série {ms_serie} ms, fornecedores {ms_forn} ms, conciliação {ms_conc} ms")
+
+
 def verificar_leitura(project: str, leitura: str) -> None:
     """SPEC 04E · S3: a API do projeto roda com a leitura pedida e, fora do EAV, todo lote oficial tem histórico."""
     comando = ["docker", "compose", "-p", project, "exec", "-T", "api", "printenv", "CBS_RELATORIOS_LEITURA"]
@@ -311,6 +362,7 @@ def run(base: str, project: str, leitura: str = "eav") -> None:
     verificar_04e(cliente, params, leitura)
     verificar_05k(cliente, params)
     verificar_05l(cliente, params)
+    verificar_05m(cliente, params)
     status, corpo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "pa": "2026-01", "visao": "creditos"})
     check(status == 404 and (corpo or {}).get("code") == "RELATORIO_ESCOPO_SEM_DADOS", f"sem dados: {status}")
     status, _ = cliente.chamar("GET", "/relatorios")

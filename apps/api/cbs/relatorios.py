@@ -705,6 +705,24 @@ def grupo_fornecedor(doc: Documento) -> str:
     return doc.parceiro.cnpj if doc.parceiro is not None else NAO_IDENTIFICADO
 
 
+ESTAGIOS_APROPRIACAO = ("SEM", "PARCIAL", "TOTAL", "NAO_INFORMADO")
+
+
+def estagio_apropriacao(doc: Documento) -> str | None:
+    """SPEC 05M (NAO_APROVADA): estágio da apropriação de um crédito com registro. Apurado ou apropriado ausente =
+    NAO_INFORMADO; apropriado <= 0 = SEM; 0 < apropriado < apurado = PARCIAL; apropriado >= apurado = TOTAL. Saída,
+    documento sem registro (só SAP) e documento em conflito de versão = None (fora de todos os estágios)."""
+    if doc.operacao != "entrada" or not doc.registros:
+        return None
+    apurado = doc.estagios.get("CREDITO_APURADO")
+    apropriado = doc.estagios.get("CREDITO_APROPRIADO")
+    if apurado is None or apropriado is None:
+        return "NAO_INFORMADO"
+    if apropriado[0] <= ZERO:
+        return "SEM"
+    return "PARCIAL" if apropriado[0] < apurado[0] else "TOTAL"
+
+
 def faixas(limites: tuple[int, ...]) -> tuple[tuple[str, int, int | None], ...]:
     """Faixas de idade em dias: (id, de, até) com o último aberto. (15, 30) -> 0_15, 16_30, 31_mais."""
     resultado: list[tuple[str, int, int | None]] = []
@@ -756,6 +774,8 @@ class Filtros:
     somente_positivo: bool = False
     grupo_fornecedor: str | None = None
     idade_faixa: str | None = None
+    # SPEC 05M: estágio da apropriação (SEM | PARCIAL | TOTAL | NAO_INFORMADO), só na visão Créditos.
+    estagio_apropriacao: str | None = None
     idade_limites: tuple[int, ...] = LIMITES_IDADE_PADRAO
 
     def recortado(self, visao: str) -> bool:
@@ -763,6 +783,7 @@ class Filtros:
                     or self.origem is not None or self.modelo is not None or self.serie
                     or self.valor_campo or self.emissao_de or self.emissao_ate
                     or self.atualizacao_de or self.atualizacao_ate or self.grupo_fornecedor or self.idade_faixa
+                    or self.estagio_apropriacao
                     or (self.operacao and visao in ("saldo", "conciliacao")))
 
 
@@ -800,9 +821,12 @@ def _validar(visao: str, filtros: Filtros) -> str | None:
             raise FiltroInvalido()
     if filtros.serie is not None and not (filtros.serie.isdigit() and 1 <= len(filtros.serie) <= 3):
         raise FiltroInvalido()
-    if (filtros.grupo_fornecedor is not None or filtros.idade_faixa is not None) and visao != "creditos":
+    if (filtros.grupo_fornecedor is not None or filtros.idade_faixa is not None
+            or filtros.estagio_apropriacao is not None) and visao != "creditos":
         raise FiltroInvalido()
     if filtros.grupo_fornecedor is not None and not GRUPO_FORNECEDOR.fullmatch(filtros.grupo_fornecedor):
+        raise FiltroInvalido()
+    if filtros.estagio_apropriacao is not None and filtros.estagio_apropriacao not in ESTAGIOS_APROPRIACAO:
         raise FiltroInvalido()
     if filtros.idade_faixa is not None and filtros.idade_faixa != SEM_IDADE and filtros.idade_faixa not in {
             ident for ident, _de, _ate in faixas(filtros.idade_limites)}:
@@ -888,6 +912,8 @@ def aceita(visao: str, filtros: Filtros, operacao: str | None, doc: Documento, s
             return False
     if filtros.grupo_fornecedor is not None and (
             not elegivel(doc) or grupo_fornecedor(doc) != filtros.grupo_fornecedor):
+        return False
+    if filtros.estagio_apropriacao is not None and estagio_apropriacao(doc) != filtros.estagio_apropriacao:
         return False
     if filtros.idade_faixa is not None:
         if referencia is None:

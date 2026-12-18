@@ -169,6 +169,9 @@ def _descrever_filtros(filtros: Filtros) -> str:
         partes.append("sem idade" if filtros.idade_faixa == "SEM_IDADE"
                       else f"idade {filtros.idade_faixa.replace('_mais', ' dias ou mais').replace('_', ' a ')} dias"
                       .replace("mais dias", "mais"))
+    if filtros.estagio_apropriacao:  # SPEC 05M
+        partes.append({"SEM": "sem apropriação", "PARCIAL": "apropriação parcial", "TOTAL": "apropriação total",
+                       "NAO_INFORMADO": "apropriação não informada"}[filtros.estagio_apropriacao])
     if filtros.somente_positivo:
         partes.append("somente valores positivos no indicador")
     if filtros.valor_campo:
