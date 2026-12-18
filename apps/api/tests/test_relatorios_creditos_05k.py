@@ -300,7 +300,7 @@ def test_evolucao_por_pa_sem_total_e_mesmo_corte():
 
 
 def test_motor_versao_subiu():
-    assert MOTOR_VERSAO.startswith("05k")
+    assert MOTOR_VERSAO.startswith(("05k", "05l")), "subiu na 05K (e de novo na 05L)"
 
 
 # ---- API ----

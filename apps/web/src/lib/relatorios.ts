@@ -50,10 +50,12 @@ export const AMBIENTE_REL_LABEL: Record<AmbienteRel, string> = {
 
 // ---- SPEC 05K: seções da visão Créditos (só na URL de `visao=creditos`) ----
 export const SECOES = ["documentos", "disponiveis", "pendentes", "restricoes", "fornecedores", "idade", "evolucao"] as const;
-export type Secao = (typeof SECOES)[number];
+/** SPEC 05L: seções da visão Débitos (Composição = Σ por origem e modelo). */
+export const SECOES_DEBITOS = ["documentos", "composicao"] as const;
+export type Secao = (typeof SECOES)[number] | "composicao";
 export const SECAO_LABEL: Record<Secao, string> = {
   documentos: "Documentos", disponiveis: "Disponíveis", pendentes: "Pendentes", restricoes: "Restrições",
-  fornecedores: "Por fornecedor", idade: "Por idade", evolucao: "Evolução",
+  fornecedores: "Por fornecedor", idade: "Por idade", evolucao: "Evolução", composicao: "Composição",
 };
 /** Restrições (um indicador por vez, nunca somados): três da apropriação e o inutilizável, da utilização. */
 export const RESTRICOES = ["credito_suspenso", "credito_inapropriavel", "credito_prescrito", "credito_inutilizavel"] as const;
@@ -61,7 +63,7 @@ const SECAO_INDICADORES: Partial<Record<Secao, readonly string[]>> = {
   disponiveis: ["credito_saldo"], pendentes: ["credito_a_apropriar"], restricoes: RESTRICOES,
 };
 /** Seções que mostram grupos, faixas ou PAs no lugar da lista de documentos. */
-export const SECOES_AGREGADAS: readonly Secao[] = ["fornecedores", "idade", "evolucao"];
+export const SECOES_AGREGADAS: readonly Secao[] = ["fornecedores", "idade", "evolucao", "composicao"];
 export const GRUPO_SORT = ["a_apropriar", "saldo_credor", "apurado", "apropriado", "percentual", "documentos", "cnpj"] as const;
 export const GRUPO_SORT_LABEL: Record<string, string> = {
   a_apropriar: "A apropriar", saldo_credor: "Saldo credor", apurado: "Apurado", apropriado: "Apropriado", percentual: "% de apropriação",
@@ -73,6 +75,20 @@ const FAIXA = /^(\d{1,5}_(\d{1,5}|mais)|SEM_IDADE)$/;
 const isSecaoLista = (secao?: Secao) => !secao || !SECOES_AGREGADAS.includes(secao);
 
 export type Direcao = "asc" | "desc";
+// ---- SPEC 05L: visões sem documentos (Caixa e APIs), na URL como `visao=caixa|apis` ----
+export const PAINEIS = ["caixa", "apis"] as const;
+export type Painel = (typeof PAINEIS)[number];
+export const PAINEL_LABEL: Record<Painel, string> = { caixa: "Caixa", apis: "APIs" };
+export const PERSPECTIVAS = ["pagamentos", "recolhimentos"] as const;
+export type Perspectiva = (typeof PERSPECTIVAS)[number];
+export const PERSPECTIVA_LABEL: Record<Perspectiva, string> = { pagamentos: "Pagamentos", recolhimentos: "Recolhimentos" };
+export const BASES_CAIXA = ["pa", "arrecadacao", "vencimento"] as const;
+export type BaseCaixa = (typeof BASES_CAIXA)[number];
+export const BASE_CAIXA_LABEL: Record<BaseCaixa, string> = { pa: "Período de apuração (PA)", arrecadacao: "Data de arrecadação", vencimento: "Data de vencimento" };
+export const CAIXA_SORT = ["arrecadacao", "vencimento", "pa", "numeroDarf", "principal", "total"] as const;
+export const CAIXA_SORT_LABEL: Record<string, string> = {
+  arrecadacao: "Arrecadação", vencimento: "Vencimento", pa: "PA", numeroDarf: "Número do DARF", principal: "Principal", total: "Total",
+};
 export type RelState = {
   ambiente: AmbienteRel; visao: Visao; raiz: string; pa: string; operacao?: Operacao; parceiro?: string; chave?: string; nota?: string;
   situacao?: string; indicador?: string; pagina: number; doc?: string;
@@ -82,7 +98,10 @@ export type RelState = {
   ordenar?: string; direcao?: Direcao; tamanho: number;
   // SPEC 05K: seção da visão Créditos, grupo de fornecedor (CNPJ 14 ou NAO_IDENTIFICADO) e faixa de idade.
   secao?: Secao; grupoFornecedor?: string; idadeFaixa?: string;
+  // SPEC 05L: visão sem documentos e os filtros próprios da Caixa (perspectiva, base de data, intervalo, tipo, DARF, chave).
+  painel?: Painel; perspectiva?: Perspectiva; base?: BaseCaixa; de?: string; ate?: string; tipo?: "1" | "2"; darf?: string; chaveDfe?: string;
 };
+const CAIXA_KEYS = ["perspectiva", "base", "de", "ate", "tipo", "darf", "chaveDfe"] as const;
 export const FILTER_KEYS = ["operacao", "parceiro", "chave", "nota", "situacao", "origem", "modelo", "serie", "valorCampo",
   "valorMin", "valorMax", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte", "grupoFornecedor", "idadeFaixa"] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
@@ -121,10 +140,32 @@ const ORIGEM_MODELO = /^\d{1,2}$/;
 const SERIE = /^\d{1,3}$/;
 const DECIMAL_TEXT = /^-?\d{1,13}(\.\d{1,2})?$/;
 const DATA = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const DARF = /^\d{17}$/;
 const ok = (value: string | null | undefined, pattern: RegExp) => (value != null && pattern.test(value) ? value : undefined);
+
+/** SPEC 05L: Caixa e APIs só guardam escopo, página e os filtros próprios; os filtros de documentos saem da URL. */
+function normalizePainel(state: RelState): RelState {
+  const painel = state.painel!;
+  const next: RelState = { ambiente: state.ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, painel,
+    pagina: painel === "caixa" ? state.pagina : 1, tamanho: (PAGE_SIZES as readonly number[]).includes(state.tamanho) ? state.tamanho : DEFAULT_PAGE_SIZE };
+  if (painel === "caixa") {
+    if (state.perspectiva === "recolhimentos") next.perspectiva = "recolhimentos";
+    // Base de data só com as duas datas válidas e em ordem (o servidor confere os 12 meses e recusa com 422).
+    if ((state.base === "arrecadacao" || state.base === "vencimento") && state.de && state.ate && DATA.test(state.de) && DATA.test(state.ate)
+      && state.de <= state.ate) { next.base = state.base; next.de = state.de; next.ate = state.ate; }
+    if (next.perspectiva !== "recolhimentos" && (state.tipo === "1" || state.tipo === "2")) next.tipo = state.tipo;
+    if (state.darf && DARF.test(state.darf)) next.darf = state.darf;
+    if (state.chaveDfe && CHAVE.test(state.chaveDfe)) next.chaveDfe = state.chaveDfe;
+    // Sem `ordenar`, o servidor ordena por arrecadação; sem `direcao`, decrescente (só "asc" vai à URL).
+    if (state.ordenar && (CAIXA_SORT as readonly string[]).includes(state.ordenar) && state.ordenar !== "arrecadacao") next.ordenar = state.ordenar;
+    if (state.direcao === "asc") next.direcao = "asc";
+  }
+  return next;
+}
 
 /** Remove o que a visão não admite (operação forçada, apropriação em débito, indicador de outra visão ou operação). */
 function normalize(state: RelState): RelState {
+  if (state.painel) return normalizePainel(state);
   const forcada = OPERACAO_FORCADA[state.visao];
   const operacao = forcada ? undefined : state.operacao;
   const efetiva = forcada ?? operacao;
@@ -133,7 +174,8 @@ function normalize(state: RelState): RelState {
   if (indicador && (!isIndicatorOf(state.visao, indicador) || (efetiva && operacaoDoIndicador(indicador) !== efetiva))) indicador = undefined;
   // SPEC 05K: seção, grupo e faixa só em Créditos; "documentos" é o padrão (fora da URL). A seção fixa o indicador.
   const creditos = state.visao === "creditos";
-  const secao = creditos && state.secao && (SECOES as readonly string[]).includes(state.secao) && state.secao !== "documentos" ? state.secao : undefined;
+  const secao = creditos && state.secao && (SECOES as readonly string[]).includes(state.secao) && state.secao !== "documentos" ? state.secao
+    : state.visao === "debitos" && state.secao === "composicao" ? state.secao : undefined;
   const permitidos = secao ? SECAO_INDICADORES[secao] : undefined;
   if (permitidos && !(indicador && permitidos.includes(indicador))) indicador = permitidos[0];
   if (secao && !isSecaoLista(secao)) indicador = undefined;
@@ -151,6 +193,7 @@ function normalize(state: RelState): RelState {
   const tamanho = (PAGE_SIZES as readonly number[]).includes(state.tamanho) ? state.tamanho : DEFAULT_PAGE_SIZE;
   const next: RelState = { ...state, operacao, situacao, indicador, ordenar, direcao, valorCampo, valorMin, valorMax, tamanho, secao,
     grupoFornecedor, idadeFaixa };
+  for (const key of CAIXA_KEYS) delete next[key];
   for (const key of Object.keys(next) as (keyof RelState)[]) if (next[key] === undefined) delete next[key];
   return next;
 }
@@ -161,9 +204,16 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
   const operacao = params.get("operacao");
   const pagina = params.get("pagina");
   const ambiente = params.get("ambiente");
+  const painel = (PAINEIS as readonly string[]).includes(visao ?? "") ? (visao as Painel) : undefined;
+  const perspectiva = params.get("perspectiva");
+  const base = params.get("base");
+  const tipo = params.get("tipo");
   const state = normalize({
     ambiente: (AMBIENTES_REL as readonly string[]).includes(ambiente ?? "") ? (ambiente as AmbienteRel) : DEFAULT_REL.ambiente,
     visao: (VISOES as readonly string[]).includes(visao ?? "") ? (visao as Visao) : DEFAULT_REL.visao,
+    painel, perspectiva: perspectiva === "recolhimentos" ? "recolhimentos" : undefined,
+    base: base === "arrecadacao" || base === "vencimento" ? base : undefined, de: ok(params.get("de"), DATA), ate: ok(params.get("ate"), DATA),
+    tipo: tipo === "1" || tipo === "2" ? tipo : undefined, darf: ok(params.get("darf"), DARF), chaveDfe: ok(params.get("chaveDfe"), CHAVE),
     raiz: ok(params.get("raiz"), RAIZ) ?? DEFAULT_REL.raiz,
     pa: ok(params.get("pa"), PA) ?? DEFAULT_REL.pa,
     operacao: operacao === "entrada" || operacao === "saida" ? operacao : undefined,
@@ -188,7 +238,12 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
 
 export function buildRelSearch(state: RelState): string {
   const params = new URLSearchParams();
-  if (state.visao !== DEFAULT_REL.visao) params.set("visao", state.visao);
+  if (state.painel) params.set("visao", state.painel);
+  else if (state.visao !== DEFAULT_REL.visao) params.set("visao", state.visao);
+  for (const key of CAIXA_KEYS) {
+    const value = state[key];
+    if (value) params.set(key, value);
+  }
   if (state.secao) params.set("secao", state.secao);
   if (state.raiz !== DEFAULT_REL.raiz) params.set("raiz", state.raiz);
   if (state.pa !== DEFAULT_REL.pa) params.set("pa", state.pa);
@@ -228,12 +283,31 @@ export const sortState = (state: RelState, campo: string, direcao?: Direcao): Re
 export const clearSortState = (state: RelState): RelState => normalize({ ...state, ordenar: undefined, direcao: undefined, pagina: 1, doc: undefined });
 export const pageSizeState = (state: RelState, tamanho: number): RelState => normalize({ ...state, tamanho, pagina: 1, doc: undefined });
 export const changeVisaoState = (state: RelState, visao: Visao): RelState =>
-  normalize({ ...state, visao, indicador: undefined, pagina: 1, doc: undefined });
+  normalize({ ...state, visao, painel: undefined, indicador: undefined, pagina: 1, doc: undefined });
+/** SPEC 05L: Caixa ou APIs (sem documentos); voltar a uma visão de documentos reabre sem os filtros antigos. */
+export const changePainelState = (state: RelState, painel: Painel): RelState =>
+  normalize({ ...state, painel, secao: undefined, ordenar: undefined, direcao: undefined, pagina: 1, doc: undefined });
+export const perspectivaState = (state: RelState, perspectiva: Perspectiva): RelState =>
+  normalize({ ...state, perspectiva, tipo: undefined, pagina: 1 });
+/** Ordem atual da Caixa (padrão do servidor: arrecadação decrescente). */
+export const caixaOrdem = (state: RelState): { campo: string; direcao: Direcao } =>
+  ({ campo: state.ordenar ?? "arrecadacao", direcao: state.direcao === "asc" ? "asc" : "desc" });
+/** Ordenar a Caixa: mesmo campo alterna a direção; campo novo começa decrescente (valores e datas mais recentes primeiro). */
+export const caixaSortState = (state: RelState, campo: string, direcao?: Direcao): RelState => {
+  const atual = caixaOrdem(state);
+  const sentido = direcao ?? (atual.campo === campo ? (atual.direcao === "desc" ? "asc" : "desc") : "desc");
+  return normalize({ ...state, ordenar: campo, direcao: sentido, pagina: 1 });
+};
+export type CaixaFiltros = Pick<RelState, "raiz" | "pa" | "base" | "de" | "ate" | "tipo" | "darf" | "chaveDfe">;
+/** Aplicar a barra da Caixa substitui todos os filtros próprios; volta à página 1. */
+export const caixaFiltrosState = (state: RelState, filtros: CaixaFiltros): RelState =>
+  normalize({ ...state, base: undefined, de: undefined, ate: undefined, tipo: undefined, darf: undefined, chaveDfe: undefined, ...filtros, pagina: 1 });
 export const clearFiltersState = (state: RelState): RelState =>
   normalize({ ...withoutFilters(state), pagina: 1, doc: undefined });
 /** Trocar de ambiente zera filtros, indicador, ordenação, página e detalhe (os documentos de um ambiente não existem no outro). */
 export const changeAmbienteState = (state: RelState, ambiente: AmbienteRel): RelState =>
-  ({ ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, pagina: 1, tamanho: state.tamanho });
+  normalize({ ambiente, visao: state.visao, raiz: state.raiz, pa: state.pa, pagina: 1, tamanho: state.tamanho, painel: state.painel,
+    perspectiva: state.perspectiva });
 export const openDocState = (state: RelState, doc: string): RelState => ({ ...state, doc });
 export const closeDocState = (state: RelState): RelState => ({ ...state, doc: undefined });
 
@@ -363,7 +437,7 @@ const loteFeedSchema = z.strictObject({
  * SPEC 06E: rótulo, código e ambiente da procedência andam juntos; demonstração é sempre "Simulador" (nunca "Receita
  * Federal") e o ambiente da procedência tem de ser o do contexto. Qualquer outra combinação é recusada pela tela.
  */
-const procedenciaReceitaSchema = z.union([
+export const procedenciaReceitaSchema = z.union([
   z.strictObject({ rotulo: z.literal("Simulador (demonstração)"), codigo: z.literal("SIMULADOR"), ambiente: z.literal("demo") }),
   z.strictObject({ rotulo: z.literal("Receita Federal · Produção Restrita (QAS)"), codigo: z.literal("RECEITA_FEDERAL"),
     ambiente: z.literal("homologacao") }),

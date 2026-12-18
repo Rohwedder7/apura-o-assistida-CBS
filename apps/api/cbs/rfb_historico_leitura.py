@@ -126,3 +126,106 @@ class PaginaVinculos(_Estrito):
     links: list[VinculoFornecedor] = Field(max_length=1000)
     nextCursor: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")] | None
     cobertura: CoberturaVinculos
+
+
+# ---- SPEC 05L · linhas de caixa, versões do documento e estado dos feeds (somente leitura) ----
+
+DataTexto = Annotated[str, StringConstraints(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
+Codigo = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9_]{1,64}$")]
+Darf = Annotated[str, StringConstraints(pattern=r"^[0-9]{17}$")]
+
+
+class CoberturaHistoricoFeed(_Estrito):
+    """Lotes oficiais do feed até o corte e quantos ainda não têm histórico tipado (SPEC 05L)."""
+
+    lotesOficiais: int = Field(ge=0)
+    semHistorico: int = Field(ge=0)
+
+
+class LinhaCaixaBruta(_Estrito):
+    numeroDarf: Darf
+    tipo: Literal[1, 2]
+    sequencial: int = Field(ge=1, le=99_999_999)
+    pa: Annotated[str, StringConstraints(pattern=PA_PATTERN)]
+    dataArrecadacao: DataTexto
+    vencimentoData: DataTexto | None
+    vencimentoEm: AwareDatetime | None
+    niAdquirente: Ni14 | None
+    niFornecedor: Ni14 | None
+    chaveDfe: Annotated[str, StringConstraints(min_length=1, max_length=100)] | None
+    principal: Valor
+    multa: Valor
+    juros: Valor
+    total: Valor
+
+
+class TotaisCaixa(_Estrito):
+    principal: Valor
+    multa: Valor
+    juros: Valor
+    total: Valor
+
+
+class PaginaCaixa(_Estrito):
+    corte: AwareDatetime
+    cobertura: CoberturaHistoricoFeed
+    total: int = Field(ge=0)
+    pagina: int = Field(ge=1)
+    tamanho: int = Field(ge=1, le=100)
+    totais: TotaisCaixa | None
+    naoFecham: int = Field(ge=0)
+    conflitos: int = Field(ge=0)
+    linhas: list[LinhaCaixaBruta] = Field(max_length=100)
+
+
+class VersaoRegistro(_Estrito):
+    itemKey: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    origem: int
+    documento: int
+    atualizacao: AwareDatetime
+    knownAt: AwareDatetime
+    loteId: Uuid
+    loteVersao: int = Field(ge=1)
+    escritaPor: EscritaPor
+    vigente: bool
+    conflito: bool
+    valores: dict[Coluna, Valor | None]
+
+
+class PaginaVersoes(_Estrito):
+    corte: AwareDatetime
+    cobertura: CoberturaHistoricoFeed
+    versoes: list[VersaoRegistro] = Field(max_length=200)
+    nextCursor: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")] | None
+
+
+class CoberturaDeclarada(_Estrito):
+    state: Codigo
+    reasons: list[Codigo] = Field(max_length=32)
+
+
+class ConsultaFeed(_Estrito):
+    state: Codigo
+    updatedAt: AwareDatetime
+    errorCode: Codigo | None
+
+
+class IngestaoFeed(_Estrito):
+    version: int = Field(ge=1)
+    generatedAt: AwareDatetime
+    capturedAt: AwareDatetime
+    recordCount: int = Field(ge=0)
+
+
+class EstadoFeed(_Estrito):
+    feed: Literal["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"]
+    cobertura: CoberturaDeclarada | None
+    consulta: ConsultaFeed | None
+    ingestao: IngestaoFeed | None
+    lotes: int = Field(ge=0)
+    semHistorico: int = Field(ge=0)
+    desvios: int = Field(ge=0)
+
+
+class EstadoFeeds(_Estrito):
+    feeds: list[EstadoFeed] = Field(min_length=4, max_length=4)

@@ -45,7 +45,7 @@ from cbs.jobs import (
     safe_correlation,
 )
 from cbs.observability import current_correlation
-from cbs.rfb_historico_leitura import Agregacao, PaginaTipada, PaginaVinculos
+from cbs.rfb_historico_leitura import Agregacao, EstadoFeeds, PaginaCaixa, PaginaTipada, PaginaVersoes, PaginaVinculos
 from cbs.rfb_http import http_fields
 from cbs.rfb_snapshot import Cabeca, Escopos, SnapshotPagina
 from cbs.sap_drafts import (
@@ -627,6 +627,42 @@ class Persistence:
             body["corteConhecimento"] = utc_text(cutoff)
         return PaginaVinculos.model_validate(
             await self._call("POST", "/rfb-history/supplier-links", body, timeout=30.0))
+
+    # ---- SPEC 05L · caixa, versões do documento e estado dos feeds. Somente leitura; contrato estrito. ----
+
+    async def rfb_darf_lines(
+        self, environment: str, base_cnpj: str, feed: str, base: str, de: str, ate: str, *, tipo: int | None = None,
+        numero_darf: str | None = None, chave: str | None = None, ordenar: str | None = None,
+        direcao: str | None = None, pagina: int = 1, tamanho: int = 25, cutoff: datetime | None = None,
+    ) -> PaginaCaixa:
+        """Composições de DARF vigentes (PAGAMENTOS ou RECOLHIMENTOS) com totais, contagens e a página pedida."""
+        body: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed, "base": base,
+                                "de": de, "ate": ate, "pagina": pagina, "tamanho": tamanho}
+        for nome, valor in (("tipo", tipo), ("numeroDarf", numero_darf), ("chave", chave), ("ordenar", ordenar),
+                            ("direcao", direcao)):
+            if valor is not None:
+                body[nome] = valor
+        if cutoff is not None:
+            body["corteConhecimento"] = utc_text(cutoff)
+        return PaginaCaixa.model_validate(await self._call("POST", "/rfb-history/darf-lines", body, timeout=30.0))
+
+    async def rfb_history_versions(
+        self, environment: str, base_cnpj: str, feed: str, pa: str, chave: str, cutoff: datetime | None = None,
+        cursor: str | None = None, limit: int = 200,
+    ) -> PaginaVersoes:
+        """Todas as versões (vigente e anteriores) dos registros de uma chave no PA, no corte, por keyset."""
+        body: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed, "pa": pa,
+                                "chave": chave, "limit": limit}
+        if cursor:
+            body["cursor"] = cursor
+        if cutoff is not None:
+            body["corteConhecimento"] = utc_text(cutoff)
+        return PaginaVersoes.model_validate(await self._call("POST", "/rfb-history/versions", body, timeout=30.0))
+
+    async def rfb_feed_status(self, environment: str, base_cnpj: str) -> EstadoFeeds:
+        """Estado atual dos quatro feeds: cobertura, última consulta, última ingestão, lotes e pendências."""
+        return EstadoFeeds.model_validate(await self._call(
+            "GET", "/rfb-history/feeds", params={"environment": environment, "baseCnpj": base_cnpj}, timeout=10.0))
 
     async def rfb_scopes(self, environment: str) -> Escopos:
         """(raiz, PAs) com fato de documento oficial persistido no ambiente."""

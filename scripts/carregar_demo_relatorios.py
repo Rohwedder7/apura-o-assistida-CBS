@@ -3,7 +3,7 @@
 Uso: python3 scripts/carregar_demo_relatorios.py [http://127.0.0.1:8080]
 
 Pede, pela borda HTTP da aplicação, POST /api/v1/sincronizacoes para as duas raízes SINTÉTICAS do cenário
-(00123456 e 00999999) x DEBITOS, CREDITOS e RECOLHIMENTOS (SPEC 05K), com Idempotency-Key fixa por raiz e feed, e espera cada job terminar. O
+(00123456 e 00999999) x DEBITOS, CREDITOS, PAGAMENTOS (SPEC 05L) e RECOLHIMENTOS (SPEC 05K), com Idempotency-Key fixa por raiz e feed, e espera cada job terminar. O
 worker baixa do simulador (o modo real fica desligado no compose), passa o arquivo pelo parser oficial e promove o lote
 em /source-batches; os relatórios passam a ler esse lote do banco. Reexecutar é idempotente (mesma chave = mesmo job).
 
@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 RAIZES = ("00123456", "00999999")
-FEEDS = ("DEBITOS", "CREDITOS", "RECOLHIMENTOS")  # SPEC 05K: recolhimentos identificam o fornecedor
+FEEDS = ("DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS")  # 05K: fornecedor; 05L: caixa
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 USUARIO_SINTETICO = {"name": "Admin Sintético", "email": "admin@exemplo.test", "password": "senha-sintetica-123"}
 CHAVE_VERSAO = "v1"

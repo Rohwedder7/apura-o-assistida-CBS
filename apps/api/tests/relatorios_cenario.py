@@ -55,6 +55,15 @@ class BancoFake:
         self.vinculos: dict[str, list[str]] = {}
         self.vinculos_cobertura = {"lotesOficiais": 0, "semHistorico": 0}
         self.cortes_vinculos: list = []
+        # SPEC 05L: linhas de caixa por (ambiente, raiz, feed) no formato da persistência ("_conflito" = empate
+        # divergente), cobertura do histórico por feed, versões extras por (raiz, feed, chave) e estado dos feeds.
+        self.caixa: dict[tuple[str, str, str], list[dict]] = {}
+        self.caixa_cobertura: dict[str, dict] = {}
+        self.pedidos_caixa: list[dict] = []
+        self.versoes: dict[tuple[str, str, str], list[dict]] = {}
+        self.versoes_cobertura = {"lotesOficiais": 1, "semHistorico": 0}
+        self.cortes_versoes: list = []
+        self.feeds_estado: dict | None = None
         if vazio:
             return
         from cbs.relatorios_fontes import fixtures_relatorios_dir
@@ -213,3 +222,71 @@ class BancoFake:
             "corte": cutoff or self.corte, "nextCursor": proximo, "cobertura": self.vinculos_cobertura,
             "links": [{"chave": chave, "fornecedores": sorted(self.vinculos[chave])} for chave in pagina],
         })
+
+    # ---- SPEC 05L · caixa, versões e estado dos feeds (a vigência real está em rfbCaixa.db.test.mjs) ----
+
+    async def rfb_darf_lines(self, environment, base_cnpj, feed, base, de, ate, *, tipo=None, numero_darf=None,
+                             chave=None, ordenar=None, direcao=None, pagina=1, tamanho=25, cutoff=None):
+        from decimal import Decimal
+
+        from cbs.rfb_historico_leitura import PaginaCaixa
+
+        self.chamadas.append("darf-lines")
+        self._falhar()
+        self.pedidos_caixa.append({"environment": environment, "feed": feed, "base": base, "de": de, "ate": ate,
+                                   "tipo": tipo, "numeroDarf": numero_darf, "ordenar": ordenar, "pagina": pagina})
+        linhas = [linha for linha in self.caixa.get((environment, base_cnpj, feed), [])
+                  if (base != "pa" or de <= linha["pa"] <= ate) and (tipo is None or linha["tipo"] == tipo)
+                  and (numero_darf is None or linha["numeroDarf"] == numero_darf)]
+        linhas.sort(key=lambda linha: (linha["numeroDarf"], linha["sequencial"]))
+        validas = [{k: v for k, v in linha.items() if k != "_conflito"} for linha in linhas if not linha.get("_conflito")]
+        soma = {campo: sum((Decimal(linha[campo]) for linha in validas), Decimal("0.00"))
+                for campo in ("principal", "multa", "juros", "total")}
+        nao_fecham = sum(1 for linha in validas if Decimal(linha["principal"]) + Decimal(linha["multa"])
+                         + Decimal(linha["juros"]) != Decimal(linha["total"]))
+        inicio = (pagina - 1) * tamanho
+        return PaginaCaixa.model_validate({
+            "corte": cutoff or self.corte, "total": len(validas), "pagina": pagina, "tamanho": tamanho,
+            "totais": {campo: f"{valor:.2f}" for campo, valor in soma.items()} if validas else None,
+            "naoFecham": nao_fecham, "conflitos": len(linhas) - len(validas),
+            "cobertura": self.caixa_cobertura.get(feed, {"lotesOficiais": 1 if linhas else 0, "semHistorico": 0}),
+            "linhas": validas[inicio:inicio + tamanho],
+        })
+
+    async def rfb_history_versions(self, environment, base_cnpj, feed, pa, chave, cutoff=None, cursor=None, limit=200):
+        from cbs.rfb_historico_leitura import PaginaVersoes
+
+        self.chamadas.append("versions")
+        self.cortes_versoes.append(cutoff)
+        self._falhar()
+        extra = self.versoes.get((base_cnpj, feed, chave))
+        if extra is None:
+            extra = [] if environment != self.ambiente else [{
+                "itemKey": linha["itemKey"], "origem": linha["origem"], "documento": linha["documento"],
+                "atualizacao": linha["atualizacao"], "knownAt": linha["knownAt"], "loteId": linha["loteId"],
+                "loteVersao": 1, "escritaPor": "INGESTAO", "vigente": True, "conflito": False,
+                "valores": linha["valores"]} for linha in self._registros_tipados(base_cnpj, pa, feed)
+                if linha["chave"] == chave]
+        inicio = 0 if cursor is None else int(cursor[1:])
+        pagina = extra[inicio:inicio + limit]
+        proximo = f"p{inicio + limit}" if inicio + limit < len(extra) else None
+        return PaginaVersoes.model_validate({"corte": cutoff or self.corte, "cobertura": self.versoes_cobertura,
+                                             "versoes": pagina, "nextCursor": proximo})
+
+    async def rfb_feed_status(self, environment, base_cnpj):
+        from cbs.rfb_historico_leitura import EstadoFeeds
+
+        self.chamadas.append("feeds")
+        self._falhar()
+        if self.feeds_estado is not None:
+            return EstadoFeeds.model_validate(self.feeds_estado)
+        feeds = []
+        for feed in ("DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"):
+            lote = self.lotes.get((base_cnpj, feed)) if environment == self.ambiente else None
+            feeds.append({
+                "feed": feed, "cobertura": None if lote is None else {"state": "INDETERMINADA", "reasons": ["SEM_BASELINE"]},
+                "consulta": None if lote is None else {"state": "DONE", "updatedAt": lote["capturedAt"], "errorCode": None},
+                "ingestao": None if lote is None else {"version": 1, "generatedAt": lote["generatedAt"],
+                                                       "capturedAt": lote["capturedAt"], "recordCount": 1},
+                "lotes": 0 if lote is None else 1, "semHistorico": 0, "desvios": 0})
+        return EstadoFeeds.model_validate({"feeds": feeds})

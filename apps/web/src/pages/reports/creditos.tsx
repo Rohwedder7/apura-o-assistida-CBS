@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
  * filtrada (nova entrada de histórico). Sem gráfico e sem movimento.
  */
 
-function useKeyed<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
+export function useKeyed<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
   const resource = useResource(async (signal) => ({ key, value: await load(signal) }), [key]);
   const fresh = resource.data?.key === key ? resource.data.value : undefined;
   return { data: fresh, error: resource.error, loading: resource.loading || (fresh === undefined && !resource.error), retry: resource.retry };
@@ -40,13 +40,13 @@ export function DivergenteBadge({ quantidade }: { quantidade: number }) {
     <span className="sr-only"> em {quantidade} {quantidade === 1 ? "documento" : "documentos"}</span></Badge>;
 }
 
-function Estado({ error, title, onRetry }: { error: ApiError; title: string; onRetry(): void }) {
+export function Estado({ error, title, onRetry }: { error: ApiError; title: string; onRetry(): void }) {
   if (error.status === 403) return <div className="p-gutter"><RestrictedState title="Ambiente restrito">Seu perfil não pode ler este ambiente. O servidor também recusa a leitura.</RestrictedState></div>;
   if (error.status === 404) return <EmptyState embedded title="Sem dados para esta matriz e PA">Nenhum total é exibido.</EmptyState>;
   return <ErrorState embedded {...erroRelatorio(error, title)} onRetry={onRetry} />;
 }
 
-function Secao({ id, title, description, children, busy }: { id: string; title: ReactNode; description: ReactNode; children: ReactNode; busy?: boolean }) {
+export function Secao({ id, title, description, children, busy }: { id: string; title: ReactNode; description: ReactNode; children: ReactNode; busy?: boolean }) {
   return <section aria-labelledby={id} aria-busy={busy || undefined} className="min-w-0 rounded-surface border border-regua bg-folha">
     <header className="grid gap-0.5 px-gutter py-2.5">
       <h2 id={id} tabIndex={-1} className="m-0 text-base font-semibold tracking-[-0.01em] outline-none">{title}</h2>
@@ -56,7 +56,7 @@ function Secao({ id, title, description, children, busy }: { id: string; title: 
   </section>;
 }
 
-function Notas({ itens }: { itens: ReactNode[] }) {
+export function Notas({ itens }: { itens: ReactNode[] }) {
   return <ul className="m-0 grid list-disc gap-1 border-t border-regua py-3 pr-gutter pl-[calc(var(--gutter)+1rem)] text-[13px] text-muted-foreground">
     {itens.map((item, index) => <li key={index}>{item}</li>)}
   </ul>;
@@ -109,7 +109,7 @@ function GrupoHead({ state, campo, label, onSort, numeric = true, className }: {
   </TableHead>;
 }
 
-function Dinheiro({ valor }: { valor: string | null }) {
+export function Dinheiro({ valor }: { valor: string | null }) {
   return <span className={cn("whitespace-nowrap", valor === null && "text-muted-foreground")}>{valueText(valor)}</span>;
 }
 
@@ -174,7 +174,7 @@ function FornecedoresTabela({ dados, state, onSort, onGrupo }: {
   </div>;
 }
 
-function Par({ rotulo, children }: { rotulo: string; children: ReactNode }) {
+export function Par({ rotulo, children }: { rotulo: string; children: ReactNode }) {
   return <div className="flex items-baseline justify-between gap-3"><dt className="text-muted-foreground">{rotulo}</dt><dd className="m-0 text-right tabular">{children}</dd></div>;
 }
 

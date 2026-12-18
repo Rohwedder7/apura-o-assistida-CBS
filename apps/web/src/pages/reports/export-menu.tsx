@@ -13,11 +13,13 @@ type Status = { kind: "idle" } | { kind: "exporting"; formato: "csv" | "xlsx" } 
  * Exportação (SPEC 05J · F3): o servidor gera o arquivo com o mesmo recorte, indicador e ordenação da tela, sem página.
  * Fora da demonstração o botão fica `aria-disabled` com o motivo em texto visível (o servidor também recusa, 403).
  */
-export function ExportMenu({ state, permitida }: { state: RelState; permitida: boolean | undefined }) {
+export function ExportMenu({ state, permitida, motivo }: { state: RelState; permitida: boolean | undefined; motivo?: string }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const controller = useRef<AbortController | null>(null);
-  const blocked = permitida === false;
+  // SPEC 05L: visões sem exportação (Caixa, APIs) desabilitam com o motivo próprio; o bloqueio da 06A continua.
+  const blocked = permitida === false || motivo !== undefined;
+  const blockedText = motivo ?? EXPORT_BLOCKED_TEXT;
 
   const run = async (formato: "csv" | "xlsx") => {
     controller.current?.abort();
@@ -48,7 +50,7 @@ export function ExportMenu({ state, permitida }: { state: RelState; permitida: b
       onClick={() => { if (!blocked) { setStatus({ kind: "idle" }); setOpen(true); } }}>
       {blocked ? <Lock size={14} aria-hidden /> : <Download size={14} aria-hidden />}Exportar
     </Button>
-    {blocked && <p id="exportacao-bloqueada" className="m-0 max-w-[22rem] text-right text-xs text-muted-foreground">{EXPORT_BLOCKED_TEXT}</p>}
+    {blocked && <p id="exportacao-bloqueada" className="m-0 max-w-[22rem] text-right text-xs text-muted-foreground">{blockedText}</p>}
     <Modal open={open} onDismiss={() => { controller.current?.abort(); setOpen(false); }} headingId="exportar-heading" title="Exportar relatório"
       description={`${VISAO_LABEL[state.visao]} · ${filtros.length ? `filtros: ${filtros.join(", ")}` : "período completo"}${state.indicador ? " · só a composição do indicador" : ""}. Todas as páginas e todas as colunas da visão.`}>
       <div className="grid gap-3 text-sm">

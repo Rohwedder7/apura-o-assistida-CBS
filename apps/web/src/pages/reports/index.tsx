@@ -7,17 +7,20 @@ import { Badge } from "@/components/ui/card";
 import { detailFocusPlan } from "@/lib/conciliacoes";
 import { formatPa } from "@/lib/demo";
 import {
-  AMBIENTE_REL_LABEL, applyFiltersState, erroRelatorio, buildRelSearch, changeAmbienteState, changeVisaoState, clearFiltersState, clearSortState, closeDocState,
+  AMBIENTE_REL_LABEL, applyFiltersState, erroRelatorio, buildRelSearch, changeAmbienteState, clearFiltersState, clearSortState, closeDocState,
   fetchAmbientes, fetchDetalhe, fetchDocumentos, fetchEscopos, fetchResumo, filtersFormKey, listKey, openDocState, pageSizeState,
-  pageState, parseRelSearch, type RelFilters, type RelState, removeChipState, SECOES_AGREGADAS, sortState, summaryKey, toggleIndicatorState,
-  toggleSituacaoState, VISAO_LABEL, VISOES, type Visao,
+  pageState, PAINEL_LABEL, parseRelSearch, type RelFilters, type RelState, removeChipState, SECOES_AGREGADAS, sortState, summaryKey, toggleIndicatorState,
+  toggleSituacaoState,
 } from "@/lib/relatorios";
 import { browserStorage as storage, loadPrefs, savePrefs, visibleColumns, withPrefs, type ColumnPrefs } from "@/lib/relatorios-colunas";
 import { navigate, useSearch } from "@/lib/router";
 import { useResource } from "@/lib/use-resource";
 import { cn } from "@/lib/utils";
+import { ApisSection } from "./apis";
+import { CaixaSection } from "./caixa";
 import { ColumnSettings } from "./column-settings";
-import { CreditSections, RestricaoPicker, Segmented } from "./credit-sections";
+import { ComposicaoSection } from "./composicao";
+import { CreditSections, DebitSections, RestricaoPicker, Segmented, VisaoPicker } from "./credit-sections";
 import { EvolucaoSection, FornecedoresSection, IdadeSection } from "./creditos";
 import { type ColumnSpec, columnSpec } from "./columns";
 import { ContextStrip, CoverageDetails } from "./context-strip";
@@ -68,10 +71,12 @@ export default function ReportsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inicial?.baseCnpj, inicial?.pas.join(",")]);
   const pronto = (demo && escopoNaUrl) || Boolean(escopos.error) || (escopos.data !== undefined && !inicial);
-  const resumo = useKeyed(summaryKey(state), (signal) => fetchResumo(state, signal), pronto);
+  // SPEC 05L: Caixa e APIs não têm documentos nem indicadores (o resumo e a lista não são pedidos).
+  const painel = state.painel;
+  const resumo = useKeyed(summaryKey(state), (signal) => fetchResumo(state, signal), pronto && !painel);
   // SPEC 05K: Por fornecedor, Por idade e Evolução trocam a lista por grupos, faixas ou PAs (a lista não é pedida).
   const agregada = Boolean(state.secao && SECOES_AGREGADAS.includes(state.secao));
-  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal), pronto && !agregada);
+  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal), pronto && !agregada && !painel);
   // Enquanto a nova página/ordem carrega, a lista anterior do mesmo escopo e visão fica visível (aria-busy): o foco no
   // cabeçalho ordenado ou na paginação não se perde e a tabela não pisca.
   const escopoLista = `${state.ambiente}|${state.raiz}|${state.pa}|${state.visao}`;
@@ -109,7 +114,6 @@ export default function ReportsPage() {
   const applyFilters = (filters: RelFilters & { raiz: string; pa: string }) => go(applyFiltersState(state, filters));
   const clearFilters = () => go(clearFiltersState(state));
   const setSituacao = (situacao: string) => { go(toggleSituacaoState(state, situacao)); focusById(DOCS_HEADING); };
-  const changeVisao = (visao: Visao) => go(changeVisaoState(state, visao));
   const opcoes = ambientes.data?.ambientes ?? [];
   const mostrarSeletor = opcoes.length > 1 || (opcoes.length === 1 && opcoes[0].environment !== state.ambiente);
   const permitida = opcoes.find((item) => item.environment === state.ambiente)?.exportacao.permitida ?? (demo ? undefined : false);
@@ -128,23 +132,23 @@ export default function ReportsPage() {
     <PageHeader title="Relatórios"
       badges={demo ? <DemoBadge label="Cenário sintético" />
         : <Badge tone={state.ambiente === "producao" ? "warning" : "info"}>{state.ambiente === "producao" ? <ShieldAlert size={12} aria-hidden /> : <FlaskConical size={12} aria-hidden />}Receita Federal · {AMBIENTE_REL_LABEL[state.ambiente]}</Badge>}
-      actions={<ExportMenu state={state} permitida={permitida} />}
+      actions={<ExportMenu state={state} permitida={permitida}
+        motivo={painel ? `A visão ${PAINEL_LABEL[painel]} não tem exportação nesta versão; exporte os documentos nas visões de Créditos, Débitos, Saldo ou Conciliação.` : undefined} />}
       description={demo
-        ? "Créditos, débitos, saldo e conciliação Receita × SAP por documento, calculados pela aplicação (evidência de software, não aprovação fiscal)."
+        ? "Créditos, débitos, saldo, conciliação Receita × SAP, caixa e APIs, calculados pela aplicação (evidência de software, não aprovação fiscal)."
         : `Créditos, débitos e saldo por documento com os lotes da Receita Federal (${AMBIENTE_REL_LABEL[state.ambiente]}); SAP não disponível neste ambiente.`} />
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        {mostrarSeletor && <Segmented label="Ambiente" items={opcoes.map((opcao) => {
-          const next = changeAmbienteState(state, opcao.environment);
-          return { key: opcao.environment, href: `${PATH}${buildRelSearch(next)}`, current: state.ambiente === opcao.environment, onGo: () => go(next),
-            text: <>{opcao.rotulo}<span className="text-xs font-normal">· {opcao.fonte}</span></> };
-        })} />}
-        <Segmented label="Visões" items={VISOES.map((visao) => ({
-          key: visao, href: `${PATH}${buildRelSearch(changeVisaoState(state, visao))}`, current: state.visao === visao, onGo: () => changeVisao(visao),
-          text: VISAO_LABEL[visao].replace("Saldo da apuração", "Saldo").replace("Conciliação Receita × SAP", "Conciliação"),
-        }))} />
-      </div>
+      {mostrarSeletor && <Segmented label="Ambiente" items={opcoes.map((opcao) => {
+        const next = changeAmbienteState(state, opcao.environment);
+        return { key: opcao.environment, href: `${PATH}${buildRelSearch(next)}`, current: state.ambiente === opcao.environment, onGo: () => go(next),
+          text: <>{opcao.rotulo}<span className="text-xs font-normal">· {opcao.fonte}</span></> };
+      })} />}
+      <VisaoPicker state={state} onGo={(next) => go(next)} />
+      {painel === "caixa" ? <CaixaSection state={state} escopos={escopos.data} escoposFailed={Boolean(escopos.error)} onGo={goFocus} />
+        : painel === "apis" ? <ApisSection state={state} escopos={escopos.data} onGo={(next) => go(next)} />
+        : <>
       {state.visao === "creditos" && <CreditSections state={state} onGo={(next) => go(next)} />}
+      {state.visao === "debitos" && <DebitSections state={state} onGo={(next) => go(next)} />}
       <ReportFilters key={filtersFormKey(state)} state={state} escopos={escopos.data} escoposFailed={Boolean(escopos.error)} opcoes={resumo.data?.opcoes}
         onApply={applyFilters} onClear={clearFilters} />
       <FilterChips state={state} onRemove={(key) => { go(removeChipState(state, key)); focusById("filtros-heading"); }} />
@@ -179,10 +183,12 @@ export default function ReportsPage() {
           {state.secao === "fornecedores" ? <FornecedoresSection state={state} onGo={goFocus} />
             : state.secao === "idade" ? <IdadeSection state={state} onGo={goFocus} />
             : state.secao === "evolucao" ? <EvolucaoSection state={state} />
+            : state.secao === "composicao" ? <ComposicaoSection state={state} />
             : <DocumentsSection state={state} resumo={resumo.data} lista={listaVisivel} error={lista.error} loading={lista.loading} columns={columns}
             onRetry={lista.retry} onOpen={openDoc} onPage={changePage} onPageSize={(tamanho) => go(pageSizeState(state, tamanho))}
             onSort={(campo, direcao) => go(sortState(state, campo, direcao))} onClearSort={() => go(clearSortState(state))}
             onShowAll={showAll} onClear={clearFilters} onColumns={() => setColumnsOpen(true)} />}
+        </>}
         </>}
       <ReportCatalog />
     </div>

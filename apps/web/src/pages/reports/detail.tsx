@@ -10,6 +10,7 @@ import {
   APROVACAO_LABEL, type Detalhe, motivoLabel, ORIGEM_DADO_LABEL, parceiroMotivoLabel, parceiroOrigemTexto, type RelState, shortSha, type SituacaoDoc, valueText,
 } from "@/lib/relatorios";
 import { Drawer } from "./detail-drawer";
+import { HistoricoDocumento } from "./historico";
 import { SituacaoBadge } from "./situacao";
 
 export const DETAIL_HEADING = "detalhe-documento-heading";
@@ -91,6 +92,7 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
             </ul>}
       </section>
     </div>
+    <HistoricoDocumento state={state} doc={data.docId} />
     <details className="group">
       <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium text-brand">Evidência de origem</summary>
       <dl className="m-0 mt-2 grid gap-x-6 gap-y-2 text-[13px] sm:grid-cols-[11rem_minmax(0,1fr)]">

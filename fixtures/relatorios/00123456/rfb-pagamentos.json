@@ -1,0 +1,70 @@
+{
+  "tiqueteSolicitacao": "sint-rel-00123456-pagamentos",
+  "ni": "00123456",
+  "niConsumidor": "00123456000100",
+  "geradoEm": "2026-09-05T11:00:00Z",
+  "apuracao": [
+    {
+      "dataArrecadacao": "2026-09-15",
+      "pagamentos": [
+        {
+          "numeroDARF": "99900000000000601",
+          "tipo": 1,
+          "niAdquirente": "99900007000100",
+          "composicao": [
+            {
+              "sequencial": 1,
+              "pa": "08/2026",
+              "vencimento": "2026-09-21T01:30:00Z",
+              "niContribuinte": "00123456000100",
+              "chaveDFE": "35270100123456000100550010000002011700002010",
+              "principal": 10,
+              "multa": 0.2,
+              "juros": 0.13,
+              "total": 10.33
+            },
+            {
+              "sequencial": 2,
+              "pa": "08/2026",
+              "vencimento": "2026-09-21T01:30:00Z",
+              "principal": 8,
+              "multa": 0,
+              "juros": 0,
+              "total": 8
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "dataArrecadacao": "2026-09-20",
+      "pagamentos": [
+        {
+          "numeroDARF": "99900000000000602",
+          "tipo": 2,
+          "niContribuinte": "00123456000100",
+          "composicao": [
+            {
+              "sequencial": 1,
+              "pa": "07/2026",
+              "vencimento": "2026-08-20",
+              "principal": 20,
+              "multa": 0.4,
+              "juros": 0.07,
+              "total": 20.47
+            },
+            {
+              "sequencial": 2,
+              "pa": "08/2026",
+              "vencimento": "2026-09-20",
+              "principal": 5,
+              "multa": 0.1,
+              "juros": 0.05,
+              "total": 5.25
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

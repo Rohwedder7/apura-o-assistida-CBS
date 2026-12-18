@@ -12,6 +12,9 @@ posição por competência no mesmo corte (sem total) e, na leitura tipada, expo
 SPEC 05K: recolhimentos carregados pelo fluxo real identificam o fornecedor (precedência recolhimento -> SAP -> chave,
 divergências marcadas); Σ grupos por fornecedor = resumo; faixas de idade fecham com o total; evolução no mesmo corte com
 13 PAs = 422; lista e exportação filtradas por grupo.
+SPEC 05L: pagamentos carregados pelo fluxo real (RAD e PCONT) na Caixa com valores informados, linha que não fecha,
+vencimento RAD no dia de Brasília e Σ páginas = totais; recolhimentos na outra perspectiva, nunca somados; APIs com os
+quatro feeds; composição dos débitos = resumo; histórico do documento; e os totais das visões anteriores inalterados.
 Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
 """
 import argparse
@@ -210,6 +213,56 @@ def verificar_05k(cliente, params: dict) -> None:
           f"evolução {len(evo['pas'])} PA(s) sem total; 13 PAs 422")
 
 
+def verificar_05l(cliente, params: dict) -> None:
+    """Caixa (pagamentos e recolhimentos), APIs, composição dos débitos e histórico do documento."""
+    escopo = {"environment": "demo", "baseCnpj": params["baseCnpj"]}
+    status, pag = cliente.chamar("GET", "/api/v1/relatorios/caixa/pagamentos", params={**escopo, "pa": params["pa"]})
+    check(status == 200, f"caixa pagamentos: {status}")
+    check(pag["totais"] == {"principal": "23.00", "multa": "0.30", "juros": "0.18", "total": "23.58"},
+          "totais de pagamentos divergem da fixture")
+    check(pag["total"] == 3 and pag["linhasQueNaoFecham"] == 1 and pag["conflitos"] == 0, "linhas de pagamentos")
+    tipos = {(linha["tipo"], linha["sequencial"]): linha for linha in pag["linhas"]}
+    check(tipos[(2, 2)]["fecha"] is False and tipos[(2, 2)]["total"] == "5.25" and tipos[(2, 2)]["contraparte"] is None,
+          "PCONT que não fecha")
+    check(tipos[(1, 1)]["vencimento"] == "2026-09-20" and tipos[(1, 1)]["contraparte"] is not None, "RAD: vencimento ou adquirente")
+    check(tipos[(1, 2)]["chaveDfe"] is None, "RAD sem chave")
+    soma, pagina = [], 1
+    while True:
+        status, corpo = cliente.chamar("GET", "/api/v1/relatorios/caixa/pagamentos",
+                                       params={**escopo, "pa": params["pa"], "tamanho": 1, "pagina": pagina})
+        soma += [linha["total"] for linha in corpo["linhas"]]
+        if pagina >= corpo["totalPaginas"]:
+            break
+        pagina += 1
+    check(_soma(soma) == pag["totais"]["total"], "Σ páginas da caixa diverge dos totais")
+    status, venc = cliente.chamar("GET", "/api/v1/relatorios/caixa/pagamentos", params={
+        **escopo, "base": "vencimento", "de": "2026-08-01", "ate": "2026-09-30"})
+    check(status == 200 and venc["total"] == 4, f"base vencimento: {status}")
+    status, _ = cliente.chamar("GET", "/api/v1/relatorios/caixa/pagamentos", params={
+        **escopo, "base": "arrecadacao", "de": "2026-01-01", "ate": "2027-01-01"})
+    check(status == 422, f"intervalo acima de 12 meses: {status}")
+    status, rec = cliente.chamar("GET", "/api/v1/relatorios/caixa/recolhimentos", params={**escopo, "pa": params["pa"]})
+    check(status == 200 and rec["total"] == 4 and rec["totais"]["total"] == "22.00", f"caixa recolhimentos: {status}")
+    check(all(linha["contraparte"] for linha in rec["linhas"]), "recolhimento sem fornecedor")
+    status, apis = cliente.chamar("GET", "/api/v1/relatorios/apis", params=escopo)
+    check(status == 200 and [f["feed"] for f in apis["feeds"]] == ["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"],
+          f"apis: {status}")
+    check(all(f["consulta"] and f["ingestao"] and f["semHistorico"] == 0 for f in apis["feeds"]), "feed sem consulta ou lote")
+    check(not chaves(apis) & (PROIBIDAS | {"ticket", "tiqueteSolicitacao", "sha256"}), "apis com campo proibido")
+    status, comp = cliente.chamar("GET", "/api/v1/relatorios/debitos/composicao", params=params)
+    status_r, resumo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "visao": "debitos"})
+    indicadores = {i["campo"].split(".")[-1]: i["valor"] for i in resumo["indicadores"]}
+    check(status == 200 and status_r == 200 and comp["totais"] == {c["campo"]: indicadores[c["campo"]] for c in comp["campos"]},
+          "composição diverge do resumo")
+    status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={**params, "visao": "debitos"})
+    doc = next(i["docId"] for i in lista["itens"] if i["apuracao"]["status"] != "so_sap")
+    status, hist = cliente.chamar("GET", f"/api/v1/relatorios/documentos/{doc}/historico", params=params)
+    check(status == 200 and hist["versoes"] and any(v["vigente"] for v in hist["versoes"]), f"histórico: {status}")
+    print(f"05L: pagamentos {pag['total']} linha(s) (1 não fecha, Σ páginas = totais), vencimento 4, 13 meses 422; "
+          f"recolhimentos {rec['total']} (perspectiva separada); APIs 4 feeds; composição = resumo; "
+          f"histórico {len(hist['versoes'])} versão(ões)")
+
+
 def verificar_leitura(project: str, leitura: str) -> None:
     """SPEC 04E · S3: a API do projeto roda com a leitura pedida e, fora do EAV, todo lote oficial tem histórico."""
     comando = ["docker", "compose", "-p", project, "exec", "-T", "api", "printenv", "CBS_RELATORIOS_LEITURA"]
@@ -217,7 +270,7 @@ def verificar_leitura(project: str, leitura: str) -> None:
     check(resultado.returncode == 0 and resultado.stdout.strip() == leitura, "CBS_RELATORIOS_LEITURA diferente")
     if leitura != "eav":
         pendentes = psql(project, """SELECT count(*) FROM "SourceBatch" AS b WHERE b."schemaVersion" LIKE 'rfb-%'
-            AND b."origin" IN ('RFB_DEBITOS', 'RFB_CREDITOS', 'RFB_RECOLHIMENTOS')
+            AND b."origin" IN ('RFB_DEBITOS', 'RFB_CREDITOS', 'RFB_PAGAMENTOS', 'RFB_RECOLHIMENTOS')
             AND NOT EXISTS (SELECT 1 FROM "RfbArquivo" AS a WHERE a."batchId" = b."id")""")
         check(pendentes == "0", "lote oficial sem histórico tipado")
     print(f"leitura dos relatórios: {leitura}")
@@ -253,6 +306,7 @@ def run(base: str, project: str, leitura: str = "eav") -> None:
     verificar_05j(cliente, params)
     verificar_04e(cliente, params, leitura)
     verificar_05k(cliente, params)
+    verificar_05l(cliente, params)
     status, corpo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "pa": "2026-01", "visao": "creditos"})
     check(status == 404 and (corpo or {}).get("code") == "RELATORIO_ESCOPO_SEM_DADOS", f"sem dados: {status}")
     status, _ = cliente.chamar("GET", "/relatorios")

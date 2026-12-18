@@ -39,10 +39,12 @@ from fastapi.responses import Response, StreamingResponse
 
 from cbs.auth import CurrentUser, UserOut
 from cbs.batches import Environment
+from cbs.coverage import iso_z
 from cbs.envelope import correlation_of, error_response
 from cbs.persistence import Persistence, get_persistence
 from cbs.relatorios import (
     AMBIENTE_DEMO,
+    FEED,
     FiltroInvalido,
     Filtros,
     Percurso,
@@ -54,6 +56,18 @@ from cbs.relatorios import (
     procedencia_receita,
     resumo,
     validar_filtros,
+)
+from cbs.relatorios_caixa import (
+    ORDENACOES_CAIXA,
+    PERSPECTIVAS,
+    REGRAS_CAIXA,
+    ROTULO_PERSPECTIVA,
+    caixa,
+    cobertura_declarada,
+    composicao_debitos,
+    estado_apis,
+    historico_documento,
+    intervalo,
 )
 from cbs.relatorios_creditos import ORDENACOES_FORNECEDOR, evolucao, fornecedores, idade, limites_idade
 from cbs.relatorios_exportacao import (
@@ -95,6 +109,7 @@ class FontesRelatorio:
         # SPEC 04E · S3: eav (padrão), tipado ou paridade (CBS_RELATORIOS_LEITURA, validada no boot).
         self.leitura = modo_leitura() if leitura is None else leitura
         self._store = store
+        self._cortes: dict[tuple[str, str, str], Any] = {}  # SPEC 05L: corte de conhecimento do cabeça lido
         self._escopos = FonteReceitaBanco(store, cache=cache)
         self._receita = fonte_receita(store, self.leitura, cache=cache)
         self._sap = FonteSapSintetica(directory)
@@ -119,6 +134,7 @@ class FontesRelatorio:
         receita = await self._receita.carregar(base_cnpj, pa, ambiente)
         if receita is None:
             return None
+        self._cortes[(ambiente, base_cnpj, pa)] = receita.corte_conhecimento
         vinculos = await self.vinculos(ambiente, base_cnpj, receita.corte_conhecimento)
         if ambiente != AMBIENTE_DEMO:
             # Ambiente real: nunca o SAP nem o corte do cenário sintético.
@@ -127,6 +143,15 @@ class FontesRelatorio:
         corte, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
         return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte, None, AMBIENTE_DEMO,
                                        vinculos)
+
+    @property
+    def store(self) -> Any:
+        """SPEC 05L: leituras tipadas novas (caixa, versões, feeds) vão direto à persistência."""
+        return self._store
+
+    def corte_lido(self, base_cnpj: str, pa: str, ambiente: str) -> Any:
+        """SPEC 05L: corte de conhecimento do cabeça usado no último `relatorio` deste escopo (None se não lido)."""
+        return self._cortes.get((ambiente, base_cnpj, pa))
 
     def exporta_continuo(self, ordenar: str | None) -> bool:
         """SPEC 04E · S6: só a leitura tipada, e só nas ordens que o cursor da lista entrega (EAV mantém o teto)."""
@@ -556,3 +581,143 @@ async def detalhe_rota(
     if data is None:
         return error_response(request, 404, "RELATORIO_DOCUMENTO_NAO_ENCONTRADO")
     return data
+
+
+# ---- SPEC 05L · caixa, composição dos débitos, APIs e histórico do documento ----
+
+PerspectivaPath = Annotated[Literal["pagamentos", "recolhimentos"], PathParam()]
+LimiteQuery = Annotated[str | None, Query(pattern=r"^(20[2-9][0-9]-(0[1-9]|1[0-2])|[0-9]{4}-[0-9]{2}-[0-9]{2})$")]
+OrdenarCaixaQuery = Annotated[Literal[ORDENACOES_CAIXA] | None, Query()]  # type: ignore[valid-type]
+MAX_PAGINAS_VERSOES = 10
+
+
+def _contexto_leitura(ambiente: str, base_cnpj: str) -> dict[str, Any]:
+    return {"environment": ambiente, "baseCnpj": base_cnpj, "aprovacaoFiscal": "NAO_APROVADA",
+            "evidencia": "SINTETICA_SOFTWARE" if ambiente == AMBIENTE_DEMO else "RECEITA_SEM_SAP",
+            "procedencia": procedencia_receita(ambiente)}
+
+
+@router.get("/caixa/{perspectiva}")
+async def caixa_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    perspectiva: PerspectivaPath,
+    base: Annotated[Literal["pa", "arrecadacao", "vencimento"], Query()] = "pa",
+    pa: Annotated[str | None, Query(pattern=PA_PATTERN)] = None, de: LimiteQuery = None, ate: LimiteQuery = None,
+    tipo: Annotated[int | None, Query(ge=1, le=2)] = None,
+    numero_darf: Annotated[str | None, Query(alias="numeroDarf", pattern=r"^[0-9]{17}$")] = None,
+    chave: ChaveQuery = None, ordenar: OrdenarCaixaQuery = None, direcao: DirecaoQuery = "desc",
+    pagina: Annotated[int, Query(ge=1, le=100_000)] = 1, tamanho: Annotated[int, Query(ge=1, le=100)] = 25,
+):
+    """Linhas de composição de DARF vigentes de UMA perspectiva (nunca somadas com a outra nem com o débito extinto).
+    Lê o histórico tipado em qualquer CBS_RELATORIOS_LEITURA: lote do feed sem histórico = 503 HISTORICO_PENDENTE."""
+    try:
+        _ambiente(environment, user)
+    except PermissionError:
+        return error_response(request, 403, "FORBIDDEN")
+    try:
+        de_, ate_ = intervalo(base, pa, de, ate)
+    except FiltroInvalido:
+        raise ValidationFailure("INVALID") from None
+    if tipo is not None and perspectiva == "recolhimentos":
+        raise ValidationFailure("INVALID")  # recolhimento só tem DARF tipo 1
+    correlation_of(request)
+    inicio = time.monotonic()
+    feed = PERSPECTIVAS[perspectiva]
+    try:
+        pagina_ = await fontes.store.rfb_darf_lines(
+            environment, base_cnpj, feed, base, de_, ate_, tipo=tipo, numero_darf=numero_darf, chave=chave,
+            ordenar=ordenar, direcao=direcao, pagina=pagina, tamanho=tamanho)
+        if pagina_.cobertura.semHistorico:
+            _log("HISTORICO_PENDENTE", inicio)
+            return error_response(request, 503, "HISTORICO_PENDENTE")
+        estado = await fontes.store.rfb_feed_status(environment, base_cnpj)
+        dados = caixa(perspectiva, pagina_)
+    except Exception:  # noqa: BLE001 - persistência, contrato ou coerência: nunca um total parcial
+        _log("FONTE_INDISPONIVEL", inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    declarada = next(item.cobertura for item in estado.feeds if item.feed == feed)
+    _log("OK", inicio, dados["total"])
+    return {"contexto": {**_contexto_leitura(environment, base_cnpj), "perspectiva": perspectiva,
+                         "rotulo": ROTULO_PERSPECTIVA[perspectiva], "base": base, "de": de_, "ate": ate_,
+                         "corte": iso_z(pagina_.corte), "cobertura": cobertura_declarada(declarada),
+                         "historico": pagina_.cobertura.model_dump(), "regras": dict(REGRAS_CAIXA),
+                         "ordenacao": {"campo": ordenar or "arrecadacao", "direcao": direcao}},
+            **dados}
+
+
+@router.get("/debitos/composicao")
+async def composicao_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery,
+):
+    """Σ por campo, origem e modelo sobre os mesmos documentos do /resumo (eav ou tipado, conforme a leitura)."""
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
+    if not isinstance(relatorio, Relatorio):
+        return relatorio
+    return {"contexto": contexto(relatorio), **composicao_debitos(relatorio)}
+
+
+@router.get("/apis")
+async def apis_rota(request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery,
+                    base_cnpj: BaseCnpjQuery):
+    """Estado atual dos quatro feeds: cobertura, última consulta, última ingestão, lotes, histórico pendente e desvios.
+    Sem tíquete, NI, sha ou URL; não altera nem substitui /rfb/monitoramento."""
+    try:
+        _ambiente(environment, user)
+    except PermissionError:
+        return error_response(request, 403, "FORBIDDEN")
+    correlation_of(request)
+    inicio = time.monotonic()
+    try:
+        feeds = estado_apis(await fontes.store.rfb_feed_status(environment, base_cnpj))
+    except Exception:  # noqa: BLE001 - persistência ou contrato
+        _log("FONTE_INDISPONIVEL", inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    _log("OK", inicio)
+    return {"contexto": _contexto_leitura(environment, base_cnpj), "feeds": feeds,
+            "regras": {"etapas": "CONSULTA, INGESTAO E HISTORICO SEPARADOS", "estado": "ATUAL_SEM_CORTE"}}
+
+
+@router.get("/documentos/{doc_id}/historico")
+async def historico_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery, doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")],
+):
+    """Versões vigente e anteriores do documento na Receita, no corte de conhecimento do cabeça. Lê o histórico tipado
+    em qualquer leitura: lote do feed sem histórico = 503 HISTORICO_PENDENTE."""
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
+    if not isinstance(relatorio, Relatorio):
+        return relatorio
+    doc = next((d for d in relatorio.documentos if d.doc_id == doc_id), None)
+    if doc is None:
+        return error_response(request, 404, "RELATORIO_DOCUMENTO_NAO_ENCONTRADO")
+    corte = fontes.corte_lido(base_cnpj, pa, environment)
+    feed = FEED[doc.operacao]
+    inicio = time.monotonic()
+    versoes: list[Any] = []
+    cursor: str | None = None
+    try:
+        for _ in range(MAX_PAGINAS_VERSOES):
+            pagina_ = await fontes.store.rfb_history_versions(environment, base_cnpj, feed, pa, doc.chave,
+                                                              cutoff=corte, cursor=cursor)
+            if pagina_.cobertura.semHistorico:
+                _log("HISTORICO_PENDENTE", inicio)
+                return error_response(request, 503, "HISTORICO_PENDENTE")
+            versoes.extend(pagina_.versoes)
+            cursor = pagina_.nextCursor
+            if cursor is None:
+                break
+        else:
+            raise ValueError("acima do teto de versões")
+        itens = historico_documento(feed, versoes)
+    except Exception:  # noqa: BLE001 - persistência, contrato ou teto: nunca um histórico parcial
+        _log("FONTE_INDISPONIVEL", inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    _log("OK", inicio, len(itens))
+    return {"docId": doc.doc_id, "operacao": doc.operacao, "chave": doc.chave,
+            "contexto": {**_contexto_leitura(environment, base_cnpj), "pa": pa,
+                         "corteConhecimento": None if corte is None else iso_z(corte)},
+            "versoes": itens,
+            "regras": {"agrupamento": "REENTREGA_IDENTICA_AGRUPADA (nulo diferente de 0,00)",
+                       "alteracoes": "CAMPO_A_CAMPO_CONTRA_A_VERSAO_ANTERIOR_DO_REGISTRO",
+                       "fonte": "SO_RECEITA", "aprovacaoFiscal": "NAO_APROVADA"}}

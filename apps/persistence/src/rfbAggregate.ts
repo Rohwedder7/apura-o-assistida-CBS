@@ -119,7 +119,7 @@ function money(value: unknown): string | null {
 }
 
 /** Corte informado (nunca no futuro do relógio do banco) ou o relógio do banco, fixado em texto com microssegundos. */
-async function resolveCut(prisma: PrismaClient, corte: string | undefined): Promise<string | null> {
+export async function resolveCut(prisma: PrismaClient, corte: string | undefined): Promise<string | null> {
   const instantSql = corte === undefined ? Prisma.sql`now()` : Prisma.sql`${corte}::timestamptz`;
   const [row] = await prisma.$queryRaw<{ future: boolean; at: string }[]>`
     SELECT ${instantSql} > now() AS "future",
@@ -253,7 +253,9 @@ async function aggregate(prisma: PrismaClient, body: AggregateIn, at: string) {
 }
 
 /** Lotes oficiais do feed com fato no PA, capturados até o corte, sem histórico tipado (pendentes de backfill). */
-async function historyCoverage(prisma: PrismaClient, scope: Scope, at: string) {
+export async function historyCoverage(
+  prisma: PrismaClient, scope: Pick<Scope, "environment" | "baseCnpj" | "feed" | "pa">, at: string,
+) {
   const rows = await prisma.$queryRaw<{ id: string; semHistorico: boolean }[]>`
     SELECT b."id"::text AS "id", NOT EXISTS (SELECT 1 FROM "RfbArquivo" AS a WHERE a."batchId" = b."id") AS "semHistorico"
     FROM "SourceBatch" AS b

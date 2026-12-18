@@ -204,7 +204,8 @@ def test_cenario_inteiro_no_passado_pelo_parser_oficial():
     for path in sorted(FIXTURES.glob("*/rfb-*.json")):
         documento = json.loads(path.read_text(encoding="utf-8"))
         feed = {"rfb-debitos.json": "DEBITOS", "rfb-creditos.json": "CREDITOS",
-                "rfb-recolhimentos.json": "RECOLHIMENTOS"}[path.name]  # SPEC 05K: recolhimentos da demonstração
+                "rfb-recolhimentos.json": "RECOLHIMENTOS",  # SPEC 05K: recolhimentos da demonstração
+                "rfb-pagamentos.json": "PAGAMENTOS"}[path.name]  # SPEC 05L: pagamentos da demonstração (Caixa)
         lote_rfb = catalogo.parse(feed, path.read_bytes(), documento["tiqueteSolicitacao"], path.parent.name)
         assert lote_rfb.generated_at <= limite
         for fato in lote_rfb.facts:

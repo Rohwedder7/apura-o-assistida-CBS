@@ -44,7 +44,7 @@ ERROR_BODIES = {
     503: {"codigoErro": "INDISPONIVEL", "mensagemErro": "Mensagem sintética do simulador."},
 }
 STATUS_PATH = re.compile(r"^/apuracao-cbs/v2/situacao/sim-([a-z0-9]{1,24})-([0-9a-f]{24})$")
-RELATORIOS_FEEDS = ("DEBITOS", "CREDITOS", "RECOLHIMENTOS")  # SPEC 05K: recolhimentos identificam fornecedores
+RELATORIOS_FEEDS = ("DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS")  # 05K recolhimentos; 05L pagamentos (Caixa)
 RELATORIOS_VAZIO_GERADO_EM = "2026-09-05T11:00:00Z"
 # SPEC 02G: códigos oficiais da situação (1.4) e do download.
 TERMINAL_ERRORS = {"ERRO": "ERRO_INTERNO", "EXPIRADA": "EXPIRADA"}

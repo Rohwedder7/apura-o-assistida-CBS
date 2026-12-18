@@ -1,6 +1,9 @@
 import type { MouseEvent, ReactNode } from "react";
 import { Select } from "@/components/ui/input";
-import { buildRelSearch, type RelState, restricaoState, RESTRICOES, SECAO_LABEL, type Secao, SECOES, secaoState } from "@/lib/relatorios";
+import {
+  buildRelSearch, changePainelState, changeVisaoState, type Painel, PAINEIS, PAINEL_LABEL, type RelState, restricaoState, RESTRICOES, SECAO_LABEL,
+  type Secao, SECOES, SECOES_DEBITOS, secaoState, VISAO_LABEL, type Visao, VISOES,
+} from "@/lib/relatorios";
 import { cn } from "@/lib/utils";
 
 const PATH = "/relatorios";
@@ -59,4 +62,47 @@ export function RestricaoPicker({ state, onGo }: { state: RelState; onGo(next: R
       Só documentos com valor positivo.
     </p>
   </div>;
+}
+
+const VISAO_CURTA: Record<Visao | Painel, string> = {
+  creditos: VISAO_LABEL.creditos, debitos: VISAO_LABEL.debitos, saldo: "Saldo", conciliacao: "Conciliação", ...PAINEL_LABEL,
+};
+const visaoAtual = (state: RelState): Visao | Painel => state.painel ?? state.visao;
+const proxima = (state: RelState, key: Visao | Painel) =>
+  (PAINEIS as readonly string[]).includes(key) ? changePainelState(state, key as Painel) : changeVisaoState(state, key as Visao);
+
+/**
+ * SPEC 05L: visões (Créditos | Débitos | Saldo | Conciliação | Caixa | APIs). ≥768 px seletor segmentado com quebra;
+ * abaixo, `Select` rotulado "Visão". Cada troca é uma entrada de histórico (Voltar restaura).
+ */
+export function VisaoPicker({ state, onGo }: { state: RelState; onGo(next: RelState): void }) {
+  const atual = visaoAtual(state);
+  const chaves = [...VISOES, ...PAINEIS] as (Visao | Painel)[];
+  return <>
+    <label className="grid gap-1 text-[13px] font-medium md:hidden">Visão
+      <Select value={atual} onChange={(event) => onGo(proxima(state, event.target.value as Visao | Painel))}>
+        {chaves.map((key) => <option key={key} value={key}>{VISAO_CURTA[key]}</option>)}
+      </Select>
+    </label>
+    <Segmented label="Visões" className="hidden md:block" items={chaves.map((key) => {
+      const next = proxima(state, key);
+      return { key, href: `${PATH}${buildRelSearch(next)}`, current: atual === key, onGo: () => onGo(next), text: VISAO_CURTA[key] };
+    })} />
+  </>;
+}
+
+/** SPEC 05L: seções da visão Débitos (Documentos | Composição), mesmo padrão das seções de Créditos. */
+export function DebitSections({ state, onGo }: { state: RelState; onGo(next: RelState): void }) {
+  const atual: Secao = state.secao ?? "documentos";
+  return <>
+    <label className="grid gap-1 text-[13px] font-medium md:hidden">Seção
+      <Select value={atual} onChange={(event) => onGo(secaoState(state, event.target.value as Secao))}>
+        {SECOES_DEBITOS.map((secao) => <option key={secao} value={secao}>{SECAO_LABEL[secao]}</option>)}
+      </Select>
+    </label>
+    <Segmented label="Seções de débitos" className="hidden md:block" items={SECOES_DEBITOS.map((secao) => {
+      const next = secaoState(state, secao);
+      return { key: secao, href: `${PATH}${buildRelSearch(next)}`, current: atual === secao, onGo: () => onGo(next), text: SECAO_LABEL[secao] };
+    })} />
+  </>;
 }
