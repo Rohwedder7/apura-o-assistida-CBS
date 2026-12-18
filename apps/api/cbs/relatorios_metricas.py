@@ -16,7 +16,7 @@ from typing import Literal
 
 Situacao = Literal["IMPLEMENTADA", "PLANEJADA"]
 # Versão do motor de indicadores: entra na chave do cache da Receita e na memória de cálculo do saldo líquido.
-MOTOR_VERSAO = "04e-s6.1"
+MOTOR_VERSAO = "05k-s3.1"
 Fonte = Literal["RECEITA", "SAP", "APLICACAO"]
 Operacao = Literal["entrada", "saida", "ambas"]
 Sinal = Literal["NAO_SE_APLICA", "POSITIVO_A_PAGAR", "DIFERENCA_SAP_MENOS_RECEITA"]

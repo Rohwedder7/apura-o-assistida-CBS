@@ -12,6 +12,7 @@ import { registerRfbEventRoutes } from "./rfbEventReads.js";
 import { registerRfbMonitoringRoutes } from "./rfbMonitoring.js";
 import { registerRfbReadRoutes } from "./rfbReads.js";
 import { registerRfbSnapshotRoutes } from "./rfbSnapshot.js";
+import { registerRfbSupplierLinkRoutes } from "./rfbSupplierLinks.js";
 import { registerRfbTokenRoutes } from "./rfbToken.js";
 import { registerSapDraftRoutes } from "./sapDrafts.js";
 import { registerSapLotRoutes } from "./sapLots.js";
@@ -199,6 +200,7 @@ export function registerRoutes(
   registerRfbSnapshotRoutes(server, prisma);
   registerHistoricoJobRoutes(server, prisma);
   registerRfbAggregateRoutes(server, prisma);
+  registerRfbSupplierLinkRoutes(server, prisma);
   registerRfbTokenRoutes(server, prisma);
   registerRfbCredentialRoutes(server, prisma);
   registerRfbConfigRoutes(server, prisma);

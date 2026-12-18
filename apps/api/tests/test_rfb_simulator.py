@@ -218,7 +218,7 @@ def _baixar(sim: RfbSimulator, base: str, feed: str) -> tuple[str, bytes]:
 
 @pytest.mark.parametrize(("base", "feed", "arquivo"), [
     ("00123456", "DEBITOS", "rfb-debitos.json"), ("00123456", "CREDITOS", "rfb-creditos.json"),
-    ("00999999", "DEBITOS", "rfb-debitos.json"),
+    ("00999999", "DEBITOS", "rfb-debitos.json"), ("00123456", "RECOLHIMENTOS", "rfb-recolhimentos.json"),
 ])
 def test_relatorios_serve_o_arquivo_do_cenario_com_o_tiquete_da_sessao(base, feed, arquivo):
     from decimal import Decimal

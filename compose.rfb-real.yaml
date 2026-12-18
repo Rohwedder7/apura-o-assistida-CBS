@@ -16,6 +16,7 @@ services:
       CBS_QUOTA_DAILY_LIMIT: "4"
       # SPEC 04E: fonte da Receita nos relatórios (eav | tipado | paridade); valor inválido impede o boot.
       CBS_RELATORIOS_LEITURA: ${CBS_RELATORIOS_LEITURA:-eav}
+      CBS_AGING_FAIXAS: ${CBS_AGING_FAIXAS:-15,30,60,90}
 
   # Único serviço que lê o cofre e fala com a Receita. Reclama jobs de homologacao e producao (nunca demo); cada job
   # usa os caminhos da versão da configuração em que nasceu.

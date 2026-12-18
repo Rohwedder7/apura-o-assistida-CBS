@@ -55,7 +55,8 @@ function Content({ data, state }: { data: Detalhe; state: RelState }) {
       <div className="grid gap-0.5 sm:col-span-2 lg:col-span-3"><dt className="text-muted-foreground">Chave de acesso</dt><dd className="m-0 font-mono break-all">{data.chave}</dd></div>
       <div className="grid gap-0.5 sm:col-span-2 lg:col-span-3"><dt className="text-muted-foreground">{data.operacao === "entrada" ? "Fornecedor" : "Cliente"}</dt>
         <dd className="m-0">{data.parceiro
-          ? <><code className="font-mono">{formatCnpj(data.parceiro.cnpj)}</code> <span className="text-muted-foreground">({data.parceiro.origem === "DERIVADO_DA_CHAVE" ? "CNPJ emitente, derivado da chave de acesso" : parceiroOrigemTexto("SAP")})</span></>
+          ? <><code className="font-mono">{formatCnpj(data.parceiro.cnpj)}</code> <span className="text-muted-foreground">({data.parceiro.origem === "DERIVADO_DA_CHAVE" ? "CNPJ emitente, derivado da chave de acesso" : parceiroOrigemTexto(data.parceiro.origem)})</span>
+            {data.parceiro.divergencias && <span className="block text-warning">Fontes divergentes: {data.parceiro.divergencias.map((d) => `${d.origem === "SAP" ? "SAP" : "chave de acesso"} informa ${formatCnpj(d.cnpj)}`).join("; ")}. Vale a fonte de maior precedência.</span>}</>
           : <>Não informado{data.parceiroMotivo && <span className="text-muted-foreground"> ({parceiroMotivoLabel(data.parceiroMotivo)})</span>}</>}</dd></div>
     </dl>
     <div className="grid gap-4 md:grid-cols-2">

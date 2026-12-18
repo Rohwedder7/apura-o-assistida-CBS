@@ -33,6 +33,7 @@ from cbs.relatorios import (
     ROTULO_COLUNA,
     SEM_ATRIBUTO,
     Documento,
+    FiltroInvalido,
     Filtros,
     Percurso,
     Relatorio,
@@ -69,6 +70,9 @@ COBERTURA_ROTULO = {"COMPLETA": "Completa", "INCOMPLETA": "Incompleta", "NAO_IMP
 # Arquivo em memória até este tamanho; acima, o temporário vai para o disco (memória limitada em qualquer volume).
 MEMORIA_ARQUIVO = 8 * 1024 * 1024
 ORDENACOES_CONTINUAS = (None, "chave")  # ordens que o cursor da lista tipada entrega sem ordenar em memória
+# SPEC 05K: origem do parceiro; divergência entre níveis vai junto ("Recolhimento (diverge: SAP 99…)").
+ORIGEM_PARCEIRO_ROTULO = {"RECOLHIMENTO": "Recolhimento (niFornecedor)", "SAP": "SAP",
+                          "DERIVADO_DA_CHAVE": "Derivado da chave"}
 SINAL_ROTULO = {"A_PAGAR": "A pagar (não é valor a recolher)", "SALDO_CREDOR_LIQUIDO": "Saldo credor líquido",
                 "ZERO": "Zero"}
 LIQUIDO_MOTIVO = {"SEM_DADO_DEBITOS": "sem documento de débito com valor",
@@ -131,7 +135,7 @@ def _linha(visao: str, doc: Documento, contribuicao: Decimal | None, com_indicad
         None if doc.numero is None else doc.numero.valor,
         None if doc.numero is None else ("SAP" if doc.numero.origem == "SAP" else "Derivado da chave"),
         doc.chave, None if doc.parceiro is None else doc.parceiro.cnpj,
-        None if doc.parceiro is None else ("SAP" if doc.parceiro.origem == "SAP" else "Derivado da chave"),
+        None if doc.parceiro is None else ORIGEM_PARCEIRO_ROTULO.get(doc.parceiro.origem, doc.parceiro.origem),
         "Entrada" if doc.operacao == "entrada" else "Saída",
         None if emissao is None else emissao[0], None if atualizacao is None else iso_z(atualizacao),
         ", ".join(str(r.origem) for r in doc.registros) or None, ", ".join(str(r.modelo) for r in doc.registros) or None,
@@ -158,6 +162,15 @@ def _descrever_filtros(filtros: Filtros) -> str:
                         ("atualização de", filtros.atualizacao_de), ("atualização até", filtros.atualizacao_ate)):
         if valor is not None and valor != "":
             partes.append(f"{nome} {valor}")
+    if filtros.grupo_fornecedor:
+        partes.append("fornecedor não identificado" if filtros.grupo_fornecedor == "NAO_IDENTIFICADO"
+                      else f"fornecedor {filtros.grupo_fornecedor}")
+    if filtros.idade_faixa:
+        partes.append("sem idade" if filtros.idade_faixa == "SEM_IDADE"
+                      else f"idade {filtros.idade_faixa.replace('_mais', ' dias ou mais').replace('_', ' a ')} dias"
+                      .replace("mais dias", "mais"))
+    if filtros.somente_positivo:
+        partes.append("somente valores positivos no indicador")
     if filtros.valor_campo:
         faixa = [f"≥ {texto_celula(Dinheiro(filtros.valor_min))}" if filtros.valor_min is not None else "",
                  f"≤ {texto_celula(Dinheiro(filtros.valor_max))}" if filtros.valor_max is not None else ""]
@@ -298,6 +311,8 @@ async def exportar_continuo(percurso: Percurso, visao: str, filtros: Filtros, in
         raise ValueError("ordenação fora do percurso contínuo")
     operacao = validar_filtros(visao, filtros)
     escolhido = indicador_da_visao(visao, indicador, operacao)
+    if filtros.somente_positivo and escolhido is None:
+        raise FiltroInvalido()  # SPEC 05K: "somente positivos" exige indicador (mesma regra da lista)
     com_indicador = escolhido is not None
     escritor = Escritor(formato, _colunas(visao, com_indicador))
     relatorio = percurso.relatorio
@@ -306,10 +321,10 @@ async def exportar_continuo(percurso: Percurso, visao: str, filtros: Filtros, in
     try:
         async for doc in percurso.documentos():
             acumulador.adicionar(doc)  # o saldo líquido é do período inteiro: antes dos filtros da tabela
-            if not aceita(visao, filtros, operacao, doc, sem):
+            if not aceita(visao, filtros, operacao, doc, sem, relatorio.corte):
                 continue
             valor = None if escolhido is None else escolhido.valor(doc)
-            if escolhido is not None and valor is None:
+            if escolhido is not None and (valor is None or (filtros.somente_positivo and valor <= 0)):
                 continue
             escritor.linha(_linha(visao, doc, valor, com_indicador))
         saldo = acumulador.resultado(relatorio) if visao == "saldo" else None

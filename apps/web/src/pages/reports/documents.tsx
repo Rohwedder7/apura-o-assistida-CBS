@@ -144,6 +144,7 @@ export function DocumentsSection({ state, resumo, lista, error, loading, columns
           {title} {lista && <span className="text-sm font-normal text-muted-foreground">· <span className="tabular">{lista.total}</span> {lista.total === 1 ? "documento" : "documentos"}</span>}
         </h2>
         {indicador && <p className="m-0 text-[13px] text-muted-foreground">Valor do indicador: <span className="tabular font-medium text-foreground">{valueText(indicador.valor)}</span>; o rodapé soma todas as páginas.</p>}
+        {state.secao && ["disponiveis", "pendentes", "restricoes"].includes(state.secao) && <p className="m-0 text-[13px] text-muted-foreground">Só documentos com valor positivo neste indicador; o rodapé é a soma deles.</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {state.indicador && <Button variant="ghost" size="sm" onClick={onShowAll}>Mostrar todos</Button>}

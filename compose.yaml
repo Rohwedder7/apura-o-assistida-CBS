@@ -63,6 +63,7 @@ services:
       CBS_RFB_CREDENTIAL_REF: ${CBS_RFB_CREDENTIAL_REF:-cred-sintetica-01}
       # SPEC 04E: fonte da Receita nos relatórios (eav | tipado | paridade); valor inválido impede o boot.
       CBS_RELATORIOS_LEITURA: ${CBS_RELATORIOS_LEITURA:-eav}
+      CBS_AGING_FAIXAS: ${CBS_AGING_FAIXAS:-15,30,60,90}
       # SPEC 03A: bruto SAP enviado pelo operador; volume próprio, montado só na API e no sap-worker.
       CBS_SAP_RAW_DIR: /var/lib/cbs/sap
     volumes:

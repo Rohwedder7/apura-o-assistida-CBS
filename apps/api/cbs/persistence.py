@@ -45,7 +45,7 @@ from cbs.jobs import (
     safe_correlation,
 )
 from cbs.observability import current_correlation
-from cbs.rfb_historico_leitura import Agregacao, PaginaTipada
+from cbs.rfb_historico_leitura import Agregacao, PaginaTipada, PaginaVinculos
 from cbs.rfb_http import http_fields
 from cbs.rfb_snapshot import Cabeca, Escopos, SnapshotPagina
 from cbs.sap_drafts import (
@@ -614,6 +614,19 @@ class Persistence:
         if cutoff is not None:
             body["corteConhecimento"] = utc_text(cutoff)
         return PaginaTipada.model_validate(await self._call("POST", "/rfb-history/rows", body, timeout=30.0))
+
+    async def rfb_supplier_links(
+        self, environment: str, base_cnpj: str, cutoff: datetime | None = None, cursor: str | None = None,
+        limit: int = 1000,
+    ) -> PaginaVinculos:
+        """SPEC 05K: NI de fornecedor por chaveDFE dos recolhimentos vigentes no corte. Contrato estrito."""
+        body: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "limit": limit}
+        if cursor:
+            body["cursor"] = cursor
+        if cutoff is not None:
+            body["corteConhecimento"] = utc_text(cutoff)
+        return PaginaVinculos.model_validate(
+            await self._call("POST", "/rfb-history/supplier-links", body, timeout=30.0))
 
     async def rfb_scopes(self, environment: str) -> Escopos:
         """(raiz, PAs) com fato de documento oficial persistido no ambiente."""

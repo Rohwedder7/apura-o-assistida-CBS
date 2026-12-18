@@ -54,6 +54,7 @@ services:
       CBS_COFRE_APPROLE_DIR: /run/cbs-cofre/approle
       # SPEC 04E: fonte da Receita nos relatórios (eav | tipado | paridade); valor inválido impede o boot.
       CBS_RELATORIOS_LEITURA: ${CBS_RELATORIOS_LEITURA:-eav}
+      CBS_AGING_FAIXAS: ${CBS_AGING_FAIXAS:-15,30,60,90}
     volumes:
       - ${CBS_COFRE_DIR:?defina CBS_COFRE_DIR}/tls/ca.crt:/run/cbs-cofre/ca/ca.crt:ro
       - cofre_api:/run/cbs-cofre/approle:ro

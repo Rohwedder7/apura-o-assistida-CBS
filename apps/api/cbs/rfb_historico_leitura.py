@@ -102,3 +102,27 @@ class PaginaTipada(_Estrito):
     corte: AwareDatetime
     registros: list[RegistroTipado]
     nextCursor: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")] | None
+
+
+# ---- SPEC 05K · vínculos chave de acesso -> fornecedor pelos recolhimentos (somente leitura) ----
+
+Ni14 = Annotated[str, StringConstraints(pattern=r"^[0-9]{14}$")]
+
+
+class VinculoFornecedor(_Estrito):
+    chave: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    fornecedores: list[Ni14] = Field(min_length=1, max_length=100)
+
+
+class CoberturaVinculos(_Estrito):
+    """Lotes oficiais RECOLHIMENTOS até o corte e quantos ainda não têm histórico tipado."""
+
+    lotesOficiais: int = Field(ge=0)
+    semHistorico: int = Field(ge=0)
+
+
+class PaginaVinculos(_Estrito):
+    corte: AwareDatetime
+    links: list[VinculoFornecedor] = Field(max_length=1000)
+    nextCursor: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,512}$")] | None
+    cobertura: CoberturaVinculos

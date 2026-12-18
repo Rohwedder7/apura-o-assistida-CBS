@@ -15,6 +15,10 @@ Logs: só resultado, contagem e latência (nunca CNPJ, chave, valor ou hash).
 SPEC 05J: `/documentos` ordena (`ordenar`, `direcao`) e devolve os totais do rodapé; filtros novos em todas as rotas
 (`filtros_query`); `GET /exportacao` (CSV/XLSX) só na demonstração até a 06A, bloqueada antes de ler dados.
 
+SPEC 05K: `GET /creditos/fornecedores`, `/creditos/idade` e `/creditos/evolucao` (visão Créditos), filtros
+`somentePositivo`, `grupoFornecedor` e `idadeFaixa`, e a identificação do fornecedor pelos recolhimentos (vínculos lidos
+no corte de conhecimento do cabeça; falha = 503).
+
 SPEC 04E: `/resumo` da visão "saldo" traz o saldo líquido do período com memória de cálculo (S4); `GET /posicao`
 devolve a posição por competência de até 12 PAs no mesmo corte (S5); na leitura `tipado`, a exportação ordenada pela
 chave (ou sem ordenação escolhida) segue o cursor da lista tipada, sem teto de documentos (S6).
@@ -51,6 +55,7 @@ from cbs.relatorios import (
     resumo,
     validar_filtros,
 )
+from cbs.relatorios_creditos import ORDENACOES_FORNECEDOR, evolucao, fornecedores, idade, limites_idade
 from cbs.relatorios_exportacao import (
     FORMATOS,
     ORDENACOES_CONTINUAS,
@@ -65,6 +70,7 @@ from cbs.relatorios_fontes import (
     FonteReceitaBanco,
     FonteSapSintetica,
     HistoricoPendente,
+    carregar_vinculos,
     fixtures_relatorios_dir,
     fonte_receita,
     modo_leitura,
@@ -88,6 +94,7 @@ class FontesRelatorio:
         self.directory = directory
         # SPEC 04E · S3: eav (padrão), tipado ou paridade (CBS_RELATORIOS_LEITURA, validada no boot).
         self.leitura = modo_leitura() if leitura is None else leitura
+        self._store = store
         self._escopos = FonteReceitaBanco(store, cache=cache)
         self._receita = fonte_receita(store, self.leitura, cache=cache)
         self._sap = FonteSapSintetica(directory)
@@ -104,15 +111,22 @@ class FontesRelatorio:
     def _lado_sap(self, base_cnpj: str, pa: str):
         return self._corte_sap(base_cnpj, pa), self._sap.carregar(base_cnpj, pa)
 
+    async def vinculos(self, ambiente: str, base_cnpj: str, corte):
+        """SPEC 05K: fornecedores dos recolhimentos no corte de conhecimento do cabeça (nunca o corte SAP)."""
+        return await carregar_vinculos(self._store, ambiente, base_cnpj, corte)
+
     async def relatorio(self, base_cnpj: str, pa: str, ambiente: str = AMBIENTE_DEMO) -> Relatorio | None:
         receita = await self._receita.carregar(base_cnpj, pa, ambiente)
         if receita is None:
             return None
+        vinculos = await self.vinculos(ambiente, base_cnpj, receita.corte_conhecimento)
         if ambiente != AMBIENTE_DEMO:
             # Ambiente real: nunca o SAP nem o corte do cenário sintético.
-            return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente)
+            return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente,
+                                           vinculos)
         corte, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
-        return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte)
+        return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte, None, AMBIENTE_DEMO,
+                                       vinculos)
 
     def exporta_continuo(self, ordenar: str | None) -> bool:
         """SPEC 04E · S6: só a leitura tipada, e só nas ordens que o cursor da lista entrega (EAV mantém o teto)."""
@@ -121,7 +135,9 @@ class FontesRelatorio:
     async def percurso(self, base_cnpj: str, pa: str, ambiente: str, direcao: str) -> Percurso | None:
         corte, lote = (None, None) if ambiente != AMBIENTE_DEMO else await run_in_threadpool(
             self._lado_sap, base_cnpj, pa)
-        return await self._receita.percorrer(base_cnpj, pa, ambiente, lote, corte, direcao)
+        return await self._receita.percorrer(base_cnpj, pa, ambiente, lote, corte, direcao,
+                                             lambda corte_conhecimento: self.vinculos(ambiente, base_cnpj,
+                                                                                      corte_conhecimento))
 
     async def posicao(self, base_cnpj: str, pas: list[str], ambiente: str) -> tuple[Any, list[tuple[str, Any]]]:
         """SPEC 04E · S5: um cabeça fixa o corte (relógio do banco); cada PA é lido nesse corte, só o lado Receita."""
@@ -189,6 +205,11 @@ def filtros_query(
     emissao_ate: Annotated[str | None, Query(alias="emissaoAte", pattern=DATA_QUERY)] = None,
     atualizacao_de: Annotated[str | None, Query(alias="atualizacaoDe", pattern=DATA_QUERY)] = None,
     atualizacao_ate: Annotated[str | None, Query(alias="atualizacaoAte", pattern=DATA_QUERY)] = None,
+    somente_positivo: Annotated[bool, Query(alias="somentePositivo")] = False,
+    grupo_fornecedor: Annotated[str | None, Query(alias="grupoFornecedor",
+                                                  pattern=r"^([0-9A-Z]{12}[0-9]{2}|NAO_IDENTIFICADO)$")] = None,
+    idade_faixa: Annotated[str | None, Query(alias="idadeFaixa", pattern=r"^([0-9]{1,5}_([0-9]{1,5}|mais)|SEM_IDADE)$")]
+    = None,
 ) -> Filtros:
     return Filtros(
         operacao=operacao, parceiro=parceiro, chave=chave, nota=nota, situacao=situacao, origem=origem, modelo=modelo,
@@ -197,6 +218,8 @@ def filtros_query(
         valor_max=None if valor_max is None else Decimal(valor_max),
         emissao_de=_data(emissao_de), emissao_ate=_data(emissao_ate),
         atualizacao_de=_data(atualizacao_de), atualizacao_ate=_data(atualizacao_ate),
+        somente_positivo=somente_positivo, grupo_fornecedor=grupo_fornecedor, idade_faixa=idade_faixa,
+        idade_limites=limites_idade(),
     )
 
 
@@ -354,6 +377,80 @@ async def posicao_rota(
                          "evidencia": "SINTETICA_SOFTWARE" if environment == AMBIENTE_DEMO else "RECEITA_SEM_SAP",
                          "procedencia": procedencia_receita(environment)},
             **{k: v for k, v in dados.items() if k != "procedencia"}}
+
+
+# ---- SPEC 05K · créditos por fornecedor, por idade e evolução (visão Créditos) ----
+
+OrdenarFornecedorQuery = Annotated[Literal[tuple(ORDENACOES_FORNECEDOR)] | None, Query()]  # type: ignore[valid-type]
+
+
+@router.get("/creditos/fornecedores")
+async def fornecedores_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery, filtros: FiltrosQuery, ordenar: OrdenarFornecedorQuery = None, direcao: DirecaoQuery = "desc",
+    pagina: Annotated[int, Query(ge=1, le=100_000)] = 1, tamanho: Annotated[int, Query(ge=1, le=100)] = 25,
+):
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
+    if not isinstance(relatorio, Relatorio):
+        return relatorio
+    try:
+        dados = fornecedores(relatorio, filtros, ordenar, direcao, pagina, tamanho)
+    except FiltroInvalido:
+        raise ValidationFailure("INVALID") from None
+    return {"contexto": contexto(relatorio), **dados}
+
+
+@router.get("/creditos/idade")
+async def idade_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa: PaQuery, filtros: FiltrosQuery,
+):
+    relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
+    if not isinstance(relatorio, Relatorio):
+        return relatorio
+    try:
+        dados = idade(relatorio, filtros, filtros.idade_limites)
+    except FiltroInvalido:
+        raise ValidationFailure("INVALID") from None
+    return {"contexto": contexto(relatorio), **dados}
+
+
+@router.get("/creditos/evolucao")
+async def evolucao_rota(
+    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
+    pa_de: Annotated[str, Query(alias="paDe", pattern=PA_PATTERN)],
+    pa_ate: Annotated[str, Query(alias="paAte", pattern=PA_PATTERN)],
+):
+    """Até 12 PAs no mesmo corte (mesma leitura da posição por competência), sem total entre PAs."""
+    try:
+        _ambiente(environment, user)
+    except PermissionError:
+        return error_response(request, 403, "FORBIDDEN")
+    meses = (int(pa_ate[:4]) - int(pa_de[:4])) * 12 + int(pa_ate[5:]) - int(pa_de[5:]) + 1
+    if not 1 <= meses <= MAX_PAS_POSICAO:
+        raise ValidationFailure("INVALID")
+    correlation_of(request)
+    inicio = time.monotonic()
+    try:
+        mapa = await fontes.escopos(environment)
+        pas = [pa for pa in mapa.get(base_cnpj, []) if pa_de <= pa <= pa_ate]
+        if not pas:
+            _log("ESCOPO_SEM_DADOS", inicio)
+            return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
+        corte, itens = await fontes.posicao(base_cnpj, sorted(pas), environment)
+    except HistoricoPendente:
+        _log("HISTORICO_PENDENTE", inicio)
+        return error_response(request, 503, "HISTORICO_PENDENTE")
+    except FonteIndisponivel:
+        _log("FONTE_INDISPONIVEL", inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    _log("OK", inicio, sum(len(rel.documentos) for _pa, rel in itens if rel is not None))
+    dados = evolucao(itens, corte, environment)
+    return {"contexto": {"environment": environment, "baseCnpj": base_cnpj, "paDe": pa_de, "paAte": pa_ate,
+                         "corte": dados["corte"], "aprovacaoFiscal": "NAO_APROVADA",
+                         "evidencia": "SINTETICA_SOFTWARE" if environment == AMBIENTE_DEMO else "RECEITA_SEM_SAP",
+                         "procedencia": procedencia_receita(environment)},
+            **{k: v for k, v in dados.items() if k != "ambiente"}}
 
 
 def _log_exportacao(resultado: str, formato: str, inicio: float, documentos_: int = 0) -> None:

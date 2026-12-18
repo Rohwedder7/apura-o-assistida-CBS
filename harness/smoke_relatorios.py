@@ -9,6 +9,9 @@ SourceBatch tem procedencia RECEITA_FEDERAL. SPEC 05J: ordenação no servidor e
 exportação CSV/XLSX com o mesmo conjunto (BOM, `;`, no-store, nosniff, nome sem CNPJ) e ambiente real bloqueado (403).
 SPEC 04E: saldo líquido do período na visão saldo (573,00 − 130,00 = 443,00, com memória de cálculo e NAO_APROVADA),
 posição por competência no mesmo corte (sem total) e, na leitura tipada, exportação contínua pela chave igual à lista.
+SPEC 05K: recolhimentos carregados pelo fluxo real identificam o fornecedor (precedência recolhimento -> SAP -> chave,
+divergências marcadas); Σ grupos por fornecedor = resumo; faixas de idade fecham com o total; evolução no mesmo corte com
+13 PAs = 422; lista e exportação filtradas por grupo.
 Imprime só status, códigos e contagens; nunca corpo, CNPJ ou chave.
 """
 import argparse
@@ -146,6 +149,67 @@ def verificar_04e(cliente, params: dict, leitura: str) -> None:
           f" exportação por chave = lista ({len(conc_linhas) - 1} linhas, leitura {leitura}); real 403")
 
 
+def _soma(valores) -> str:
+    from decimal import Decimal
+    return f"{sum((Decimal(v) for v in valores if v is not None), Decimal('0.00')):.2f}"
+
+
+def verificar_05k(cliente, params: dict) -> None:
+    """S2 por fornecedor (recolhimentos), S3 idade e evolução; S1 somente positivos."""
+    status, resumo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "visao": "creditos"})
+    indicadores = {i["id"]: i["valor"] for i in resumo["indicadores"]}
+    grupos, pagina = [], 1
+    while True:
+        status, corpo = cliente.chamar("GET", "/api/v1/relatorios/creditos/fornecedores",
+                                       params={**params, "pagina": pagina, "tamanho": 2})
+        check(status == 200, f"fornecedores: {status}")
+        grupos += corpo["grupos"]
+        if pagina >= corpo["totalPaginas"]:
+            break
+        pagina += 1
+    check(corpo["identificacao"] == {"recolhimentos": "COMPLETA"}, "recolhimentos não carregados ou pendentes")
+    for campo, ident in (("aApropriar", "credito_a_apropriar"), ("saldoCredor", "credito_saldo"),
+                         ("apurado", "credito_apurado")):
+        check(_soma(g[campo] for g in grupos) == indicadores[ident] == corpo["totais"][campo],
+              f"Σ grupos {campo} diverge do resumo")
+    por_recolhimento = [g for g in grupos if "RECOLHIMENTO" in g["origens"]]
+    divergentes = sum(g["divergentes"] for g in grupos)
+    nao = next((g for g in grupos if g["grupo"] == "NAO_IDENTIFICADO"), None)
+    check(len(por_recolhimento) >= 1 and divergentes >= 1, "recolhimento não identificou fornecedor ou divergência")
+    check(nao is not None and nao["motivos"].get("RECOLHIMENTO_FORNECEDORES_DIVERGENTES") == 1,
+          "divergência dentro do nível não virou Não identificado")
+    alvo = por_recolhimento[0]
+    status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos",
+                                   params={**params, "visao": "creditos", "grupoFornecedor": alvo["grupo"]})
+    check(status == 200 and lista["total"] == alvo["documentos"], "lista do grupo diverge do grupo")
+    status, _cab, arquivo = baixar(cliente, {**params, "visao": "creditos", "formato": "csv",
+                                             "grupoFornecedor": alvo["grupo"]})
+    check(status == 200 and arquivo.decode("utf-8-sig").count("\r\n") == alvo["documentos"] + 1,
+          f"exportação do grupo: {status}")
+    status, idade = cliente.chamar("GET", "/api/v1/relatorios/creditos/idade", params=params)
+    check(status == 200 and idade["dataBase"] == "EMISSAO", f"idade: {status}")
+    for nome, ident in (("saldo_credor", "credito_saldo"), ("a_apropriar", "credito_a_apropriar")):
+        base = idade["bases"][nome]
+        check(_soma([*(f["valor"] for f in base["faixas"]), base["semIdade"]["valor"]]) == base["total"]
+              == indicadores[ident], f"faixas de {nome} não fecham com o total")
+    faixa = next(f for f in idade["bases"]["a_apropriar"]["faixas"] if f["documentos"])
+    status, lista = cliente.chamar("GET", "/api/v1/relatorios/documentos", params={
+        **params, "visao": "creditos", "indicador": "credito_a_apropriar", "somentePositivo": "true",
+        "idadeFaixa": faixa["id"]})
+    check(status == 200 and lista["total"] == faixa["documentos"], "lista da faixa diverge da faixa")
+    status, evo = cliente.chamar("GET", "/api/v1/relatorios/creditos/evolucao", params={
+        "environment": "demo", "baseCnpj": params["baseCnpj"], "paDe": "2026-01", "paAte": "2026-12"})
+    agosto = next(p for p in evo["pas"] if p["pa"] == "2026-08")
+    check(status == 200 and "total" not in evo and agosto["apurado"] == indicadores["credito_apurado"],
+          f"evolução: {status}")
+    status, _ = cliente.chamar("GET", "/api/v1/relatorios/creditos/evolucao", params={
+        "environment": "demo", "baseCnpj": params["baseCnpj"], "paDe": "2025-12", "paAte": "2026-12"})
+    check(status == 422, f"evolução com 13 PAs: {status}")
+    print(f"05K: {len(grupos)} grupo(s) por fornecedor (Σ = resumo; {len(por_recolhimento)} por recolhimento, "
+          f"{divergentes} divergente(s), 1 não identificado por divergência); faixas fecham com o total; "
+          f"evolução {len(evo['pas'])} PA(s) sem total; 13 PAs 422")
+
+
 def verificar_leitura(project: str, leitura: str) -> None:
     """SPEC 04E · S3: a API do projeto roda com a leitura pedida e, fora do EAV, todo lote oficial tem histórico."""
     comando = ["docker", "compose", "-p", project, "exec", "-T", "api", "printenv", "CBS_RELATORIOS_LEITURA"]
@@ -153,7 +217,7 @@ def verificar_leitura(project: str, leitura: str) -> None:
     check(resultado.returncode == 0 and resultado.stdout.strip() == leitura, "CBS_RELATORIOS_LEITURA diferente")
     if leitura != "eav":
         pendentes = psql(project, """SELECT count(*) FROM "SourceBatch" AS b WHERE b."schemaVersion" LIKE 'rfb-%'
-            AND b."origin" IN ('RFB_DEBITOS', 'RFB_CREDITOS')
+            AND b."origin" IN ('RFB_DEBITOS', 'RFB_CREDITOS', 'RFB_RECOLHIMENTOS')
             AND NOT EXISTS (SELECT 1 FROM "RfbArquivo" AS a WHERE a."batchId" = b."id")""")
         check(pendentes == "0", "lote oficial sem histórico tipado")
     print(f"leitura dos relatórios: {leitura}")
@@ -188,6 +252,7 @@ def run(base: str, project: str, leitura: str = "eav") -> None:
     print(f"documentos: {lista['total']} ({pendentes} cobertura_pendente); detalhe com lote persistido")
     verificar_05j(cliente, params)
     verificar_04e(cliente, params, leitura)
+    verificar_05k(cliente, params)
     status, corpo = cliente.chamar("GET", "/api/v1/relatorios/resumo", params={**params, "pa": "2026-01", "visao": "creditos"})
     check(status == 404 and (corpo or {}).get("code") == "RELATORIO_ESCOPO_SEM_DADOS", f"sem dados: {status}")
     status, _ = cliente.chamar("GET", "/relatorios")

@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import { api, ApiError, download } from "./api.ts";
+import { formatCnpj } from "./format.ts";
 import { formatMoney, isDecimal, parseCents } from "./money.ts";
 
 export const VISOES = ["creditos", "debitos", "saldo", "conciliacao"] as const;
@@ -47,6 +48,30 @@ export const AMBIENTE_REL_LABEL: Record<AmbienteRel, string> = {
   demo: "Demonstração", homologacao: "Produção Restrita (QAS)", producao: "Produção",
 };
 
+// ---- SPEC 05K: seções da visão Créditos (só na URL de `visao=creditos`) ----
+export const SECOES = ["documentos", "disponiveis", "pendentes", "restricoes", "fornecedores", "idade", "evolucao"] as const;
+export type Secao = (typeof SECOES)[number];
+export const SECAO_LABEL: Record<Secao, string> = {
+  documentos: "Documentos", disponiveis: "Disponíveis", pendentes: "Pendentes", restricoes: "Restrições",
+  fornecedores: "Por fornecedor", idade: "Por idade", evolucao: "Evolução",
+};
+/** Restrições (um indicador por vez, nunca somados): três da apropriação e o inutilizável, da utilização. */
+export const RESTRICOES = ["credito_suspenso", "credito_inapropriavel", "credito_prescrito", "credito_inutilizavel"] as const;
+const SECAO_INDICADORES: Partial<Record<Secao, readonly string[]>> = {
+  disponiveis: ["credito_saldo"], pendentes: ["credito_a_apropriar"], restricoes: RESTRICOES,
+};
+/** Seções que mostram grupos, faixas ou PAs no lugar da lista de documentos. */
+export const SECOES_AGREGADAS: readonly Secao[] = ["fornecedores", "idade", "evolucao"];
+export const GRUPO_SORT = ["a_apropriar", "saldo_credor", "apurado", "apropriado", "percentual", "documentos", "cnpj"] as const;
+export const GRUPO_SORT_LABEL: Record<string, string> = {
+  a_apropriar: "A apropriar", saldo_credor: "Saldo credor", apurado: "Apurado", apropriado: "Apropriado", percentual: "% de apropriação",
+  documentos: "Documentos", cnpj: "CNPJ",
+};
+export const NAO_IDENTIFICADO = "NAO_IDENTIFICADO";
+const GRUPO = /^([0-9A-Z]{12}\d{2}|NAO_IDENTIFICADO)$/;
+const FAIXA = /^(\d{1,5}_(\d{1,5}|mais)|SEM_IDADE)$/;
+const isSecaoLista = (secao?: Secao) => !secao || !SECOES_AGREGADAS.includes(secao);
+
 export type Direcao = "asc" | "desc";
 export type RelState = {
   ambiente: AmbienteRel; visao: Visao; raiz: string; pa: string; operacao?: Operacao; parceiro?: string; chave?: string; nota?: string;
@@ -55,9 +80,11 @@ export type RelState = {
   origem?: string; modelo?: string; serie?: string; valorCampo?: string; valorMin?: string; valorMax?: string;
   emissaoDe?: string; emissaoAte?: string; atualizacaoDe?: string; atualizacaoAte?: string;
   ordenar?: string; direcao?: Direcao; tamanho: number;
+  // SPEC 05K: seção da visão Créditos, grupo de fornecedor (CNPJ 14 ou NAO_IDENTIFICADO) e faixa de idade.
+  secao?: Secao; grupoFornecedor?: string; idadeFaixa?: string;
 };
 export const FILTER_KEYS = ["operacao", "parceiro", "chave", "nota", "situacao", "origem", "modelo", "serie", "valorCampo",
-  "valorMin", "valorMax", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte"] as const;
+  "valorMin", "valorMax", "emissaoDe", "emissaoAte", "atualizacaoDe", "atualizacaoAte", "grupoFornecedor", "idadeFaixa"] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
 export type RelFilters = Partial<Pick<RelState, FilterKey>>;
 export const PAGE_SIZES = [10, 25, 50, 100] as const;
@@ -104,15 +131,26 @@ function normalize(state: RelState): RelState {
   let { situacao, indicador } = state;
   if (situacao && (!SITUACOES.includes(situacao) || ((SITUACOES_APROPRIACAO as readonly string[]).includes(situacao) && efetiva === "saida"))) situacao = undefined;
   if (indicador && (!isIndicatorOf(state.visao, indicador) || (efetiva && operacaoDoIndicador(indicador) !== efetiva))) indicador = undefined;
-  // Ordenação só por campo da visão; direção só com campo. Faixa de valor só com campo e ao menos um limite.
-  const ordenar = state.ordenar && sortFields(state.visao, indicador).includes(state.ordenar) ? state.ordenar : undefined;
+  // SPEC 05K: seção, grupo e faixa só em Créditos; "documentos" é o padrão (fora da URL). A seção fixa o indicador.
+  const creditos = state.visao === "creditos";
+  const secao = creditos && state.secao && (SECOES as readonly string[]).includes(state.secao) && state.secao !== "documentos" ? state.secao : undefined;
+  const permitidos = secao ? SECAO_INDICADORES[secao] : undefined;
+  if (permitidos && !(indicador && permitidos.includes(indicador))) indicador = permitidos[0];
+  if (secao && !isSecaoLista(secao)) indicador = undefined;
+  const grupoFornecedor = creditos && state.grupoFornecedor && GRUPO.test(state.grupoFornecedor) ? state.grupoFornecedor : undefined;
+  const idadeFaixa = creditos && state.idadeFaixa && FAIXA.test(state.idadeFaixa) ? state.idadeFaixa : undefined;
+  // Ordenação só por campo da visão (ou dos grupos, na seção Por fornecedor); direção só com campo. Faixa de valor só
+  // com campo e ao menos um limite.
+  const campos: readonly string[] = secao === "fornecedores" ? GRUPO_SORT : isSecaoLista(secao) ? sortFields(state.visao, indicador) : [];
+  const ordenar = state.ordenar && campos.includes(state.ordenar) ? state.ordenar : undefined;
   const direcao = ordenar && state.direcao === "desc" ? "desc" : undefined;
   let { valorCampo, valorMin, valorMax } = state;
   if (!valorCampo || !VALUE_COLUMNS[state.visao].includes(valorCampo) || (!valorMin && !valorMax)) {
     valorCampo = undefined; valorMin = undefined; valorMax = undefined;
   }
   const tamanho = (PAGE_SIZES as readonly number[]).includes(state.tamanho) ? state.tamanho : DEFAULT_PAGE_SIZE;
-  const next: RelState = { ...state, operacao, situacao, indicador, ordenar, direcao, valorCampo, valorMin, valorMax, tamanho };
+  const next: RelState = { ...state, operacao, situacao, indicador, ordenar, direcao, valorCampo, valorMin, valorMax, tamanho, secao,
+    grupoFornecedor, idadeFaixa };
   for (const key of Object.keys(next) as (keyof RelState)[]) if (next[key] === undefined) delete next[key];
   return next;
 }
@@ -142,6 +180,8 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
     atualizacaoDe: ok(params.get("atualizacaoDe"), DATA), atualizacaoAte: ok(params.get("atualizacaoAte"), DATA),
     ordenar: params.get("ordenar") ?? undefined, direcao: params.get("direcao") === "desc" ? "desc" : undefined,
     tamanho: Number.parseInt(params.get("tamanho") ?? "", 10),
+    secao: (params.get("secao") ?? undefined) as Secao | undefined,
+    grupoFornecedor: params.get("grupoFornecedor") ?? undefined, idadeFaixa: params.get("idadeFaixa") ?? undefined,
   });
   return { state, canonical: buildRelSearch(state) };
 }
@@ -149,6 +189,7 @@ export function parseRelSearch(search: string): { state: RelState; canonical: st
 export function buildRelSearch(state: RelState): string {
   const params = new URLSearchParams();
   if (state.visao !== DEFAULT_REL.visao) params.set("visao", state.visao);
+  if (state.secao) params.set("secao", state.secao);
   if (state.raiz !== DEFAULT_REL.raiz) params.set("raiz", state.raiz);
   if (state.pa !== DEFAULT_REL.pa) params.set("pa", state.pa);
   for (const key of [...FILTER_KEYS, "indicador", "ordenar", "direcao"] as const) {
@@ -197,8 +238,26 @@ export const openDocState = (state: RelState, doc: string): RelState => ({ ...st
 export const closeDocState = (state: RelState): RelState => ({ ...state, doc: undefined });
 
 // SPEC 05I · P2: os botões com aria-pressed alternam; pressionar de novo desfaz a seleção.
-export const toggleIndicatorState = (state: RelState, indicador: string): RelState =>
-  state.indicador === indicador ? { ...state, indicador: undefined, pagina: 1, doc: undefined } : selectIndicatorState(state, indicador);
+export const toggleIndicatorState = (state: RelState, indicador: string): RelState => {
+  // SPEC 05K: indicador fora da seção (ou desmarcar o da seção) volta para Documentos; dentro de Restrições, troca a restrição.
+  const permitidos = state.secao ? SECAO_INDICADORES[state.secao] : undefined;
+  const fora = Boolean(state.secao) && (!permitidos || !permitidos.includes(indicador) || state.indicador === indicador);
+  const base = fora ? { ...state, secao: undefined, ordenar: undefined, direcao: undefined } : state;
+  return state.indicador === indicador ? normalize({ ...base, indicador: undefined, pagina: 1, doc: undefined }) : selectIndicatorState(base, indicador);
+};
+/** SPEC 05K: trocar de seção volta à página 1, sem ordenação nem indicador avulso (a seção fixa o seu). */
+export const secaoState = (state: RelState, secao: Secao): RelState =>
+  normalize({ ...state, secao, indicador: undefined, ordenar: undefined, direcao: undefined, pagina: 1, doc: undefined });
+/** Restrição escolhida dentro da seção Restrições (uma por vez). */
+export const restricaoState = (state: RelState, indicador: string): RelState =>
+  normalize({ ...state, secao: "restricoes", indicador, pagina: 1, doc: undefined });
+/** Grupo de fornecedor -> lista de documentos do grupo (nova entrada de histórico; o chip remove o filtro). */
+export const grupoDocsState = (state: RelState, grupo: string): RelState =>
+  normalize({ ...state, secao: undefined, indicador: undefined, ordenar: undefined, direcao: undefined, grupoFornecedor: grupo, pagina: 1, doc: undefined });
+/** Faixa de idade de uma base -> lista com o indicador da base, só positivos, filtrada pela faixa. */
+export const faixaDocsState = (state: RelState, base: "saldo_credor" | "a_apropriar", faixa: string): RelState =>
+  normalize({ ...state, secao: base === "saldo_credor" ? "disponiveis" : "pendentes", indicador: undefined, ordenar: undefined,
+    direcao: undefined, idadeFaixa: faixa, pagina: 1, doc: undefined });
 export const toggleSituacaoState = (state: RelState, situacao: string): RelState =>
   applyFiltersState(state, { ...state, situacao: state.situacao === situacao ? undefined : situacao });
 export const toggleDocState = (state: RelState, doc: string): RelState =>
@@ -234,10 +293,27 @@ function filterParams(state: RelState): URLSearchParams {
 
 function listParams(state: RelState): URLSearchParams {
   const params = filterParams(state);
+  if (!isSecaoLista(state.secao)) return params; // grupos e faixas não são exportados: o arquivo é a lista filtrada
   if (state.indicador) params.set("indicador", state.indicador);
+  if (state.secao && SECAO_INDICADORES[state.secao]) params.set("somentePositivo", "true");
   if (state.ordenar) { params.set("ordenar", state.ordenar); params.set("direcao", state.direcao ?? "asc"); }
   return params;
 }
+
+/** SPEC 05K: filtros atuais da visão Créditos (sem `visao`, que a rota já fixa). */
+function creditParams(state: RelState): URLSearchParams {
+  const params = filterParams(state);
+  params.delete("visao");
+  return params;
+}
+export function fornecedoresPath(state: RelState): string {
+  const params = creditParams(state);
+  if (state.ordenar) { params.set("ordenar", state.ordenar); params.set("direcao", state.direcao ?? "asc"); }
+  params.set("pagina", String(state.pagina));
+  params.set("tamanho", String(state.tamanho));
+  return `/v1/relatorios/creditos/fornecedores?${params}`;
+}
+export const idadePath = (state: RelState) => `/v1/relatorios/creditos/idade?${creditParams(state)}`;
 
 export const resumoPath = (state: RelState) => `/v1/relatorios/resumo?${filterParams(state)}`;
 export function documentosPath(state: RelState, tamanho = state.tamanho): string {
@@ -260,6 +336,9 @@ export function posicaoIntervalo(pa: string): { paDe: string; paAte: string } {
   const indice = Number(pa.slice(0, 4)) * 12 + Number(pa.slice(5, 7)) - 1 - 11;
   return { paDe: `${Math.floor(indice / 12)}-${String((indice % 12) + 1).padStart(2, "0")}`, paAte: pa };
 }
+export const evolucaoIntervalo = posicaoIntervalo;
+export const evolucaoPath = (state: RelState) =>
+  `/v1/relatorios/creditos/evolucao?${new URLSearchParams({ environment: state.ambiente, baseCnpj: state.raiz, ...evolucaoIntervalo(state.pa) })}`;
 export const posicaoPath = (state: RelState) =>
   `/v1/relatorios/posicao?${new URLSearchParams({ environment: state.ambiente, baseCnpj: state.raiz, ...posicaoIntervalo(state.pa) })}`;
 /** Identidade da lista: tudo menos o detalhe aberto (abrir/fechar o detalhe não recarrega a lista). */
@@ -269,6 +348,7 @@ export const summaryKey = (state: RelState) => resumoPath(state);
 // ---- schemas ----
 
 const money = z.string().refine(isDecimal, "decimal");
+const CNPJ14 = /^[0-9A-Z]{12}\d{2}$/;
 const code = z.string().regex(/^[A-Z0-9_]{1,64}$/);
 const lado = z.strictObject({
   situacao: z.enum(["COMPLETA", "INCOMPLETA", "NAO_IMPORTADA"]), motivos: z.array(code),
@@ -377,7 +457,11 @@ export type Estagios = Record<string, z.infer<typeof estagioSchema>>;
 const itemBase = {
   docId: z.string().regex(DOC), operacao: z.enum(["entrada", "saida"]), chave: z.string().min(1).max(100),
   numero: z.strictObject({ valor: z.string().regex(/^\d{1,10}$/), origem: z.enum(["SAP", "DERIVADO_DA_CHAVE"]) }).nullable(),
-  parceiro: z.strictObject({ papel: z.enum(["FORNECEDOR", "CLIENTE"]), cnpj: z.string().regex(/^[0-9A-Z]{12}\d{2}$/), origem: z.enum(["SAP", "DERIVADO_DA_CHAVE"]) }).nullable(),
+  // SPEC 05K: origem RECOLHIMENTO e, só quando houver, as alternativas de nível inferior que divergem.
+  parceiro: z.strictObject({
+    papel: z.enum(["FORNECEDOR", "CLIENTE"]), cnpj: z.string().regex(CNPJ14), origem: z.enum(["RECOLHIMENTO", "SAP", "DERIVADO_DA_CHAVE"]),
+    divergencias: z.array(z.strictObject({ origem: z.enum(["SAP", "DERIVADO_DA_CHAVE"]), cnpj: z.string().regex(CNPJ14) })).min(1).optional(),
+  }).nullable(),
   parceiroMotivo: code.nullable(),
   apuracao: situacaoSchema, apropriacao: situacaoSchema.nullable(), estagios: z.record(z.string(), estagioSchema),
   quantidadeLinhasSap: z.number().int().nonnegative(),
@@ -460,6 +544,76 @@ export const posicaoSchema = z.strictObject({
   origemCalculo: z.literal("CALCULADO_PELA_APLICACAO"), aprovacaoFiscal: z.literal("NAO_APROVADA"), formula: z.string(), limitacao: z.string(),
 });
 export type Posicao = z.infer<typeof posicaoSchema>;
+// ---- SPEC 05K: por fornecedor, por idade e evolução (calculados pela aplicação; NAO_APROVADA) ----
+const percent = money.nullable();
+const medidasGrupo = {
+  documentos: contagem, apurado: money.nullable(), apropriado: money.nullable(), saldoCredor: money.nullable(), aApropriar: money.nullable(),
+  suspenso: money.nullable(), inapropriavel: money.nullable(), prescrito: money.nullable(), inutilizavel: money.nullable(),
+  percentualApropriacao: percent, participacaoPendencias: percent,
+};
+const grupoSchema = z.strictObject({
+  grupo: z.string().regex(GRUPO), origens: z.array(z.enum(["RECOLHIMENTO", "SAP", "DERIVADO_DA_CHAVE"])), divergentes: contagem,
+  motivos: z.record(code, contagem), ...medidasGrupo,
+});
+export type GrupoFornecedor = z.infer<typeof grupoSchema>;
+export const fornecedoresSchema = z.strictObject({
+  contexto: contextoSchema, total: contagem, pagina: z.number().int().positive(), tamanho: z.number().int().positive(),
+  totalPaginas: z.number().int().positive(), ordenacao: z.strictObject({ campo: z.enum(GRUPO_SORT), direcao: z.enum(["asc", "desc"]) }),
+  identificacao: z.strictObject({ recolhimentos: z.enum(["COMPLETA", "PENDENTE_HISTORICO", "SEM_LOTE"]) }),
+  totais: z.strictObject(medidasGrupo), grupos: z.array(grupoSchema), naoIdentificado: z.literal(NAO_IDENTIFICADO),
+  regras: z.strictObject({
+    identificacao: z.string(), percentualApropriacao: z.string(), participacaoPendencias: z.string(), arredondamento: z.string(),
+    elegibilidade: z.string(), aprovacaoFiscal: z.literal("NAO_APROVADA"),
+  }),
+});
+export type Fornecedores = z.infer<typeof fornecedoresSchema>;
+const faixaDef = z.strictObject({ id: z.string().regex(FAIXA), de: contagem, ate: contagem.nullable() });
+const baseIdadeSchema = z.strictObject({
+  indicador: z.enum(["credito_saldo", "credito_a_apropriar"]), total: money.nullable(), documentos: contagem,
+  faixas: z.array(z.strictObject({ id: z.string().regex(FAIXA), de: contagem, ate: contagem.nullable(), valor: money.nullable(), documentos: contagem })),
+  semIdade: z.strictObject({ valor: money.nullable(), documentos: contagem }),
+});
+export type BaseIdade = z.infer<typeof baseIdadeSchema>;
+export const idadeSchema = z.strictObject({
+  contexto: contextoSchema, dataBase: z.literal("EMISSAO"), referencia: z.string(), fuso: z.literal("America/Sao_Paulo"),
+  faixas: z.array(faixaDef).min(2), bases: z.strictObject({ saldo_credor: baseIdadeSchema, a_apropriar: baseIdadeSchema }),
+  origemCalculo: z.literal("CALCULADO_PELA_APLICACAO"), aprovacaoFiscal: z.literal("NAO_APROVADA"),
+});
+export type Idade = z.infer<typeof idadeSchema>;
+const evolucaoLinha = z.strictObject({
+  pa: z.string().regex(PA), situacao: z.enum(["com_dados", "sem_dados"]), apurado: money.nullable(), apropriado: money.nullable(),
+  aApropriar: money.nullable(), saldoCredor: money.nullable(), percentualApropriacao: percent, documentos: contagem,
+  cobertura: z.strictObject({ situacao: z.enum(["COMPLETA", "INCOMPLETA", "NAO_IMPORTADA"]), motivos: z.array(code) }).nullable(),
+});
+export type EvolucaoLinha = z.infer<typeof evolucaoLinha>;
+export const evolucaoSchema = z.strictObject({
+  contexto: z.strictObject({
+    environment: z.enum(AMBIENTES_REL), baseCnpj: z.string().regex(RAIZ), paDe: z.string().regex(PA), paAte: z.string().regex(PA),
+    corte: z.string(), aprovacaoFiscal: z.literal("NAO_APROVADA"), evidencia: z.enum(["SINTETICA_SOFTWARE", "RECEITA_SEM_SAP"]),
+    procedencia: procedenciaReceitaSchema,
+  }),
+  corte: z.string(), pas: z.array(evolucaoLinha).max(12), limitacoes: z.array(z.enum(["COBERTURA_POR_FEED_SEM_PA", "SEM_TOTAL_ENTRE_PAS"])),
+  origemCalculo: z.literal("CALCULADO_PELA_APLICACAO"), aprovacaoFiscal: z.literal("NAO_APROVADA"),
+  regras: z.strictObject({ percentualApropriacao: z.string(), arredondamento: z.string() }),
+});
+export type Evolucao = z.infer<typeof evolucaoSchema>;
+export const fetchFornecedores = (state: RelState, signal?: AbortSignal) => api("GET", fornecedoresPath(state), fornecedoresSchema, undefined, signal);
+export const fetchIdade = (state: RelState, signal?: AbortSignal) => api("GET", idadePath(state), idadeSchema, undefined, signal);
+export const fetchEvolucao = (state: RelState, signal?: AbortSignal) => api("GET", evolucaoPath(state), evolucaoSchema, undefined, signal);
+/** Percentual exato devolvido pelo servidor (2 casas, HALF_UP); ausente = "Não informado", nunca 0%. */
+export const percentualTexto = (valor: string | null) => (valor === null ? "Não informado" : `${valor.replace(".", ",")}%`);
+export const grupoTexto = (grupo: string) => (grupo === NAO_IDENTIFICADO ? "Não identificado" : formatCnpj(grupo));
+export function faixaTexto(id: string): string {
+  if (id === "SEM_IDADE") return "Sem idade";
+  const [de, ate] = id.split("_");
+  return ate === "mais" ? `${de} dias ou mais` : `${de} a ${ate} dias`;
+}
+export const IDENTIFICACAO_TEXTO: Record<string, string | null> = {
+  COMPLETA: null,
+  PENDENTE_HISTORICO: "O histórico tipado de algum lote de recolhimentos ainda não foi gerado: parte dos fornecedores pode estar identificada só pelo SAP ou pela chave. Um administrador pode recarregar o histórico em Receita Federal.",
+  SEM_LOTE: "Sem lote de recolhimentos da Receita neste ambiente e corte: os fornecedores vêm do SAP ou da chave de acesso.",
+};
+
 export const fetchPosicao = (state: RelState, signal?: AbortSignal) => api("GET", posicaoPath(state), posicaoSchema, undefined, signal);
 export const fetchAmbientes = (signal?: AbortSignal) => api("GET", ambientesPath(), ambientesSchema, undefined, signal);
 export const fetchEscopos = (ambiente: AmbienteRel, signal?: AbortSignal) =>
@@ -568,8 +722,8 @@ export function coberturaReceitaAviso(contexto: Contexto): string | null {
   const motivos = [...new Set(lados.flatMap((lado) => lado.motivos))].map((m) => COBERTURA_MOTIVO_LABEL[m] ?? "motivo não reconhecido");
   return `Cobertura da Receita não declarada completa (${motivos.join(", ") || "sem motivo informado"}). Notas presentes de um só lado ficam pendentes.`;
 }
-export const parceiroOrigemTexto = (origem: "SAP" | "DERIVADO_DA_CHAVE") =>
-  origem === "SAP" ? "informado pelo SAP" : "derivado da chave de acesso";
+export const parceiroOrigemTexto = (origem: "RECOLHIMENTO" | "SAP" | "DERIVADO_DA_CHAVE") =>
+  origem === "RECOLHIMENTO" ? "informado nos recolhimentos da Receita" : origem === "SAP" ? "informado pelo SAP" : "derivado da chave de acesso";
 const PARCEIRO_MOTIVO_LABEL: Record<string, string> = {
   SAIDA_SEM_DESTINATARIO_NA_CHAVE: "a chave de saída só traz o emitente (a própria empresa), não o destinatário",
   CHAVE_FORA_DO_FORMATO_44: "chave fora do formato de 44 dígitos",
@@ -578,11 +732,12 @@ const PARCEIRO_MOTIVO_LABEL: Record<string, string> = {
   EMITENTE_INVALIDO_NA_CHAVE: "emitente da chave não é um CNPJ",
   EMITENTE_E_A_PROPRIA_EMPRESA: "o emitente da chave é a própria empresa",
   SAP_PARCEIROS_DIVERGENTES: "linhas do SAP com parceiros diferentes",
+  RECOLHIMENTO_FORNECEDORES_DIVERGENTES: "recolhimentos da Receita com fornecedores diferentes para a mesma chave",
 };
 export const parceiroMotivoLabel = (motivo: string) => PARCEIRO_MOTIVO_LABEL[motivo] ?? "Motivo não reconhecido";
 
 export const COBERTURA_LABEL: Record<string, string> = { COMPLETA: "Completa", INCOMPLETA: "Incompleta", NAO_IMPORTADA: "Não importada" };
-export const ORIGEM_DADO_LABEL: Record<string, string> = { SAP: "informado pelo SAP", DERIVADO_DA_CHAVE: "derivado da chave" };
+export const ORIGEM_DADO_LABEL: Record<string, string> = { RECOLHIMENTO: "recolhimentos da Receita", SAP: "informado pelo SAP", DERIVADO_DA_CHAVE: "derivado da chave" };
 export const FONTE_LABEL: Record<string, string> = { RECEITA: "Receita", SAP: "SAP", APLICACAO: "Calculado pela aplicação" };
 export const RESSALVA_LABEL: Record<string, string> = {
   INCLUI_REGISTROS_SEM_REGRA: "Inclui registros da Receita sem regra aprovada (mais de um registro ou origem diferente de 0).",
@@ -609,6 +764,8 @@ export function filterChips(state: RelState): { key: FilterKey; label: string }[
     chips.push({ key: "valorCampo", label: `${COLUMN_LABEL[state.valorCampo] ?? "Valor"} ${limites}` });
   }
   if (state.emissaoDe || state.emissaoAte) chips.push({ key: state.emissaoDe ? "emissaoDe" : "emissaoAte", label: `Emissão ${faixa(state.emissaoDe, state.emissaoAte)}` });
+  if (state.grupoFornecedor) chips.push({ key: "grupoFornecedor", label: state.grupoFornecedor === NAO_IDENTIFICADO ? "Fornecedor não identificado" : `Fornecedor ${formatCnpj(state.grupoFornecedor)}` });
+  if (state.idadeFaixa) chips.push({ key: "idadeFaixa", label: state.idadeFaixa === "SEM_IDADE" ? "Sem idade" : `Idade ${faixaTexto(state.idadeFaixa)}` });
   if (state.atualizacaoDe || state.atualizacaoAte) chips.push({ key: state.atualizacaoDe ? "atualizacaoDe" : "atualizacaoAte", label: `Atualização ${faixa(state.atualizacaoDe, state.atualizacaoAte)}` });
   return chips;
 }

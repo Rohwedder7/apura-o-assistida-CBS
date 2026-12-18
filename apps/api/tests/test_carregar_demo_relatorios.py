@@ -76,7 +76,7 @@ def test_carga_idempotente_so_raizes_sinteticas(capsys):
     finally:
         httpd.shutdown()
     assert {raiz for raiz, _ in fake.posts} == {"00123456", "00999999"}
-    assert len(fake.jobs) == 4, "mesma chave por raiz e feed: reexecução reaproveita os jobs"
+    assert len(fake.jobs) == 6, "mesma chave por raiz e feed: reexecução reaproveita os jobs"
     saida = capsys.readouterr().out
     assert "00123456" not in saida and "senha" not in saida and "reaproveitada" in saida
 

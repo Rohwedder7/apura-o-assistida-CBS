@@ -51,6 +51,9 @@ class ReadOnlyStore(AuthFakeStore):
     async def rfb_history_rows(self, *args, **kwargs):
         return await self.banco.rfb_history_rows(*args, **kwargs)
 
+    async def rfb_supplier_links(self, *args, **kwargs):
+        return await self.banco.rfb_supplier_links(*args, **kwargs)
+
     def __getattr__(self, name):
         if name.startswith(("create_sync", "register_", "enqueue", "claim", "complete", "fail_", "promote", "confirm")):
             raise AssertionError(f"escrita proibida em GET: {name}")

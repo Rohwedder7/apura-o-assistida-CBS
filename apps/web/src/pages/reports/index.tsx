@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { ChevronRight, FlaskConical, ShieldAlert } from "lucide-react";
 import { DemoBadge } from "@/components/demo-mark";
 import { PageHeader } from "@/components/page-header";
@@ -9,14 +9,16 @@ import { formatPa } from "@/lib/demo";
 import {
   AMBIENTE_REL_LABEL, applyFiltersState, erroRelatorio, buildRelSearch, changeAmbienteState, changeVisaoState, clearFiltersState, clearSortState, closeDocState,
   fetchAmbientes, fetchDetalhe, fetchDocumentos, fetchEscopos, fetchResumo, filtersFormKey, listKey, openDocState, pageSizeState,
-  pageState, parseRelSearch, type RelFilters, type RelState, removeChipState, sortState, summaryKey, toggleIndicatorState, toggleSituacaoState,
-  VISAO_LABEL, VISOES, type Visao,
+  pageState, parseRelSearch, type RelFilters, type RelState, removeChipState, SECOES_AGREGADAS, sortState, summaryKey, toggleIndicatorState,
+  toggleSituacaoState, VISAO_LABEL, VISOES, type Visao,
 } from "@/lib/relatorios";
 import { browserStorage as storage, loadPrefs, savePrefs, visibleColumns, withPrefs, type ColumnPrefs } from "@/lib/relatorios-colunas";
 import { navigate, useSearch } from "@/lib/router";
 import { useResource } from "@/lib/use-resource";
 import { cn } from "@/lib/utils";
 import { ColumnSettings } from "./column-settings";
+import { CreditSections, RestricaoPicker, Segmented } from "./credit-sections";
+import { EvolucaoSection, FornecedoresSection, IdadeSection } from "./creditos";
 import { type ColumnSpec, columnSpec } from "./columns";
 import { ContextStrip, CoverageDetails } from "./context-strip";
 import { RealCoverage } from "./coverage-panel";
@@ -43,23 +45,6 @@ const focusById = (id: string) => window.requestAnimationFrame(() => document.ge
 /** Botão Detalhes visível da linha (tabela ≥1280 px ou cartão abaixo). O id já passou pela validação. */
 const findTrigger = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-detail-trigger="${CSS.escape(id)}"]`))
   .find((element) => element.offsetParent !== null);
-const plainClick = (event: MouseEvent) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-
-function Segmented({ label, items }: { label: string; items: { key: string; href: string; current: boolean; onGo(): void; text: ReactNode }[] }) {
-  return <nav aria-label={label}>
-    <ul className="m-0 flex list-none flex-wrap gap-1 rounded-surface border border-regua bg-folha p-1 sm:inline-flex sm:rounded-pill">
-      {items.map((item) => <li key={item.key}>
-        <a href={item.href} aria-current={item.current ? "page" : undefined}
-          onClick={(event) => { if (!plainClick(event)) return; event.preventDefault(); item.onGo(); }}
-          className={cn("inline-flex min-h-9 items-center gap-1.5 rounded-pill px-3.5 text-sm font-medium transition-colors pointer-coarse:min-h-11 motion-reduce:transition-none",
-            item.current ? "bg-primary text-primary-foreground forced-colors:border-[3px] forced-colors:border-solid" : "text-tinta-2 hover:bg-mesa")}>
-          {item.text}
-        </a>
-      </li>)}
-    </ul>
-  </nav>;
-}
-
 export default function ReportsPage() {
   const search = useSearch();
   const { state, canonical } = parseRelSearch(search);
@@ -84,7 +69,9 @@ export default function ReportsPage() {
   }, [inicial?.baseCnpj, inicial?.pas.join(",")]);
   const pronto = (demo && escopoNaUrl) || Boolean(escopos.error) || (escopos.data !== undefined && !inicial);
   const resumo = useKeyed(summaryKey(state), (signal) => fetchResumo(state, signal), pronto);
-  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal), pronto);
+  // SPEC 05K: Por fornecedor, Por idade e Evolução trocam a lista por grupos, faixas ou PAs (a lista não é pedida).
+  const agregada = Boolean(state.secao && SECOES_AGREGADAS.includes(state.secao));
+  const lista = useKeyed(listKey(state), (signal) => fetchDocumentos(state, signal), pronto && !agregada);
   // Enquanto a nova página/ordem carrega, a lista anterior do mesmo escopo e visão fica visível (aria-busy): o foco no
   // cabeçalho ordenado ou na paginação não se perde e a tabela não pisca.
   const escopoLista = `${state.ambiente}|${state.raiz}|${state.pa}|${state.visao}`;
@@ -117,7 +104,8 @@ export default function ReportsPage() {
   }, [doc]);
 
   const selectIndicator = (id: string) => { go(toggleIndicatorState(state, id)); focusById(DOCS_HEADING); };
-  const showAll = () => { go({ ...state, indicador: undefined, ordenar: state.ordenar === "contribuicao" ? undefined : state.ordenar, pagina: 1, doc: undefined }); focusById(DOCS_HEADING); };
+  const showAll = () => { go({ ...state, secao: undefined, indicador: undefined, ordenar: state.ordenar === "contribuicao" ? undefined : state.ordenar, pagina: 1, doc: undefined }); focusById(DOCS_HEADING); };
+  const goFocus = (next: RelState, focus?: string) => { go(next); if (focus) focusById(focus); };
   const applyFilters = (filters: RelFilters & { raiz: string; pa: string }) => go(applyFiltersState(state, filters));
   const clearFilters = () => go(clearFiltersState(state));
   const setSituacao = (situacao: string) => { go(toggleSituacaoState(state, situacao)); focusById(DOCS_HEADING); };
@@ -156,6 +144,7 @@ export default function ReportsPage() {
           text: VISAO_LABEL[visao].replace("Saldo da apuração", "Saldo").replace("Conciliação Receita × SAP", "Conciliação"),
         }))} />
       </div>
+      {state.visao === "creditos" && <CreditSections state={state} onGo={(next) => go(next)} />}
       <ReportFilters key={filtersFormKey(state)} state={state} escopos={escopos.data} escoposFailed={Boolean(escopos.error)} opcoes={resumo.data?.opcoes}
         onApply={applyFilters} onClear={clearFilters} />
       <FilterChips state={state} onRemove={(key) => { go(removeChipState(state, key)); focusById("filtros-heading"); }} />
@@ -186,10 +175,14 @@ export default function ReportsPage() {
               </>}
           </section>
           {state.visao === "saldo" && <PosicaoCompetencia state={state} />}
-          <DocumentsSection state={state} resumo={resumo.data} lista={listaVisivel} error={lista.error} loading={lista.loading} columns={columns}
+          {state.secao === "restricoes" && <RestricaoPicker state={state} onGo={(next) => goFocus(next, DOCS_HEADING)} />}
+          {state.secao === "fornecedores" ? <FornecedoresSection state={state} onGo={goFocus} />
+            : state.secao === "idade" ? <IdadeSection state={state} onGo={goFocus} />
+            : state.secao === "evolucao" ? <EvolucaoSection state={state} />
+            : <DocumentsSection state={state} resumo={resumo.data} lista={listaVisivel} error={lista.error} loading={lista.loading} columns={columns}
             onRetry={lista.retry} onOpen={openDoc} onPage={changePage} onPageSize={(tamanho) => go(pageSizeState(state, tamanho))}
             onSort={(campo, direcao) => go(sortState(state, campo, direcao))} onClearSort={() => go(clearSortState(state))}
-            onShowAll={showAll} onClear={clearFilters} onColumns={() => setColumnsOpen(true)} />
+            onShowAll={showAll} onClear={clearFilters} onColumns={() => setColumnsOpen(true)} />}
         </>}
       <ReportCatalog />
     </div>

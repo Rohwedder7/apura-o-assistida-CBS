@@ -22,8 +22,8 @@ nunca citam CNPJ, chave, valor ou caminho.
 import logging
 import os
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Hashable, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -40,6 +40,7 @@ from cbs.relatorios import (
     LoteRef,
     Percurso,
     Relatorio,
+    Vinculos,
     agrupar_fatos,
     construir,
     doc_id,
@@ -147,6 +148,9 @@ class ReceitaCarregada:
     feeds: dict[str, FeedReceita | None]
     cobertura: dict[str, Cobertura] | None = None
     conhecido_em: datetime | None = None
+    # SPEC 05K: corte de conhecimento do cabeça desta leitura (relógio do banco ou o corte explícito). Os vínculos de
+    # fornecedor dos recolhimentos são lidos neste corte, nunca no corte SAP do cenário.
+    corte_conhecimento: datetime | None = None
 
 
 def _ler(path: Path) -> bytes:
@@ -257,6 +261,11 @@ def chave_cache(fonte: str, ambiente: str, base_cnpj: str, pa: str, cabeca: Any,
         for feed, item in cabeca.feeds.items())), None if corte is None else utc_text(corte))
 
 
+def _no_corte(carregada: "ReceitaCarregada", corte: datetime) -> "ReceitaCarregada":
+    """Cache: os fatos do mesmo cabeça são os mesmos; o corte de conhecimento é o da leitura atual (SPEC 05K)."""
+    return carregada if carregada.corte_conhecimento == corte else replace(carregada, corte_conhecimento=corte)
+
+
 def _cobertura(cabeca: Any) -> Cobertura:
     declarada = None if cabeca is None else cabeca.cobertura
     if declarada is None:
@@ -328,7 +337,7 @@ class FonteReceitaBanco:
         chave = chave_cache("eav", ambiente, base_cnpj, pa, cabeca, corte)
         guardada = self._cache.obter(chave)
         if guardada is not None:
-            return guardada
+            return _no_corte(guardada, cabeca.corteConhecimento)
         feeds: dict[str, FeedReceita | None] = {}
         try:
             for feed in FEEDS:
@@ -361,6 +370,7 @@ class FonteReceitaBanco:
             feeds=feeds,
             cobertura={NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS},
             conhecido_em=max(item.capturedAt for item in cabeca.feeds.values()),
+            corte_conhecimento=cabeca.corteConhecimento,
         )
         self._cache.guardar(chave, carregada)
         return carregada
@@ -472,7 +482,7 @@ class FonteReceitaTipada:
         chave = chave_cache("tipado", ambiente, base_cnpj, pa, cabeca, corte)
         guardada = self._cache.obter(chave)
         if guardada is not None:
-            return guardada
+            return _no_corte(guardada, cabeca.corteConhecimento)
         feeds: dict[str, FeedReceita | None] = {}
         try:
             for feed in FEEDS:
@@ -487,14 +497,16 @@ class FonteReceitaTipada:
             feeds=feeds,
             cobertura={NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS},
             conhecido_em=max(item.capturedAt for item in cabeca.feeds.values()),
+            corte_conhecimento=cabeca.corteConhecimento,
         )
         self._cache.guardar(chave, carregada)
         return carregada
 
     async def percorrer(self, base_cnpj: str, pa: str, ambiente: str, lote: LoteSapCarregado | None,
-                        corte_sap: datetime | None, direcao: str = "asc") -> "Percurso | None":
+                        corte_sap: datetime | None, direcao: str = "asc",
+                        vinculos_de: "Callable[[datetime], Awaitable[Vinculos]] | None" = None) -> "Percurso | None":
         """SPEC 04E · S6: leitura contínua para a exportação sem teto (ver `percorrer_tipado`)."""
-        return await percorrer_tipado(self, base_cnpj, pa, ambiente, lote, corte_sap, direcao)
+        return await percorrer_tipado(self, base_cnpj, pa, ambiente, lote, corte_sap, direcao, vinculos_de)
 
 
 class _Conferencia:
@@ -626,7 +638,8 @@ FEED_DA_OPERACAO = {"entrada": "CREDITOS", "saida": "DEBITOS"}
 
 async def percorrer_tipado(fonte: "FonteReceitaTipada", base_cnpj: str, pa: str, ambiente: str,
                            lote: LoteSapCarregado | None, corte_sap: datetime | None,
-                           direcao: str = "asc") -> Percurso | None:
+                           direcao: str = "asc",
+                           vinculos_de: Callable[[datetime], Awaitable[Vinculos]] | None = None) -> Percurso | None:
     """SPEC 04E · S6: mesmo cabeça, cobertura e corte da leitura tipada inteira; a agregação de cada feed diz se há
     histórico pendente (503 próprio) e dá os totais da conferência final. None = escopo sem dados."""
     cabeca = await fonte._cabeca(ambiente, base_cnpj, pa, None)
@@ -653,8 +666,10 @@ async def percorrer_tipado(fonte: "FonteReceitaTipada", base_cnpj: str, pa: str,
         raise FonteIndisponivel() from error
     cobertura = {NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS}
     corte = corte_sap or max(item.capturedAt for item in cabeca.feeds.values())
+    # SPEC 05K: vínculos de fornecedor no corte de conhecimento do mesmo cabeça.
+    vinculos = None if vinculos_de is None else await vinculos_de(cabeca.corteConhecimento)
     relatorio = relatorio_base(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=feeds, cobertura_receita=cobertura,
-                               lote=lote, ambiente=ambiente)
+                               lote=lote, ambiente=ambiente, vinculos=vinculos)
     caminho = _PercursoTipado(fonte, relatorio, agregacoes, ambiente, cabeca.corteConhecimento, direcao)
     return Percurso(relatorio=relatorio, documentos=caminho.documentos, direcao=direcao)
 
@@ -778,11 +793,49 @@ def fonte_receita(store: Any, leitura: str, cache: CacheReceita | None = None) -
 
 def montar_relatorio(base_cnpj: str, pa: str, receita: ReceitaCarregada, lote: LoteSapCarregado | None,
                      corte: datetime | None = None, cobertura: dict[str, Cobertura] | None = None,
-                     ambiente: str = AMBIENTE) -> Relatorio:
+                     ambiente: str = AMBIENTE, vinculos: Vinculos | None = None) -> Relatorio:
     """Relatório do escopo. Corte: o do cenário SAP quando declarado; senão o instante conhecido da Receita."""
     cobertura_receita = cobertura or receita.cobertura
     corte_final = corte or receita.conhecido_em
     if cobertura_receita is None or set(cobertura_receita) != {"ENTRADA", "SAIDA"} or corte_final is None:
         raise FonteIndisponivel()
     return construir(base_cnpj=base_cnpj, pa=pa, corte=corte_final, receita=receita.feeds,
-                     cobertura_receita=cobertura_receita, lote=lote, ambiente=ambiente)
+                     cobertura_receita=cobertura_receita, lote=lote, ambiente=ambiente, vinculos=vinculos)
+
+
+# ---- SPEC 05K · vínculos chave -> fornecedor pelos recolhimentos ----
+
+MAX_PAGINAS_VINCULOS = 200
+
+
+async def carregar_vinculos(store: Any, ambiente: str, base_cnpj: str, corte: datetime | None,
+                            max_paginas: int = MAX_PAGINAS_VINCULOS) -> Vinculos:
+    """Todos os vínculos vigentes no corte de conhecimento (keyset da persistência). Lote RECOLHIMENTOS sem histórico
+    tipado = PENDENTE_HISTORICO (responde com o que existe); nenhum lote = SEM_LOTE. Falha ou teto = FonteIndisponivel
+    (503): nunca uma identificação parcial em silêncio."""
+    if corte is None:
+        raise FonteIndisponivel()
+    fornecedores: dict[str, frozenset[str]] = {}
+    cursor: str | None = None
+    cobertura = None
+    try:
+        for _ in range(max_paginas):
+            pagina = await store.rfb_supplier_links(ambiente, base_cnpj, cutoff=corte, cursor=cursor, limit=1000)
+            cobertura = cobertura or pagina.cobertura
+            for link in pagina.links:
+                if link.chave in fornecedores:
+                    raise FonteIndisponivel()
+                fornecedores[link.chave] = frozenset(link.fornecedores)
+            cursor = pagina.nextCursor
+            if cursor is None:
+                break
+        else:
+            raise FonteIndisponivel()
+    except FonteIndisponivel:
+        raise
+    except Exception as error:
+        raise FonteIndisponivel() from error
+    if cobertura is None or cobertura.lotesOficiais == 0:
+        return Vinculos(fornecedores=fornecedores, situacao="SEM_LOTE")
+    situacao = "PENDENTE_HISTORICO" if cobertura.semHistorico else "COMPLETA"
+    return Vinculos(fornecedores=fornecedores, situacao=situacao)

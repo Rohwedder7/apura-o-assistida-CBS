@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { TriangleAlert } from "lucide-react";
 import { abbreviateKey } from "@/lib/demo";
 import { formatCnpj } from "@/lib/format";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
@@ -55,8 +56,12 @@ export function ParceiroCell({ item, compact = false }: { item: DocItem; compact
   if (!item.parceiro) return <span className="text-muted-foreground">Não informado
     {item.parceiroMotivo && !compact && <span className="block text-xs whitespace-normal">{parceiroMotivoLabel(item.parceiroMotivo)}</span>}</span>;
   const papel = item.parceiro.papel === "FORNECEDOR" ? "Fornecedor" : "Cliente";
+  const curta = item.parceiro.origem === "SAP" ? "SAP" : item.parceiro.origem === "RECOLHIMENTO" ? "recolhimento" : "chave";
+  const divergencias = item.parceiro.divergencias ?? [];
   return <span><code data-ident className="font-mono text-[13px] whitespace-nowrap">{formatCnpj(item.parceiro.cnpj)}</code>
-    <span className="block text-xs text-muted-foreground">{compact ? `${papel} · ${item.parceiro.origem === "SAP" ? "SAP" : "chave"}` : `${papel}, ${parceiroOrigemTexto(item.parceiro.origem)}`}</span></span>;
+    <span className="block text-xs text-muted-foreground">{compact ? `${papel} · ${curta}` : `${papel}, ${parceiroOrigemTexto(item.parceiro.origem)}`}</span>
+    {divergencias.length > 0 && <span className="flex items-center gap-1 text-xs text-warning"><TriangleAlert size={12} aria-hidden />Fontes divergentes
+      {!compact && <span className="text-muted-foreground">: {divergencias.map((d) => `${d.origem === "SAP" ? "SAP" : "chave"} ${formatCnpj(d.cnpj)}`).join("; ")}</span>}</span>}</span>;
 }
 
 const apuracao = (item: DocItem, side: "receita" | "sap") =>

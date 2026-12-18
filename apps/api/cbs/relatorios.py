@@ -20,6 +20,7 @@ Regras (premissas NAO_APROVADA pelo Fiscal, ADR 014):
 `motor_debitos` não é generalizado (mudaria hash e testes); a paridade de débitos é coberta por teste.
 """
 import hashlib
+import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -70,6 +71,8 @@ try:  # SPEC 05J: datas de filtro são dias civis em Brasília (sem horário de 
     FUSO_BRASILIA: Any = ZoneInfo("America/Sao_Paulo")
 except ZoneInfoNotFoundError:  # pragma: no cover - imagem sem tzdata; o deslocamento fixo é o vigente desde 2019
     FUSO_BRASILIA = timezone(timedelta(hours=-3), "America/Sao_Paulo")
+
+LIMITES_IDADE_PADRAO: tuple[int, ...] = (15, 30, 60, 90)  # SPEC 05K: dias (CBS_AGING_FAIXAS)
 
 
 class FiltroInvalido(ValueError):
@@ -157,7 +160,25 @@ class Numero:
 class Parceiro:
     papel: str  # FORNECEDOR | CLIENTE
     cnpj: str
-    origem: str  # SAP | DERIVADO_DA_CHAVE
+    origem: str  # RECOLHIMENTO (SPEC 05K) | SAP | DERIVADO_DA_CHAVE
+    # SPEC 05K: alternativas de nível inferior que divergem do escolhido ((origem, cnpj), na ordem de precedência).
+    divergencias: tuple[tuple[str, str], ...] = ()
+
+
+SITUACOES_VINCULO = ("COMPLETA", "PENDENTE_HISTORICO", "SEM_LOTE")
+
+
+@dataclass(frozen=True)
+class Vinculos:
+    """SPEC 05K: fornecedores (`niFornecedor`) por chave de acesso (`chaveDFE`) dos recolhimentos vigentes no corte de
+    conhecimento, e a situação da leitura: COMPLETA, PENDENTE_HISTORICO (lote sem histórico tipado) ou SEM_LOTE."""
+
+    fornecedores: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    situacao: str = "SEM_LOTE"
+
+    def __post_init__(self) -> None:
+        if self.situacao not in SITUACOES_VINCULO:
+            raise ValueError("situação de vínculo desconhecida")
 
 
 @dataclass(frozen=True)
@@ -196,6 +217,7 @@ class Relatorio:
     cobertura: Mapping[str, Mapping[str, Cobertura]]  # {"receita"|"sap": {"ENTRADA"|"SAIDA": Cobertura}}
     documentos: tuple[Documento, ...] = field(default_factory=tuple)
     ambiente: str = AMBIENTE_DEMO  # SPEC 06E: demo | homologacao | producao
+    vinculos: Vinculos = field(default_factory=Vinculos)  # SPEC 05K: recolhimentos por chave
 
     def completa(self, operacao: str) -> tuple[bool, bool]:
         natureza = NATUREZA[operacao]
@@ -267,19 +289,8 @@ def _numero(operacao: str, chave: str, registros: tuple[Registro, ...], linhas: 
     return Numero(_sem_zeros(chave[25:34]), "DERIVADO_DA_CHAVE")
 
 
-def _parceiro(operacao: str, chave: str, base_cnpj: str, registros: tuple[Registro, ...],
-              linhas: list[LinhaSap]) -> tuple[Parceiro | None, str | None]:
-    """Precedência (SPEC 05I, diretiva do usuário; NAO_APROVADA pelo Fiscal): Receita (os schemas 12/13 não trazem
-    parceiro), depois SAP, depois o emitente da chave de acesso, só na ENTRADA. Devolve (parceiro, motivo da ausência)."""
-    papel = "FORNECEDOR" if operacao == "entrada" else "CLIENTE"
-    informados = {linha.cnpjParceiro for linha in linhas if linha.cnpjParceiro is not None}
-    if len(informados) == 1:
-        return Parceiro(papel, informados.pop(), "SAP"), None
-    if len(informados) > 1:
-        return None, "SAP_PARCEIROS_DIVERGENTES"
-    if operacao != "entrada":
-        # A chave só traz o emitente, que na saída é a própria empresa: nunca rotular a empresa como cliente.
-        return None, "SAIDA_SEM_DESTINATARIO_NA_CHAVE"
+def _emitente_da_chave(chave: str, base_cnpj: str, registros: tuple[Registro, ...]) -> tuple[str | None, str | None]:
+    """ADR 015 D7: emitente da chave de acesso (44 dígitos, modelo 55/65 coerente com a Receita, não a própria empresa)."""
     if len(chave) != 44 or not chave.isdigit():
         return None, "CHAVE_FORA_DO_FORMATO_44"
     modelo_chave = chave[20:22]
@@ -292,7 +303,38 @@ def _parceiro(operacao: str, chave: str, base_cnpj: str, registros: tuple[Regist
         return None, "EMITENTE_INVALIDO_NA_CHAVE"
     if emitente[:8] == base_cnpj:
         return None, "EMITENTE_E_A_PROPRIA_EMPRESA"
-    return Parceiro(papel, emitente, "DERIVADO_DA_CHAVE"), None
+    return emitente, None
+
+
+def _parceiro(operacao: str, chave: str, base_cnpj: str, registros: tuple[Registro, ...],
+              linhas: list[LinhaSap], recolhimento: frozenset[str] | None = None,
+              ) -> tuple[Parceiro | None, str | None]:
+    """Precedência (SPEC 05K, sobre a 05I; NAO_APROVADA pelo Fiscal): na ENTRADA, `niFornecedor` dos recolhimentos pela
+    `chaveDFE`, depois o SAP, depois o emitente da chave; na SAÍDA, só o SAP. Divergência entre níveis: vale o de maior
+    precedência e as alternativas divergentes ficam em `divergencias`. Divergência dentro de um nível: sem parceiro,
+    com motivo, sem descer de nível. Devolve (parceiro, motivo da ausência)."""
+    papel = "FORNECEDOR" if operacao == "entrada" else "CLIENTE"
+    informados = sorted({linha.cnpjParceiro for linha in linhas if linha.cnpjParceiro is not None})
+    entrada = operacao == "entrada"
+    emitente = _emitente_da_chave(chave, base_cnpj, registros) if entrada else (None, None)
+    niveis: list[tuple[str, list[str]]] = []
+    if entrada and recolhimento:
+        niveis.append(("RECOLHIMENTO", sorted(recolhimento)))
+    niveis.append(("SAP", informados))
+    if entrada and emitente[0] is not None:
+        niveis.append(("DERIVADO_DA_CHAVE", [emitente[0]]))
+    for indice, (origem, candidatos) in enumerate(niveis):
+        if not candidatos:
+            continue
+        if len(candidatos) > 1:
+            return None, "RECOLHIMENTO_FORNECEDORES_DIVERGENTES" if origem == "RECOLHIMENTO" else "SAP_PARCEIROS_DIVERGENTES"
+        escolhido = candidatos[0]
+        divergencias = tuple((outra, cnpj) for outra, lista in niveis[indice + 1:] for cnpj in lista if cnpj != escolhido)
+        return Parceiro(papel, escolhido, origem, divergencias), None
+    if not entrada:
+        # A chave só traz o emitente, que na saída é a própria empresa: nunca rotular a empresa como cliente.
+        return None, "SAIDA_SEM_DESTINATARIO_NA_CHAVE"
+    return None, emitente[1]
 
 
 def _pendencia(receita_ok: bool, lado: str, **valores: Decimal | None) -> Situacao:
@@ -405,7 +447,7 @@ def _dia(instante: datetime) -> date:
 
 def relatorio_base(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
                    cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
-                   ambiente: str = AMBIENTE_DEMO) -> Relatorio:
+                   ambiente: str = AMBIENTE_DEMO, vinculos: Vinculos | None = None) -> Relatorio:
     """Escopo, cobertura e procedência do relatório, ainda sem documentos (SPEC 04E · S6: a exportação contínua monta
     os documentos um a um sobre esta base)."""
     if ambiente not in PROCEDENCIA_RECEITA or (ambiente != AMBIENTE_DEMO and lote is not None):
@@ -422,7 +464,8 @@ def relatorio_base(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping
         else:
             sap_cobertura[natureza] = Cobertura("INCOMPLETA", ("SAP_ABRANGENCIA_INCOMPLETA",), SAP_ORIGEM)
     return Relatorio(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=receita, lote=lote,
-                     cobertura={"receita": dict(cobertura_receita), "sap": sap_cobertura}, ambiente=ambiente)
+                     cobertura={"receita": dict(cobertura_receita), "sap": sap_cobertura}, ambiente=ambiente,
+                     vinculos=vinculos or Vinculos())
 
 
 def linhas_sap(lote: LoteSapCarregado | None) -> dict[tuple[str, str], list[tuple[int, LinhaSap]]]:
@@ -449,7 +492,8 @@ def documento(relatorio: Relatorio, operacao: str, chave: str,
     ordenadas = tuple(sorted(linhas_doc, key=lambda par: (par[1].itemId, par[1].valorCbs, par[0])))
     linhas = [linha for _, linha in ordenadas]
     cobertura = relatorio.completa(operacao)
-    parceiro, parceiro_motivo = _parceiro(operacao, chave, relatorio.base_cnpj, registros, linhas)
+    parceiro, parceiro_motivo = _parceiro(operacao, chave, relatorio.base_cnpj, registros, linhas,
+                                          relatorio.vinculos.fornecedores.get(chave))
     apuracao = _apuracao(operacao, registros, linhas, cobertura, conflito)
     apropriacao = (_apropriacao(apuracao, registros, linhas, relatorio.lote, relatorio.corte, cobertura)
                    if operacao == "entrada" else None)
@@ -465,9 +509,9 @@ def documento(relatorio: Relatorio, operacao: str, chave: str,
 
 def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str, FeedReceita | None] | None,
               cobertura_receita: Mapping[str, Cobertura], lote: LoteSapCarregado | None,
-              ambiente: str = AMBIENTE_DEMO) -> Relatorio:
+              ambiente: str = AMBIENTE_DEMO, vinculos: Vinculos | None = None) -> Relatorio:
     relatorio = relatorio_base(base_cnpj=base_cnpj, pa=pa, corte=corte, receita=receita,
-                               cobertura_receita=cobertura_receita, lote=lote, ambiente=ambiente)
+                               cobertura_receita=cobertura_receita, lote=lote, ambiente=ambiente, vinculos=vinculos)
     linhas_por_doc = linhas_sap(lote)
     docs: list[Documento] = []
     for operacao in ("entrada", "saida"):
@@ -637,6 +681,56 @@ def ordenar_linhas(linhas: list[tuple[Documento, Decimal | None]], visao: str, c
     return [linha for linha, _ in com_valor] + sem_valor
 
 
+# ---- SPEC 05K: elegibilidade dos grupos, grupo de fornecedor e idade do documento ----
+
+# Medidas dos grupos e faixas (campo da resposta, métrica da Receita). Só a visão Créditos.
+MEDIDAS_GRUPO: tuple[tuple[str, str], ...] = (
+    ("apurado", "CREDITO_APURADO"), ("apropriado", "CREDITO_APROPRIADO"), ("saldoCredor", "CREDITO_SALDO"),
+    ("aApropriar", "CREDITO_A_APROPRIAR"), ("suspenso", "CREDITO_SUSPENSO"), ("inapropriavel", "CREDITO_INAPROPRIAVEL"),
+    ("prescrito", "CREDITO_PRESCRITO"), ("inutilizavel", "CREDITO_INUTILIZAVEL"),
+)
+NAO_IDENTIFICADO = "NAO_IDENTIFICADO"
+SEM_IDADE = "SEM_IDADE"
+GRUPO_FORNECEDOR = re.compile(r"^(?:[0-9A-Z]{12}[0-9]{2}|NAO_IDENTIFICADO)$")
+
+
+def elegivel(doc: Documento) -> bool:
+    """Entrada com algum valor > 0 nas medidas dos grupos. Documento em conflito não tem registro e fica fora."""
+    return doc.operacao == "entrada" and any(
+        (estagio := doc.estagios.get(metrica)) is not None and estagio[0] > ZERO for _campo, metrica in MEDIDAS_GRUPO)
+
+
+def grupo_fornecedor(doc: Documento) -> str:
+    """CNPJ de 14 posições do fornecedor identificado (sem nome) ou NAO_IDENTIFICADO."""
+    return doc.parceiro.cnpj if doc.parceiro is not None else NAO_IDENTIFICADO
+
+
+def faixas(limites: tuple[int, ...]) -> tuple[tuple[str, int, int | None], ...]:
+    """Faixas de idade em dias: (id, de, até) com o último aberto. (15, 30) -> 0_15, 16_30, 31_mais."""
+    resultado: list[tuple[str, int, int | None]] = []
+    inicio = 0
+    for limite in limites:
+        resultado.append((f"{inicio}_{limite}", inicio, limite))
+        inicio = limite + 1
+    resultado.append((f"{inicio}_mais", inicio, None))
+    return tuple(resultado)
+
+
+def idade_dias(doc: Documento, referencia: datetime) -> int | None:
+    """Dias civis de Brasília entre a menor emissão e o corte; sem emissão ou emissão após o corte = None."""
+    emissao = emissao_doc(doc)
+    if emissao is None or emissao[1] > referencia:
+        return None
+    return (_dia(referencia) - _dia(emissao[1])).days
+
+
+def faixa_do_documento(doc: Documento, referencia: datetime, limites: tuple[int, ...]) -> str:
+    dias = idade_dias(doc, referencia)
+    if dias is None:
+        return SEM_IDADE
+    return next(ident for ident, de, ate in faixas(limites) if dias >= de and (ate is None or dias <= ate))
+
+
 # ---- filtros e composição (um único lugar) ----
 
 @dataclass(frozen=True)
@@ -657,12 +751,18 @@ class Filtros:
     emissao_ate: date | None = None
     atualizacao_de: date | None = None
     atualizacao_ate: date | None = None
+    # SPEC 05K: só valores > 0 na composição do indicador (exige indicador), grupo de fornecedor e faixa de idade (só
+    # na visão Créditos). `idade_limites` vem da configuração validada no boot (CBS_AGING_FAIXAS).
+    somente_positivo: bool = False
+    grupo_fornecedor: str | None = None
+    idade_faixa: str | None = None
+    idade_limites: tuple[int, ...] = LIMITES_IDADE_PADRAO
 
     def recortado(self, visao: str) -> bool:
         return bool(self.parceiro or self.chave or self.nota or self.situacao
                     or self.origem is not None or self.modelo is not None or self.serie
                     or self.valor_campo or self.emissao_de or self.emissao_ate
-                    or self.atualizacao_de or self.atualizacao_ate
+                    or self.atualizacao_de or self.atualizacao_ate or self.grupo_fornecedor or self.idade_faixa
                     or (self.operacao and visao in ("saldo", "conciliacao")))
 
 
@@ -700,6 +800,13 @@ def _validar(visao: str, filtros: Filtros) -> str | None:
             raise FiltroInvalido()
     if filtros.serie is not None and not (filtros.serie.isdigit() and 1 <= len(filtros.serie) <= 3):
         raise FiltroInvalido()
+    if (filtros.grupo_fornecedor is not None or filtros.idade_faixa is not None) and visao != "creditos":
+        raise FiltroInvalido()
+    if filtros.grupo_fornecedor is not None and not GRUPO_FORNECEDOR.fullmatch(filtros.grupo_fornecedor):
+        raise FiltroInvalido()
+    if filtros.idade_faixa is not None and filtros.idade_faixa != SEM_IDADE and filtros.idade_faixa not in {
+            ident for ident, _de, _ate in faixas(filtros.idade_limites)}:
+        raise FiltroInvalido()
     return operacao
 
 
@@ -712,9 +819,11 @@ def validar_filtros(visao: str, filtros: Filtros) -> str | None:
     return _validar(visao, filtros)
 
 
-def aceita(visao: str, filtros: Filtros, operacao: str | None, doc: Documento, sem: dict[str, int]) -> bool:
+def aceita(visao: str, filtros: Filtros, operacao: str | None, doc: Documento, sem: dict[str, int],
+           referencia: datetime | None = None) -> bool:
     """Predicado único dos filtros sobre um documento (`filtros` já validados por `validar_filtros`). Atributo ausente
-    exclui o documento e soma em `sem` (SPEC 05J · F2: nunca casa por omissão)."""
+    exclui o documento e soma em `sem` (SPEC 05J · F2: nunca casa por omissão). `referencia` = corte do contexto,
+    exigido pela faixa de idade (SPEC 05K)."""
     if operacao and doc.operacao != operacao:
         return False
     if filtros.situacao in SITUACOES_APROPRIACAO:
@@ -777,13 +886,21 @@ def aceita(visao: str, filtros: Filtros, operacao: str | None, doc: Documento, s
         if (filtros.valor_min is not None and valor < filtros.valor_min) or (
                 filtros.valor_max is not None and valor > filtros.valor_max):
             return False
+    if filtros.grupo_fornecedor is not None and (
+            not elegivel(doc) or grupo_fornecedor(doc) != filtros.grupo_fornecedor):
+        return False
+    if filtros.idade_faixa is not None:
+        if referencia is None:
+            raise FiltroInvalido()
+        if doc.operacao != "entrada" or faixa_do_documento(doc, referencia, filtros.idade_limites) != filtros.idade_faixa:
+            return False
     return True
 
 
 def filtrar(relatorio: Relatorio, visao: str, filtros: Filtros) -> Recorte:
     operacao = _validar(visao, filtros)
     sem = dict.fromkeys(SEM_ATRIBUTO, 0)
-    docs = tuple(doc for doc in relatorio.documentos if aceita(visao, filtros, operacao, doc, sem))
+    docs = tuple(doc for doc in relatorio.documentos if aceita(visao, filtros, operacao, doc, sem, relatorio.corte))
     return Recorte(docs, sem, operacao)
 
 
@@ -898,12 +1015,20 @@ def _situacao(item: Situacao | None) -> dict[str, Any] | None:
             "receita": _txt(item.receita), "sap": _txt(item.sap), "delta": _txt(item.delta)}
 
 
+def _parceiro_item(parceiro: Parceiro | None) -> dict[str, Any] | None:
+    if parceiro is None:
+        return None
+    item: dict[str, Any] = {"papel": parceiro.papel, "cnpj": parceiro.cnpj, "origem": parceiro.origem}
+    if parceiro.divergencias:  # SPEC 05K: só quando houver (sem recolhimento, a saída é a anterior)
+        item["divergencias"] = [{"origem": origem, "cnpj": cnpj} for origem, cnpj in parceiro.divergencias]
+    return item
+
+
 def _item(doc: Documento) -> dict[str, Any]:
     return {
         "docId": doc.doc_id, "operacao": doc.operacao, "chave": doc.chave,
         "numero": None if doc.numero is None else {"valor": doc.numero.valor, "origem": doc.numero.origem},
-        "parceiro": None if doc.parceiro is None else {"papel": doc.parceiro.papel, "cnpj": doc.parceiro.cnpj,
-                                                       "origem": doc.parceiro.origem},
+        "parceiro": _parceiro_item(doc.parceiro),
         "parceiroMotivo": doc.parceiro_motivo,
         "apuracao": _situacao(doc.apuracao), "apropriacao": _situacao(doc.apropriacao),
         "estagios": {metric: {"valor": _txt(value), "origemValor": origem}
@@ -935,9 +1060,12 @@ def linhas_do_relatorio(relatorio: Relatorio, visao: str, filtros: Filtros, indi
     recorte = filtrar(relatorio, visao, filtros)
     escolhido = indicador_da_visao(visao, indicador, recorte.operacao)
     if escolhido is None:
+        if filtros.somente_positivo:
+            raise FiltroInvalido()  # SPEC 05K: "somente positivos" é sobre o valor de um indicador
         linhas: list[tuple[Documento, Decimal | None]] = [(doc, None) for doc in recorte.docs]
     else:
-        linhas = list(composicao(recorte.docs, escolhido))
+        linhas = [(doc, valor) for doc, valor in composicao(recorte.docs, escolhido)
+                  if not filtros.somente_positivo or valor > ZERO]
     return recorte, escolhido, ordenar_linhas(linhas, visao, ordenar, direcao, escolhido)
 
 

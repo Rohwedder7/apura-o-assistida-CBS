@@ -51,6 +51,10 @@ class BancoFake:
         self.ambiente = ambiente  # SPEC 06E: os lotes só existem neste ambiente
         self.ambientes_lidos: list[str] = []
         self.falha: Exception | None = None
+        # SPEC 05K: vínculos chave -> fornecedores dos recolhimentos (vazio = sem lote) e o corte pedido.
+        self.vinculos: dict[str, list[str]] = {}
+        self.vinculos_cobertura = {"lotesOficiais": 0, "semHistorico": 0}
+        self.cortes_vinculos: list = []
         if vazio:
             return
         from cbs.relatorios_fontes import fixtures_relatorios_dir
@@ -193,3 +197,19 @@ class BancoFake:
             escopos.setdefault(base, []).append(pa)
         return self._escopos.model_validate({"scopes": [{"baseCnpj": b, "pas": p} for b, p in escopos.items()],
                                              "truncated": False})
+
+    async def rfb_supplier_links(self, environment, base_cnpj, cutoff=None, cursor=None, limit=1000):
+        from cbs.rfb_historico_leitura import PaginaVinculos
+
+        self.chamadas.append("links")
+        self.cortes_vinculos.append(cutoff)
+        self._falhar()
+        assert environment == self.ambiente or not self.vinculos
+        chaves = sorted(self.vinculos, key=lambda chave: chave.encode())
+        inicio = 0 if cursor is None else int(cursor[1:])
+        pagina = chaves[inicio:inicio + limit]
+        proximo = f"v{inicio + limit}" if inicio + limit < len(chaves) else None
+        return PaginaVinculos.model_validate({
+            "corte": cutoff or self.corte, "nextCursor": proximo, "cobertura": self.vinculos_cobertura,
+            "links": [{"chave": chave, "fornecedores": sorted(self.vinculos[chave])} for chave in pagina],
+        })

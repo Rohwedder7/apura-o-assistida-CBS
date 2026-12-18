@@ -2,7 +2,7 @@
 
 > **Regra de atualização.** O Build atualiza este arquivo ao fim de cada fatia, só com evidência executada naquela execução (comando e resultado). Scout e Planner propõem mudanças na conversa e não editam. Nunca registre CNPJ, chave de acesso, URL, credencial ou dado fiscal. Mantenha perto de 200 linhas: resuma ou remova entradas antigas do Diário em vez de crescer. Detalhes de cada fatia ficam na SPEC; aqui fica o mapa.
 
-- **Atualizado:** 2026-12-18
+- **Atualizado:** 2026-12-18 (05K)
 - **Commit base:** `ee89155` (anterior à 02F)
 - **Próxima ação:** commit da 02G, 02H e 04E S0–S3 (aguarda autorização); no `cbs-local`, migrations 0018–0020, backfill com paridade zero no status e `CBS_RELATORIOS_LEITURA=paridade` sem divergência antes de `tipado`; depois 04E S4 (saldo líquido).
 
@@ -18,7 +18,7 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 | 02I · integração | planejada | — | — |
 | [04E · motor de indicadores](../specs/SPEC-04E-motor-indicadores.md) | S0–S6 validadas por software; S4–S5 também no navegador (CDP); S7 planejada | S4–S6: vermelho antes (coleta Python, web e `rfbAggregate.db` na ordem de bytes); pytest 1744; persistência 398; web 269; `test:db` 319/319; gates de 2026-12-18; smoke `tipado` e `eav` em `cbs-smoke-04e`; CDP 390/1366/1440 | Paridade no `cbs-local`; S7 (teto de 50 mil na lista e nas outras ordenações, aposentadoria do EAV); vigência recalculada por página (3,3 s com 1 milhão de versões, 06H); aprovação do Fiscal do saldo líquido; troca de `snapshot`, `fatos-rfb` e cobertura ainda no EAV |
 | [05J · relatórios refatorados](../specs/SPEC-05J-relatorios-refatorados.md) | validada por software e no navegador (CDP) | Regressão de ordenação vermelha antes; pytest 1590; web 251/251; gates de 2026-12-17; `smoke_relatorios` em `cbs-rel05j`; inspeção CDP em 390/768/1280/1366/1440/1920 em `cbs-rel05j-ui` | Só 1–2 linhas visíveis na carga em 1366×768; exportação de dado real depende da 06A; aprovação do Fiscal |
-| 05K · créditos e fornecedores | planejada | — | — |
+| [05K · créditos e fornecedores](../specs/SPEC-05K-creditos-fornecedores.md) | S1–S3 e UI validadas por software e no navegador (CDP) | Vermelho antes (coleta Python, import web, rota inexistente); pytest 1771; persistência 401; web 275; `test:db` 326/326; gates de 2026-12-18; smoke `tipado` e `eav` em `cbs-smoke-05k`; CDP 390/768/1366/1440 | Clique em grupo/faixa e Voltar não exercitados no navegador; aprovação do Fiscal das regras (NAO_APROVADA); recolhimentos no `cbs-local`; teto de 50 mil herdado (S7) |
 | 05L · débitos e caixa | planejada | — | — |
 | 06A · segregação por empresa | planejada | — | Pré-condição de dado real em dashboards e exportação; reordenada antes da 05M; rever a dependência atual da 05B |
 | 05M · /dashboards | planejada | — | Depende da 06A |
@@ -68,6 +68,8 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 - **Testes de banco.** Sempre no projeto descartável `cbs-test` (`compose.test.yaml`, tmpfs, porta 55432 em loopback).
 
 ## Diário
+
+- **2026-12-18 · 05K validada por software e no navegador.** Seções da visão Créditos na URL; fornecedor por recolhimento (`niFornecedor` por `chaveDFE`, rota interna `supplier-links` somente leitura, sem migration) com precedência sobre SAP e chave e divergências marcadas; por fornecedor, por idade (`CBS_AGING_FAIXAS`) e evolução no mesmo corte; `somentePositivo`, `grupoFornecedor` e `idadeFaixa` na lista e na exportação; `MOTOR_VERSAO = 05k-s3.1`. Resultados: pytest 1771, persistência 401, web 275, `test:db` 326/326, gates aprovados, smoke `tipado` e `eav` em `cbs-smoke-05k` (derrubado), CDP 390/768/1366/1440 sem rolagem horizontal nem erro de console.
 
 - **2026-12-18 · 04E S4–S6 validadas por software (S4–S5 também no navegador).** Saldo líquido do período na visão Saldo (Σ saldo devedor − Σ saldo credor, mesmos documentos e corte; período inteiro; indisponível só com um feed sem dado; memória de cálculo; `NAO_APROVADA`); `GET /relatorios/posicao` (até 12 PAs no mesmo corte, estoque e movimento nunca somados, sem total); exportação contínua na leitura tipada pela chave, sem teto e com memória limitada (EAV e outras ordenações mantêm o teto até a S7); `/rows` por chave em ordem de bytes. Cenário 05H: 573,00 − 130,00 = 443,00 a pagar nas duas leituras. Resultados: pytest 1744, persistência 398, web 269, `test:db` 319/319, gates aprovados (0 achados em 1104 caminhos), smoke `tipado` e `eav` em `cbs-smoke-04e` (derrubado), CDP 390/1366/1440 sem rolagem horizontal nem erro de console. Página por chave com 1 milhão de versões: 3,3 s (sem otimização; 06H).
 - **2026-12-18 · 04E S0–S3 validadas por software.** Dicionário único de métricas (sem mudança de números); agregação e lista tipadas na persistência com a vigência D7 e conflito por documento; leitura dos relatórios selecionável (`eav` padrão, `tipado`, `paridade`) com 503 `HISTORICO_PENDENTE` e log de paridade só com contagens e IDs. Volume: agregação 486 ms (200 mil versões) e 3.739 ms (1 milhão), sem índice novo. Resultados: pytest 1718, persistência 398, `test:db` 318/318, gates aprovados, smoke `tipado` e `paridade` aprovados em `cbs-smoke-04e` (derrubado).

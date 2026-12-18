@@ -16,6 +16,7 @@ Na 05H (ADR 014 D1) os relatórios liam arquivos sintéticos no formato oficial.
 - **D5 · Sem fallback para arquivo.** Sem lote = 404; persistência indisponível = 503. Os arquivos do cenário ficam como insumo do simulador e dos testes.
 - **D6 · Carga pelo fluxo real.** O simulador ganha o cenário `relatorios` (raízes sintéticas 00123456 e 00999999), que serve os arquivos do cenário trocando só o literal do tíquete; feed sem arquivo = objeto oficial vazio com `geradoEm` fixo. `scripts/carregar_demo_relatorios.py` usa só loopback e Idempotency-Key fixa.
 - **D7 · Parceiro (substitui ADR 014 D7 por diretiva do usuário).** Receita → SAP → emitente da chave, só em ENTRADA, com as guardas da SPEC 05I e motivo explícito na ausência. SAIDA nunca deriva parceiro.
+- **D8 · Fornecedor pelos recolhimentos (SPEC 05K, NAO_APROVADA, revisável).** Na ENTRADA, a precedência passa a ser `niFornecedor` dos recolhimentos vigentes pela `chaveDFE` (lidos do histórico tipado no corte de conhecimento do cabeça) → SAP → emitente da chave (D7, só modelo 55/65). Divergência entre níveis: vale o de maior precedência e as alternativas ficam em `parceiro.divergencias`; divergência dentro de um nível: sem parceiro, com motivo, sem descer de nível. Sem recolhimentos, a saída é a da D7. Validado por software em 2026-12-18 (pytest da SPEC 05K, `rfbSupplierLinks.db.test.mjs` e `smoke_relatorios` em projeto descartável).
 
 ## Consequências
 
