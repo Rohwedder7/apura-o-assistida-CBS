@@ -3,6 +3,7 @@ import { Ban, ChevronRight, CircleAlert, Info, Lock, MapPinOff } from "lucide-re
 import { Button } from "@/components/ui/button";
 import type { ApiError } from "@/lib/api";
 import { PENDING, type PendingId } from "@/lib/capabilities";
+import { NO_COMPANY_TITLE } from "@/lib/permissions";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -69,6 +70,14 @@ export function NotFoundState({ title = "Página não encontrada", children, act
     action={action ?? <Link to="/conciliacoes" className="text-sm font-medium text-brand underline underline-offset-4">Ir para Conciliações</Link>}>
     {children ?? "O endereço não corresponde a nenhuma área do sistema."}
   </StateFrame>;
+}
+
+/** SPEC 06A: usuário sem vínculo com nenhuma raiz. O servidor recusa o resto com 404; aqui só a explicação e a saída. */
+export function NoCompanyState({ children, action, embedded, className }: {
+  children?: ReactNode; action?: ReactNode; embedded?: boolean; className?: string;
+}) {
+  return <StateFrame icon={<Lock size={18} />} title={NO_COMPANY_TITLE} role="status" embedded={embedded} className={className}
+    action={action}>{children}</StateFrame>;
 }
 
 /** Capacidade ainda não construída: rótulo honesto, sem simulação. */

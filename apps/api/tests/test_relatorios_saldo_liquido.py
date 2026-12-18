@@ -376,14 +376,14 @@ class Espia(FontesRelatorio):
 
 
 def test_exportacao_continua_bloqueada_fora_da_demo_antes_de_ler(cliente):
-    # O primeiro usuário registrado é ADMIN: a regra de ambiente real passa e só o bloqueio da 06A responde.
+    # SPEC 06A: com vínculo e sem CBS_EXPORTACAO_REAL=true, só a exportação real desligada responde.
     app.dependency_overrides[get_fontes] = lambda: Espia()
     for ambiente in ("homologacao", "producao"):
         for formato in ("csv", "xlsx"):
             resposta = cliente.call("GET", "/api/v1/relatorios/exportacao", params={
                 "environment": ambiente, "baseCnpj": "00123456", "pa": "2026-08", "visao": "creditos",
                 "formato": formato, "ordenar": "chave"})
-            assert resposta.status_code == 403 and resposta.json()["code"] == "EXPORTACAO_BLOQUEADA_ATE_06A"
+            assert resposta.status_code == 403 and resposta.json()["code"] == "EXPORTACAO_REAL_DESLIGADA"
 
 
 def test_saldo_liquido_e_funcao_pura_reutilizada_pelo_resumo():

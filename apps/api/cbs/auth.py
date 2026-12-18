@@ -80,38 +80,77 @@ class CreateUserIn(NewUserIn):
     role: Role = "OPERADOR"
 
 
+Papel = Literal["OPERACAO", "LEITURA"]
+
+
+class Acesso(BaseModel):
+    """SPEC 06A (ADR 020): vínculo do usuário com uma raiz (8 caracteres) e o papel nela."""
+
+    baseCnpj: str = Field(pattern=r"^[0-9A-Z]{8}$")
+    papel: Papel
+
+
 class UserOut(BaseModel):
     id: str
     email: str
     name: str
     role: Role
     active: bool
+    acessos: list[Acesso] = []
 
 
 def public_user(raw: dict[str, Any]) -> UserOut:
-    return UserOut(**{key: raw[key] for key in UserOut.model_fields})
+    data = {key: raw[key] for key in UserOut.model_fields if key != "acessos"}
+    return UserOut(**data, acessos=raw.get("acessos") or [])
 
 
-def _start_session_cookie(response: Response, token: str) -> None:
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
+
+
+def _loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]", 1)[0] + "]"
+    return name.lower() in LOOPBACK_HOSTS or host.lower() in LOOPBACK_HOSTS
+
+
+def cookie_secure(request: Request) -> bool:
+    """SPEC 06A (ADR 020 D9): Secure com CBS_COOKIE_SECURE=1 ou Host fora do loopback; "0" desliga explicitamente."""
+    configured = os.getenv("CBS_COOKIE_SECURE")
+    if configured == "1":
+        return True
+    if configured == "0":
+        return False
+    return not _loopback(request.headers.get("host"))
+
+
+def _start_session_cookie(request: Request, response: Response, token: str) -> None:
     response.set_cookie(
         COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True, samesite="strict",
-        secure=os.getenv("CBS_COOKIE_SECURE") == "1", path="/",
+        secure=cookie_secure(request), path="/",
     )
 
 
-async def _open_session(store: Persistence, response: Response, user_id: str) -> None:
+async def _open_session(request: Request, store: Persistence, response: Response, user_id: str) -> None:
     token = new_session_token()
     expires = datetime.now(UTC) + timedelta(hours=SESSION_HOURS)
     await store.create_session(user_id, token_digest(token), expires.isoformat())
-    _start_session_cookie(response, token)
+    _start_session_cookie(request, response, token)
 
 
 async def current_user(request: Request, store: Store) -> UserOut:
+    """Sessão + vínculos lidos da persistência uma vez por requisição (a dependência global de cbs.access lê primeiro
+    e guarda em request.state; nada sobrevive à requisição, então revogar vale na seguinte)."""
+    cached = getattr(request.state, "cbs_user", None)
+    if isinstance(cached, UserOut):
+        return cached
     token = request.cookies.get(COOKIE)
     raw = await store.session_user(token_digest(token)) if token else None
     if raw is None:
         raise HTTPException(401, "Sessão ausente ou expirada")
-    return public_user(raw)
+    user = public_user(raw)
+    request.state.cbs_user = user
+    return user
 
 
 async def require_admin(user: Annotated[UserOut, Depends(current_user)]) -> UserOut:
@@ -131,7 +170,7 @@ async def bootstrap(store: Store):
 
 
 @router.post("/auth/register", status_code=201, response_model=UserOut)
-async def register_first_admin(body: NewUserIn, response: Response, store: Store):
+async def register_first_admin(body: NewUserIn, request: Request, response: Response, store: Store):
     """Cria o primeiro administrador. Depois disso, usuários só são criados por um administrador."""
     closed = HTTPException(403, "O cadastro inicial já foi concluído. Peça a um administrador para criar seu acesso.")
     if await store.user_count() > 0:
@@ -143,12 +182,12 @@ async def register_first_admin(body: NewUserIn, response: Response, store: Store
         })
     except Conflict as error:
         raise closed from error
-    await _open_session(store, response, raw["id"])
+    await _open_session(request, store, response, raw["id"])
     return public_user(raw)
 
 
 @router.post("/auth/login", response_model=UserOut)
-async def login(body: LoginIn, response: Response, store: Store):
+async def login(body: LoginIn, request: Request, response: Response, store: Store):
     if limiter.blocked(body.email):
         raise HTTPException(429, "Muitas tentativas. Aguarde alguns minutos e tente novamente.")
     raw = await store.user_by_email(body.email)
@@ -157,7 +196,7 @@ async def login(body: LoginIn, response: Response, store: Store):
         limiter.fail(body.email)
         raise HTTPException(401, "E-mail ou senha incorretos")
     limiter.clear(body.email)
-    await _open_session(store, response, raw["id"])
+    await _open_session(request, store, response, raw["id"])
     return public_user(raw)
 
 

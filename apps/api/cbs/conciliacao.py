@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
+from cbs import access
 from cbs.auth import CurrentUser
 from cbs.batches import Environment, amount_text
 from cbs.conciliacao_runs import (
@@ -282,9 +283,12 @@ def _calcular(body: ConciliacaoIn, correlation: str | None) -> dict[str, Any]:
 
 
 @router.post("", status_code=201, response_model=ExecucaoCriada)
-async def criar(request: Request, response: Response, body: ConciliacaoIn, _user: CurrentUser, store: Store):
+async def criar(request: Request, response: Response, body: ConciliacaoIn, user: CurrentUser, store: Store):
     if body.manifesto.escopo.ambiente != SUPPORTED_ENVIRONMENT:
         return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
+    # SPEC 06A: escopo do manifesto conferido antes do cálculo e da gravação.
+    await access.exigir(request, store, user, body.manifesto.escopo.baseCnpj, body.manifesto.escopo.ambiente,
+                        escrita=True)
     correlation = correlation_of(request)
     command = await run_in_threadpool(_calcular, body, correlation)
     try:

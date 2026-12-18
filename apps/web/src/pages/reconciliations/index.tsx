@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Ban, Search } from "lucide-react";
-import { CapabilityNotice, EmptyState, ErrorState, LoadingState } from "@/components/states";
+import { CapabilityNotice, EmptyState, ErrorState, LoadingState, NoCompanyState } from "@/components/states";
+import { useAuth } from "@/lib/auth";
+import { semEmpresaLiberada } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -34,6 +36,8 @@ function Painel({ children, className }: { children: ReactNode; className?: stri
 const INSET = "px-4 py-5 md:px-6 md:py-6 xl:px-7";
 
 export default function ReconciliationsPage() {
+  const auth = useAuth();
+  const semEmpresa = auth.session.status === "authenticated" && semEmpresaLiberada(auth.session.user);
   const demo = useDemoScope();
   const path = usePath();
   const search = useSearch();
@@ -113,6 +117,7 @@ export default function ReconciliationsPage() {
     <Summary view={demo.data} />
     <div className="grid min-w-0 content-start gap-5 bg-folha px-4 pb-6 md:px-6 xl:px-7 xl:pb-7">
       <ContextStrip context={context}>{searchBox}</ContextStrip>
+      {semEmpresa && <NoCompanyState>A demonstração com dados sintéticos continua disponível; empresas cadastradas e ambientes da Receita só aparecem com acesso liberado.</NoCompanyState>}
       {missingDoc && <Alert tone="warning" bodyClassName="flex items-start justify-between gap-3">
         <span>O documento <code className="font-mono break-all">{missingDoc}</code> não está nesta demonstração. O detalhe foi fechado.</span>
         <Button variant="ghost" size="sm" onClick={() => setMissingDoc(undefined)}>Dispensar</Button>

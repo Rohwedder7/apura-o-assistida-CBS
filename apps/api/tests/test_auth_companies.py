@@ -15,11 +15,21 @@ PASSWORD = "senha-sintetica-123"
 CNPJ = "11.222.333/0001-81"
 
 
+# SPEC 06A: raízes sintéticas que a suíte anterior à 06A lê em ambientes reais. Sem `estrito`, todo usuário do fake
+# tem OPERACAO nelas e nas raízes das empresas cadastradas (o comportamento antigo de "toda sessão lê tudo"); os testes
+# de acesso (test_acesso_empresa.py) ligam `estrito` e declaram os vínculos um a um.
+ACESSOS_PADRAO = ("00123456", "00999999", "99900001", "99900002", "SIMCICLO", "12345678")
+
+
 class FakeStore(Persistence):
     """Persistência em memória com a mesma semântica de conflitos do serviço Prisma."""
 
-    def __init__(self) -> None:
+    def __init__(self, estrito: bool = False) -> None:
         super().__init__("http://fake", "fake")
+        self.estrito = estrito
+        self.vinculos: dict[str, dict[str, str]] = {}
+        self.auditoria: list[dict[str, Any]] = []
+        self.auditoria_fora = False
         self.users: dict[str, dict[str, Any]] = {}
         self.sessions: dict[str, str] = {}
         self.companies: dict[str, dict[str, Any]] = {}
@@ -35,12 +45,23 @@ class FakeStore(Persistence):
         self._check()
         return len(self.users)
 
+    def acessos(self, user_id: str) -> list[dict[str, str]]:
+        if not self.estrito:
+            raizes = {*ACESSOS_PADRAO, *(c["cnpj"][:8] for c in self.companies.values())}
+            padrao = {raiz: "OPERACAO" for raiz in raizes}
+            return [{"baseCnpj": r, "papel": p} for r, p in sorted({**padrao, **self.vinculos.get(user_id, {})}.items())]
+        return [{"baseCnpj": r, "papel": p} for r, p in sorted(self.vinculos.get(user_id, {}).items())]
+
+    def _public(self, user: dict[str, Any]) -> dict[str, Any]:
+        return {**{k: v for k, v in user.items() if k != "passwordHash"}, "acessos": self.acessos(user["id"])}
+
     async def list_users(self):
-        return [{k: v for k, v in u.items() if k != "passwordHash"} for u in self.users.values()]
+        return [self._public(u) for u in self.users.values()]
 
     async def user_by_email(self, email):
         self._check()
-        return next((u for u in self.users.values() if u["email"] == email), None)
+        user = next((u for u in self.users.values() if u["email"] == email), None)
+        return None if user is None else {**user, "acessos": self.acessos(user["id"])}
 
     async def create_user(self, data):
         self._check()
@@ -57,7 +78,7 @@ class FakeStore(Persistence):
 
     async def session_user(self, token_hash):
         user = self.users.get(self.sessions.get(token_hash, ""))
-        return {k: v for k, v in user.items() if k != "passwordHash"} if user else None
+        return self._public(user) if user else None
 
     async def delete_session(self, token_hash):
         self.sessions.pop(token_hash, None)
@@ -66,12 +87,47 @@ class FakeStore(Persistence):
         return [{**c, "activeKeys": sum(1 for k in self.keys.values() if k["companyId"] == c["id"] and not k["revokedAt"])}
                 for c in self.companies.values()]
 
-    async def create_company(self, cnpj, legal_name):
+    async def create_company(self, cnpj, legal_name, grant_to_user_id=None):
         if any(c["cnpj"] == cnpj for c in self.companies.values()):
             raise Conflict("CNPJ_EXISTS")
         company = {"id": str(uuid.uuid4()), "cnpj": cnpj, "legalName": legal_name, "createdAt": datetime.now(UTC).isoformat()}
         self.companies[company["id"]] = company
+        if grant_to_user_id is not None:
+            self.vinculos.setdefault(grant_to_user_id, {}).setdefault(cnpj[:8], "OPERACAO")
         return {**company, "activeKeys": 0}
+
+    # ---- SPEC 06A: vínculos e trilha (mesma semântica do serviço: raiz sem empresa = 422, usuário inexistente = 404)
+
+    async def list_access(self):
+        raizes: dict[str, list[str]] = {}
+        for company in self.companies.values():
+            raizes.setdefault(company["cnpj"][:8], []).append(company["legalName"])
+        return {"empresas": [{"baseCnpj": r, "razoes": sorted(n)} for r, n in sorted(raizes.items())],
+                "vinculos": [{"userId": u, "baseCnpj": r, "papel": p, "grantedAt": datetime.now(UTC).isoformat()}
+                             for u, roots in self.vinculos.items() for r, p in sorted(roots.items())]}
+
+    async def set_access(self, user_id, base_cnpj, papel, actor_user_id):
+        from cbs.persistence import Rejected
+
+        if user_id not in self.users:
+            raise NotFound()
+        if not any(c["cnpj"][:8] == base_cnpj for c in self.companies.values()):
+            raise Rejected("ROOT_WITHOUT_COMPANY")
+        if self.vinculos.get(user_id, {}).get(base_cnpj) != papel:
+            self.vinculos.setdefault(user_id, {})[base_cnpj] = papel
+            self.auditoria.append({"userId": actor_user_id, "acao": "CONCESSAO", "baseCnpj": base_cnpj,
+                                   "alvoUserId": user_id, "papel": papel})
+        return {"userId": user_id, "baseCnpj": base_cnpj, "papel": papel, "grantedAt": datetime.now(UTC).isoformat()}
+
+    async def revoke_access(self, user_id, base_cnpj, actor_user_id):
+        if self.vinculos.get(user_id, {}).pop(base_cnpj, None) is not None:
+            self.auditoria.append({"userId": actor_user_id, "acao": "REVOGACAO", "baseCnpj": base_cnpj,
+                                   "alvoUserId": user_id, "papel": None})
+
+    async def access_audit(self, event, correlation_id=None):
+        if self.auditoria_fora:
+            raise PersistenceError("auditoria fora")
+        self.auditoria.append({**event, "correlationId": correlation_id})
 
     async def list_api_keys(self, company_id):
         if company_id not in self.companies:

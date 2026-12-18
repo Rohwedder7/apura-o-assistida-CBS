@@ -17,7 +17,7 @@ export function ExportMenu({ state, permitida, motivo }: { state: RelState; perm
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const controller = useRef<AbortController | null>(null);
-  // SPEC 05L: visões sem exportação (Caixa, APIs) desabilitam com o motivo próprio; o bloqueio da 06A continua.
+  // SPEC 05L: visões sem exportação (Caixa, APIs) desabilitam com o motivo próprio; a exportação real desligada (06A) também.
   const blocked = permitida === false || motivo !== undefined;
   const blockedText = motivo ?? EXPORT_BLOCKED_TEXT;
 
@@ -64,7 +64,7 @@ export function ExportMenu({ state, permitida, motivo }: { state: RelState; perm
           {exporting && <p role="status" className="m-0 text-[13px]">Gerando o arquivo no servidor…</p>}
           {status.kind === "done" && <Alert tone="success">Arquivo gerado: <span className="font-mono">{status.filename}</span>.</Alert>}
         </div>
-        {status.kind === "error" && (status.error.code === "EXPORTACAO_BLOQUEADA_ATE_06A"
+        {status.kind === "error" && (status.error.code === "EXPORTACAO_REAL_DESLIGADA"
           ? <Alert tone="warning">{EXPORT_BLOCKED_TEXT}</Alert>
           : <ErrorState {...erroRelatorio(status.error, status.error.code === "EXPORTACAO_ACIMA_DO_LIMITE" ? "Recorte acima do limite de exportação" : "Não foi possível exportar")} />)}
       </div>

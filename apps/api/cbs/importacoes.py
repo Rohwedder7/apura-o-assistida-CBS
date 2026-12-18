@@ -11,7 +11,7 @@ e corpo estrito {versaoPrevia, baseVersao, modo, controles, abrangencia}: a API 
 controles exatos (linhas aptas e totais por competência e métrica) e abrangência; a persistência TypeScript executa a
 promoção numa transação com locks, replay idempotente, base otimista (baseVersao) e complemento disjunto.
 
-Fora deste escopo (pendente): autorização por empresa (06A), layout SAP real, verificação de abrangência por filial e
+Autorização por empresa (06A, ADR 020): escopo conferido antes do bruto. Fora deste escopo (pendente): layout SAP real, verificação de abrangência por filial e
 aprovação fiscal. Nenhuma resposta expõe rawRef, caminho, opções internas, nome do arquivo ou a Idempotency-Key; erros
 saem pelo envelope de /api/v1/ com códigos do catálogo de cbs.jobs.
 """
@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from cbs import access
 from cbs.auth import CurrentUser
 from cbs.batches import Environment
 from cbs.envelope import correlation_of, error_response
@@ -233,7 +234,7 @@ async def _read_parts(request: Request) -> tuple[UploadFile, str]:
 
 @router.post("", status_code=202, response_model=ImportacaoCriada)
 async def importar(
-    request: Request, _user: CurrentUser, store: Store,
+    request: Request, user: CurrentUser, store: Store,
     raw_store: Annotated[SapRawStore, Depends(get_sap_raw_store)],
 ):
     if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
@@ -259,6 +260,8 @@ async def importar(
         return error_response(request, 422, "CONTEXTO_INVALIDO")
     if context.environment != SUPPORTED_ENVIRONMENT:
         return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
+    # SPEC 06A: escopo do contexto conferido antes de gravar o bruto no volume privado.
+    await access.exigir(request, store, user, context.baseCnpj, context.environment, escrita=True)
     try:
         fmt = detect_format(filename, data, LIMITS)
         options = context.options(fmt)

@@ -76,6 +76,6 @@ export default function SystemPage() {
       </div>
     </Panel>
     <PendingList title="Capacidades ainda não disponíveis" collapsible
-      ids={["motor", "exportacao", "origem", "tratativas", "importacaoSap", "sincronizacao", "perfis", "acessoEmpresa", "edicaoUsuario", "edicaoEmpresa", "auditoria"]} />
+      ids={["motor", "exportacao", "origem", "tratativas", "importacaoSap", "sincronizacao", "perfis", "edicaoUsuario", "edicaoEmpresa", "auditoria"]} />
   </SettingsLayout>;
 }

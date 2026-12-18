@@ -1,11 +1,12 @@
 /**
  * Conveniência de interface: esconde o que o perfil não usa. O FastAPI continua sendo a autoridade (403).
- * Só existem os dois perfis locais; a matriz corporativa de quatro perfis chega na SPEC 06A.
+ * Só existem os dois perfis locais. SPEC 06A: o escopo vem do vínculo por raiz (`user.acessos`), conferido pelo servidor a
+ * cada requisição; o perfil continua decidindo o que é administrativo.
  */
 export type Role = "ADMIN" | "OPERADOR";
 export const CAPABILITIES = [
   "fiscal.view", "companies.view", "companies.create", "apiKeys.manage", "users.manage", "system.view", "rfbConfig.manage",
-  "rfbHistory.manage",
+  "rfbHistory.manage", "access.manage",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -20,6 +21,8 @@ export const CAPABILITY_LABEL: Record<Capability, string> = {
   "rfbConfig.manage": "Configurar a conexão com a Receita",
   // SPEC 02H: recarga do histórico tipado a partir dos arquivos já guardados (o servidor também recusa OPERADOR com 403).
   "rfbHistory.manage": "Recarregar o histórico dos arquivos da Receita",
+  // SPEC 06A: conceder e revogar vínculos por raiz (o servidor também recusa OPERADOR com 403).
+  "access.manage": "Gerenciar o acesso dos usuários às empresas",
 };
 
 const GRANTS: Record<Role, ReadonlySet<Capability>> = {
@@ -30,3 +33,10 @@ const GRANTS: Record<Role, ReadonlySet<Capability>> = {
 export function can(role: Role, capability: Capability): boolean {
   return GRANTS[role].has(capability);
 }
+
+/** SPEC 06A: sem nenhum vínculo, as áreas fiscais mostram "Nenhuma empresa liberada" (a demonstração continua aberta). */
+export function semEmpresaLiberada(user: { acessos?: readonly unknown[] } | undefined): boolean {
+  return !user?.acessos?.length;
+}
+
+export const NO_COMPANY_TITLE = "Nenhuma empresa liberada. Peça acesso a um administrador.";

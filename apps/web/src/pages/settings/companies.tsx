@@ -56,7 +56,7 @@ export default function CompaniesPage() {
         </Table>
       </div>}
     </Panel>
-    <PendingList ids={["edicaoEmpresa", "acessoEmpresa"]} />
+    <PendingList ids={["edicaoEmpresa"]} />
   </SettingsLayout>;
 }
 

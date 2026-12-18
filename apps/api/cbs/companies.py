@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+from cbs import access
 from cbs.auth import AdminUser, CurrentUser
 from cbs.persistence import Conflict, NotFound, Persistence, get_persistence
 from cbs.security import normalize_cnpj, valid_cnpj
@@ -55,14 +56,17 @@ class ApiKeyOut(BaseModel):
 
 
 @router.get("", response_model=list[CompanyOut])
-async def list_companies(_user: CurrentUser, store: Store):
-    return await store.list_companies()
+async def list_companies(user: CurrentUser, store: Store):
+    """SPEC 06A: só as empresas cujas raízes têm vínculo com o usuário (ADMIN inclusive)."""
+    return [company for company in await store.list_companies()
+            if access.papel(user, str(company.get("cnpj", ""))[:8]) is not None]
 
 
 @router.post("", status_code=201, response_model=CompanyOut)
-async def create_company(body: CompanyIn, _admin: AdminUser, store: Store):
+async def create_company(body: CompanyIn, admin: AdminUser, store: Store):
+    """SPEC 06A (ADR 020 D8): quem cria recebe OPERACAO na raiz, na mesma transação da empresa."""
     try:
-        return await store.create_company(body.cnpj, body.legalName)
+        return await store.create_company(body.cnpj, body.legalName, grant_to_user_id=admin.id)
     except Conflict as error:
         raise HTTPException(409, "Já existe uma empresa com este CNPJ") from error
 

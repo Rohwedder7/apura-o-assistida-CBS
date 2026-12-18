@@ -353,8 +353,9 @@ ERROR_MESSAGES: dict[str, str] = {
         "Há arquivos da Receita deste período ainda sem histórico tipado. Recarregue o histórico em Receita e tente "
         "novamente."),
     # SPEC 05J · exportação dos relatórios.
-    "EXPORTACAO_BLOQUEADA_ATE_06A": (
-        "Exportação de dados reais liberada somente após o controle de acesso por empresa (06A)."),
+    # SPEC 06A: exportação real exige vínculo, auditoria e a liberação da instalação (CBS_EXPORTACAO_REAL=true).
+    "EXPORTACAO_REAL_DESLIGADA": "A exportação de dados reais está desligada nesta instalação.",
+    "RAIZ_SEM_EMPRESA": "Não há empresa cadastrada com esta raiz de CNPJ.",
     "EXPORTACAO_ACIMA_DO_LIMITE": (
         "O recorte tem mais documentos do que o limite de exportação. Aplique filtros e exporte novamente."),
     # SPEC 06D · cofre de credenciais e consulta real em produção.

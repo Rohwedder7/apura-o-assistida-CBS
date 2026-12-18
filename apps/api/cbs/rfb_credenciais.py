@@ -467,6 +467,10 @@ async def solicitar_consulta(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     key = _idempotency(idempotency_key)
+    # SPEC 06A: empresa do corpo exige vínculo OPERACAO antes de qualquer criação.
+    from cbs import access
+
+    await access.exigir_empresa(request, store, admin, body.companyId, escrita=True)
     guard = await _guard_real(request, store, body.companyId, body.confirmacaoRaiz, body.versaoConfiguracao)
     if isinstance(guard, JSONResponse):
         return guard

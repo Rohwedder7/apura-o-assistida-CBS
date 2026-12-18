@@ -6,7 +6,9 @@ Pela borda nginx e com dados sintéticos: carga pelo fluxo real (scripts/carrega
 worker -> /source-batches); /api/v1/relatorios/* lê do banco (SPEC 06E: procedência exibida "Simulador (demonstração)" no ambiente
 demo, lote por feed, cobertura persistida); totais do cenário iguais aos da 05H; escopo sem dados = 404; /relatorios serve a SPA; no banco, todo
 SourceBatch tem procedencia RECEITA_FEDERAL. SPEC 05J: ordenação no servidor estável entre páginas, rodapé = indicador,
-exportação CSV/XLSX com o mesmo conjunto (BOM, `;`, no-store, nosniff, nome sem CNPJ) e ambiente real bloqueado (403).
+exportação CSV/XLSX com o mesmo conjunto (BOM, `;`, no-store, nosniff, nome sem CNPJ) e ambiente real recusado.
+SPEC 06A: ambiente real sem vínculo = 404; depois de cadastrar a empresa (quem cadastra recebe OPERACAO), exportação real
+desligada = 403 EXPORTACAO_REAL_DESLIGADA; detalhe e exportações gravados em AccessAudit (contagem pelo banco).
 SPEC 04E: saldo líquido do período na visão saldo (573,00 − 130,00 = 443,00, com memória de cálculo e NAO_APROVADA),
 posição por competência no mesmo corte (sem total) e, na leitura tipada, exportação contínua pela chave igual à lista.
 SPEC 05K: recolhimentos carregados pelo fluxo real identificam o fornecedor (precedência recolhimento -> SAP -> chave,
@@ -108,9 +110,11 @@ def verificar_05j(cliente, params: dict) -> None:
     check([linha[indice] for linha in linhas[1:]] == [item["chave"] for item in inteira["itens"]], "ordem ou chave alterada")
     status, _cab, xlsx = baixar(cliente, {**params, "visao": "creditos", "formato": "xlsx"})
     check(status == 200 and zipfile.is_zipfile(io.BytesIO(xlsx)), f"exportação xlsx: {status}")
-    status, _cab, bloqueado = baixar(cliente, {**params, "environment": "homologacao", "visao": "creditos", "formato": "csv"})
-    check(status == 403 and b"EXPORTACAO_BLOQUEADA_ATE_06A" in bloqueado, f"exportação real não bloqueada: {status}")
-    print(f"exportação: csv {len(linhas) - 1} linha(s) na ordem da tela, xlsx válido, ambiente real 403 EXPORTACAO_BLOQUEADA_ATE_06A")
+    # SPEC 06A: 00999999 nunca é cadastrada pelo smoke (00123456 é, em verificar_06a; reexecução continua válida).
+    status, _cab, bloqueado = baixar(cliente, {**params, "environment": "homologacao", "baseCnpj": "00999999",
+                                               "visao": "creditos", "formato": "csv"})
+    check(status == 404 and b"NOT_FOUND" in bloqueado, f"exportação real sem vínculo não recusada: {status}")
+    print(f"exportação: csv {len(linhas) - 1} linha(s) na ordem da tela, xlsx válido, ambiente real sem vínculo 404")
 
 
 def verificar_04e(cliente, params: dict, leitura: str) -> None:
@@ -145,11 +149,11 @@ def verificar_04e(cliente, params: dict, leitura: str) -> None:
           "exportação pela chave diferente da lista")
     status, _cab, xlsx = baixar(cliente, {**params, "visao": "saldo", "formato": "xlsx"})
     check(status == 200 and zipfile.is_zipfile(io.BytesIO(xlsx)), f"exportação xlsx (sem ordenação): {status}")
-    status, _cab, bloqueado = baixar(cliente, {**params, "environment": "producao", "visao": "saldo", "formato": "csv",
-                                                "ordenar": "chave"})
-    check(status == 403 and b"EXPORTACAO_BLOQUEADA_ATE_06A" in bloqueado, f"exportação real por chave: {status}")
+    status, _cab, bloqueado = baixar(cliente, {**params, "environment": "producao", "baseCnpj": "00999999",
+                                                "visao": "saldo", "formato": "csv", "ordenar": "chave"})
+    check(status == 404 and b"NOT_FOUND" in bloqueado, f"exportação real por chave sem vínculo: {status}")
     print(f"04E: saldo líquido 443,00 (a pagar, NAO_APROVADA); posição {len(linhas)} PA(s) no mesmo corte, sem total;"
-          f" exportação por chave = lista ({len(conc_linhas) - 1} linhas, leitura {leitura}); real 403")
+          f" exportação por chave = lista ({len(conc_linhas) - 1} linhas, leitura {leitura}); real sem vínculo 404")
 
 
 def _soma(valores) -> str:
@@ -317,6 +321,37 @@ def run(base: str, project: str, leitura: str = "eav") -> None:
     total, receita = contagem.split("|")
     check(int(total) >= 4 and total == receita, "lotes sem procedência RECEITA_FEDERAL")
     print(f"banco: {total} lote(s) do cenário, todos RECEITA_FEDERAL")
+    verificar_06a(cliente, params, project)
+
+
+def cnpj_sintetico(raiz: str) -> str:
+    digits = [int(char) for char in raiz + "0001"]
+    for weights in ([5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2], [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]):
+        rest = sum(d * w for d, w in zip(digits, weights, strict=True)) % 11
+        digits.append(0 if rest < 2 else 11 - rest)
+    return "".join(map(str, digits))
+
+
+def verificar_06a(cliente, params: dict, project: str) -> None:
+    """Quem cadastra a empresa recebe OPERACAO; com vínculo, a exportação real responde 403 desligada (padrão)."""
+    status, _ = cliente.chamar("POST", "/api/companies", {"cnpj": cnpj_sintetico(params["baseCnpj"]),
+                                                          "legalName": "Empresa sintética do smoke"})
+    check(status in (201, 409), f"cadastro da empresa sintética: {status}")
+    status, me = cliente.chamar("GET", "/api/auth/me")
+    check(status == 200 and {"baseCnpj": params["baseCnpj"], "papel": "OPERACAO"} in me["acessos"], "sem vínculo após cadastrar")
+    for ambiente in ("homologacao", "producao"):
+        status, _cab, corpo = baixar(cliente, {**params, "environment": ambiente, "visao": "creditos", "formato": "csv"})
+        check(status == 403 and b"EXPORTACAO_REAL_DESLIGADA" in corpo, f"exportação real com vínculo ({ambiente}): {status}")
+    status, outra = cliente.chamar("GET", "/api/v1/relatorios/resumo",
+                                   params={**params, "environment": "homologacao", "baseCnpj": "00999999", "visao": "creditos"})
+    check(status == 404 and (outra or {}).get("code") == "NOT_FOUND", f"raiz sem vínculo em homologação: {status}")
+    trilha = psql(project, """SELECT count(*) FILTER (WHERE "acao" = 'DETALHE') || '|' ||
+        count(*) FILTER (WHERE "acao" = 'EXPORTACAO') || '|' || count(*) FILTER (WHERE "acao" = 'CONCESSAO') || '|' ||
+        count(*) FILTER (WHERE "acao" = 'NEGACAO_ESCOPO') FROM "AccessAudit" """)
+    detalhes, exportacoes, concessoes, negacoes = map(int, trilha.split("|"))
+    check(detalhes >= 1 and exportacoes >= 1 and concessoes >= 1 and negacoes >= 1, f"trilha incompleta: {trilha}")
+    print(f"06A: vínculo OPERACAO ao cadastrar; exportação real 403 EXPORTACAO_REAL_DESLIGADA; raiz alheia 404; trilha"
+          f" {detalhes} detalhe(s), {exportacoes} exportação(ões), {concessoes} concessão(ões), {negacoes} negação(ões)")
 
 
 def main() -> int:

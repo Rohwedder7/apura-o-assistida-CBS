@@ -129,7 +129,7 @@ def _retry_after(next_eligible_at: datetime | None) -> dict[str, str]:
 
 @router.post("", status_code=202, response_model=SincronizacaoCriada)
 async def solicitar(
-    request: Request, body: SincronizacaoIn, _user: CurrentUser, store: Store,
+    request: Request, body: SincronizacaoIn, user: CurrentUser, store: Store,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     if idempotency_key is None or not IDEMPOTENCY_KEY.fullmatch(idempotency_key):
@@ -139,6 +139,10 @@ async def solicitar(
     if not RFB_BASE_CNPJ.fullmatch(body.baseCnpj):
         # SPEC 02D (D11): o `ni` do arquivo oficial é numérico; raiz alfanumérica nunca abre consulta na Receita.
         raise ValidationFailure("RAIZ_NAO_SUPORTADA_RFB")
+    # SPEC 06A: escopo (404/403) antes de RAIZ_DE_EMPRESA_CADASTRADA e de qualquer gravação.
+    from cbs import access
+
+    await access.exigir(request, store, user, body.baseCnpj, body.environment, escrita=True)
     if await registered_real_root(store, body.baseCnpj):
         raise ValidationFailure("RAIZ_DE_EMPRESA_CADASTRADA")
     correlation = correlation_of(request)

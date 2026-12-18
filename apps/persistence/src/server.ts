@@ -140,6 +140,11 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         WHERE conrelid = '"Job"'::regclass AND conname = 'Job_kind_check'
           AND pg_get_constraintdef(oid) LIKE '%RFB_BACKFILL%' AND pg_get_constraintdef(oid) LIKE '%RFB_REPROCESS%'`;
       if (kinds?.n !== 1) throw new Error("migration 202612200002 ausente");
+      // SPEC 06A: vínculos por raiz e trilha de acesso (migration 202612210001).
+      await prisma.userCompanyAccess.findFirst({ select: { userId: true, baseCnpj: true, papel: true, grantedAt: true } });
+      await prisma.accessAudit.findFirst({
+        select: { id: true, acao: true, baseCnpj: true, recurso: true, resultado: true, alvoUserId: true, papel: true },
+      });
       return { status: "ready" };
     } catch {
       return reply.code(503).send({ status: "unavailable" });

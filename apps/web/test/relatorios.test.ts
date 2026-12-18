@@ -342,7 +342,7 @@ test("05J: textos de semAtributo, página além do total, cobertura resumida e b
   assert.equal(isPageBeyondTotal({ pagina: 3, totalPaginas: 2, total: 30 }), true);
   assert.equal(isPageBeyondTotal({ pagina: 1, totalPaginas: 1, total: 0 }), false);
   assert.deepEqual(coberturaResumo(contexto as never), { receita: "INCOMPLETA", sap: "INCOMPLETA" });
-  assert.match(EXPORT_BLOCKED_TEXT, /06A/);
+  assert.match(EXPORT_BLOCKED_TEXT, /desligada/); // SPEC 06A: exportação real desligada por padrão
 });
 
 test("05J: schema da lista exige ordenação e totais por operação com dinheiro decimal", () => {

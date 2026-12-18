@@ -19,10 +19,18 @@ def get(path: str) -> httpx.Response:
 
 
 def test_demo_dashboard_has_exact_amounts():
-    user = auth.UserOut(id="u", email="op@exemplo.test", name="Operador", role="OPERADOR", active=True)
-    app.dependency_overrides[auth.current_user] = lambda: user
+    # SPEC 06A: a política central lê a sessão pela persistência (fake), então o teste abre uma sessão de verdade.
+    from test_auth_companies import Client, FakeStore, register
+
+    from cbs.persistence import get_persistence
+
+    fake = FakeStore()
+    app.dependency_overrides[get_persistence] = lambda: fake
+    auth.limiter.failures.clear()
     try:
-        body = get("/api/demo/dashboard").json()
+        client = Client()
+        assert register(client).status_code == 201
+        body = client.call("GET", "/api/demo/dashboard").json()
     finally:
         app.dependency_overrides.clear()
     assert body["ambiente"] == "demo"

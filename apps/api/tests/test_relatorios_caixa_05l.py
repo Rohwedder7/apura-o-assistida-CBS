@@ -145,7 +145,7 @@ def test_caixa_falha_da_persistencia_503_e_sem_dado_em_log(cliente, caplog):  # 
         assert proibido not in caplog.text, proibido
 
 
-def test_caixa_sem_sessao_401_e_real_so_admin(cliente):  # noqa: F811
+def test_caixa_sem_sessao_401_e_real_exige_vinculo(cliente):  # noqa: F811
     anonimo = Client()
     resposta = anonimo.call("GET", f"{BASE}/caixa/pagamentos", params={"environment": "demo", "baseCnpj": "00123456",
                                                                         "pa": "2026-08"})
@@ -154,6 +154,7 @@ def test_caixa_sem_sessao_401_e_real_so_admin(cliente):  # noqa: F811
         assert anonimo.call("GET", f"{BASE}{rota}", params={"environment": "demo", "baseCnpj": "00123456",
                                                              "pa": "2026-08"}).status_code == 401
     assert "darf-lines" not in cliente.store.banco.chamadas and "feeds" not in cliente.store.banco.chamadas
+    cliente.store.estrito = True  # SPEC 06A: vínculos declarados um a um
     created = cliente.call("POST", "/api/users", json={"name": "Operadora Sintética", "email": "op05l@exemplo.test",
                                                         "password": "senha-sintetica-123", "role": "OPERADOR"})
     assert created.status_code == 201, created.text
@@ -162,7 +163,7 @@ def test_caixa_sem_sessao_401_e_real_so_admin(cliente):  # noqa: F811
                                                           "password": "senha-sintetica-123"}).status_code == 200
     for rota in ("/caixa/pagamentos", "/apis", "/debitos/composicao"):
         envelope(operador.call("GET", f"{BASE}{rota}", params={"environment": "homologacao", "baseCnpj": "00123456",
-                                                                "pa": "2026-08"}), 403, "FORBIDDEN")
+                                                                "pa": "2026-08"}), 404, "NOT_FOUND")
     assert operador.call("GET", f"{BASE}/caixa/pagamentos", params={
         "environment": "demo", "baseCnpj": "00123456", "pa": "2026-08"}).status_code == 200
 

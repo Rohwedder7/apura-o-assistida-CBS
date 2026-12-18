@@ -484,7 +484,9 @@ def test_ambiente_real_sem_lotes_e_404_e_desconhecido_e_422(real, monkeypatch):
     envelope(get(real, "/resumo", visao="creditos", environment="qas"), 422, "INVALID")
 
 
-def test_ambiente_real_exige_admin(real):
+def test_ambiente_real_exige_vinculo_e_nao_perfil(real):
+    """SPEC 06A: o perfil ADMIN deixou de ser a regra; quem tem vínculo com a raiz lê o ambiente real."""
+    real.store.estrito = True
     created = real.call("POST", "/api/users", json={"name": "Operadora Sintética", "email": "op@exemplo.test",
                                                      "password": "senha-sintetica-123", "role": "OPERADOR"})
     assert created.status_code == 201, created.text
@@ -492,9 +494,15 @@ def test_ambiente_real_exige_admin(real):
     login = operator.call("POST", "/api/auth/login", json={"email": "op@exemplo.test",
                                                            "password": "senha-sintetica-123"})
     assert login.status_code == 200, login.text
-    envelope(get(operator, "/resumo", visao="creditos", environment="homologacao"), 403, "FORBIDDEN")
+    envelope(get(operator, "/resumo", visao="creditos", environment="homologacao"), 404, "NOT_FOUND")
     ambientes = ok(operator.call("GET", f"{BASE}/ambientes"))
     assert [a["environment"] for a in ambientes["ambientes"]] == ["demo"]
+    real.store.vinculos[created.json()["id"]] = {"00123456": "LEITURA"}
+    assert get(operator, "/resumo", visao="creditos", environment="homologacao").status_code == 200
+    ambientes = ok(operator.call("GET", f"{BASE}/ambientes"))
+    assert [a["environment"] for a in ambientes["ambientes"]] == ["demo", "homologacao"]
+    escopos = ok(operator.call("GET", f"{BASE}/escopos", params={"environment": "homologacao"}))
+    assert [m["baseCnpj"] for m in escopos["matrizes"]] == ["00123456"], "sem a raiz alheia 00999999"
 
 
 def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
@@ -503,7 +511,7 @@ def test_ambientes_lista_demo_e_o_real_ativo_com_lotes(real, monkeypatch):
         {"environment": "demo", "rotulo": "Demonstração", "fonte": "Simulador",
          "exportacao": {"permitida": True, "motivo": None}},
         {"environment": "homologacao", "rotulo": "Produção Restrita (QAS)", "fonte": "Receita Federal",
-         "exportacao": {"permitida": False, "motivo": "EXPORTACAO_BLOQUEADA_ATE_06A"}},
+         "exportacao": {"permitida": False, "motivo": "EXPORTACAO_REAL_DESLIGADA"}},
     ]}
     async def producao(_store):
         return "producao"
@@ -650,28 +658,30 @@ class FonteEspia(FontesRelatorio):
         return {"00123456": ["2026-08"]}
 
 
-def test_05j_exportacao_real_bloqueada_antes_de_ler_inclusive_admin(real):
+def test_05j_exportacao_real_desligada_antes_de_ler_inclusive_admin(real):
+    """SPEC 06A: sem CBS_EXPORTACAO_REAL=true, 403 EXPORTACAO_REAL_DESLIGADA antes de ler (mesmo com vínculo)."""
     espia = FonteEspia()
     app.dependency_overrides[get_fontes] = lambda: espia
     for formato in ("csv", "xlsx"):
         dado = envelope(exportar(real, visao="creditos", formato=formato, environment="homologacao"), 403,
-                        "EXPORTACAO_BLOQUEADA_ATE_06A")
-        assert "06A" in dado["message"]
+                        "EXPORTACAO_REAL_DESLIGADA")
+        assert "desligada" in dado["message"]
     envelope(exportar(real, visao="creditos", formato="csv", environment="producao"), 403,
-             "EXPORTACAO_BLOQUEADA_ATE_06A")
+             "EXPORTACAO_REAL_DESLIGADA")
     assert espia.lidas == 0
 
 
-def test_05j_exportacao_sem_sessao_401_e_operador_em_real_403(real):
+def test_05j_exportacao_sem_sessao_401_e_operador_sem_vinculo_404(real):
     anonimo = Client()
     envelope(exportar(anonimo, visao="creditos", formato="csv"), 401, "UNAUTHENTICATED")
+    real.store.estrito = True
     created = real.call("POST", "/api/users", json={"name": "Operadora Sintética", "email": "op2@exemplo.test",
                                                      "password": "senha-sintetica-123", "role": "OPERADOR"})
     assert created.status_code == 201, created.text
     operador = Client()
     assert operador.call("POST", "/api/auth/login", json={"email": "op2@exemplo.test",
                                                          "password": "senha-sintetica-123"}).status_code == 200
-    envelope(exportar(operador, visao="creditos", formato="csv", environment="homologacao"), 403, "FORBIDDEN")
+    envelope(exportar(operador, visao="creditos", formato="csv", environment="homologacao"), 404, "NOT_FOUND")
 
 
 def test_05j_exportacao_fonte_indisponivel_503_sem_arquivo(client):

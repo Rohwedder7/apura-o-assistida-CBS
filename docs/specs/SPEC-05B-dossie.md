@@ -29,6 +29,6 @@ POST /api/v1/exportacoes fixa run, filtros e escopo. GET /api/v1/exportacoes/{id
 
 Jornada operacional integral em ambiente sintético e dossiê verificável para qualificação.
 
-**Próximas entregas que usam este resultado.** [06A · Segregar matrizes, perfis e credenciais](SPEC-06A-acessos.md).
+**Próximas entregas que usam este resultado.** A [06A · Segregar matrizes, perfis e credenciais](SPEC-06A-acessos.md) deixou de depender desta entrega (passa a depender de 05E e 05J); a exportação do run, quando implementada, herda a política de acesso por empresa da 06A ([ADR 020](../decisions/020-acesso-por-empresa.md)).
 
 **Consultar ao implementar.** [Contratos da aplicação, dados e motor](referencias/contratos-do-projeto.md) · [Testes e gates](referencias/aceite-e-operacao.md)

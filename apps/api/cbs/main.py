@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from cbs import (
+    access,
+    acessos,
     auth,
     cobertura,
     companies,
@@ -66,7 +68,8 @@ configure_logging()
 relatorios_fontes.modo_leitura()
 # SPEC 05K: CBS_AGING_FAIXAS inválida (não crescente, zero, texto) impede o boot.
 relatorios_creditos.limites_idade()
-app = FastAPI(title="Apuração Assistida CBS", version="0.1.0")
+# SPEC 06A (ADR 020): política central de acesso como dependência global (tabela -> sessão -> perfil -> escopo).
+app = FastAPI(title="Apuração Assistida CBS", version="0.1.0", dependencies=[Depends(access.autorizar)])
 app.include_router(auth.router)
 app.include_router(companies.router)
 app.include_router(sincronizacoes.router)
@@ -84,6 +87,7 @@ app.include_router(rfb_eventos.router)
 app.include_router(rfb_auditoria.router)
 app.include_router(rfb_monitoramento.router)
 app.include_router(historico_rfb_api.router)
+app.include_router(acessos.router)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MESSAGES = {
@@ -126,6 +130,14 @@ async def raw_store_unavailable(request: Request, _error: RawStoreError):
     if is_v1(request.url.path):
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
     return JSONResponse({"detail": "Serviço temporariamente indisponível. Tente novamente."}, status_code=503)
+
+
+@app.exception_handler(access.AcessoNegado)
+async def acesso_negado(request: Request, error: access.AcessoNegado):
+    """SPEC 06A: 403 de perfil/escrita e 404 de escopo (idêntico ao inexistente) da política central."""
+    if is_v1(request.url.path):
+        return error_response(request, error.status, error.code)
+    return JSONResponse({"detail": error.detail}, status_code=error.status)
 
 
 @app.exception_handler(StarletteHTTPException)

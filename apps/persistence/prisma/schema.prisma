@@ -665,6 +665,42 @@ model User {
   sessions     Session[]
   rfbCredentials RfbCredential[]
   rfbConfigVersions RfbConfigVersion[]
+  /// SPEC 06A (ADR 020): vínculos por raiz; lidos com a sessão a cada requisição (sem cache).
+  companyAccess UserCompanyAccess[]
+}
+
+/// SPEC 06A (ADR 020). Vínculo do usuário com uma raiz (8 caracteres): OPERACAO ou LEITURA (CHECKs no banco).
+/// grantedByUserId é só referência (sem FK), como os atores de RfbEvent.
+model UserCompanyAccess {
+  userId          String   @db.Uuid
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  baseCnpj        String   @db.VarChar(8)
+  papel           String   @db.VarChar(16)
+  grantedByUserId String?  @db.Uuid
+  grantedAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([userId, baseCnpj])
+  @@index([baseCnpj])
+}
+
+/// SPEC 06A (ADR 020 D6). Trilha de acesso append-only (gatilho no banco). recurso = modelo da rota, nunca chave,
+/// CNPJ completo ou filtro. Sem FK: userId e alvoUserId são só referências.
+model AccessAudit {
+  id            Int      @id @default(autoincrement())
+  ocorridoEm    DateTime @default(now()) @db.Timestamptz(6)
+  userId        String   @db.Uuid
+  acao          String   @db.VarChar(24)
+  environment   String?  @db.VarChar(16)
+  baseCnpj      String   @db.VarChar(8)
+  recurso       String?  @db.VarChar(160)
+  formato       String?  @db.VarChar(8)
+  resultado     String   @db.VarChar(16)
+  correlationId String   @db.VarChar(64)
+  alvoUserId    String?  @db.Uuid
+  papel         String?  @db.VarChar(16)
+
+  @@index([baseCnpj, id])
+  @@index([userId, id])
 }
 
 model Session {

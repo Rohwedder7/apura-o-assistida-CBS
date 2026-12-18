@@ -1,10 +1,10 @@
 """Rotas públicas de relatórios (SPEC 05H/05I, ADR 014/015): GET /api/v1/relatorios/{escopos,resumo,documentos[/{docId}]}.
 
 Somente leitura, sessão obrigatória, envelope v1. Ambientes: `demo` (simulador + SAP sintético) e, SPEC 06E, os
-ambientes reais (`homologacao` = Produção Restrita/QAS, `producao`) só para ADMIN, com a Receita do banco e o lado SAP
+ambientes reais (`homologacao` = Produção Restrita/QAS, `producao`) para quem tem vínculo com a raiz (SPEC 06A), com a Receita do banco e o lado SAP
 "não disponível" (sem SAP sintético, sem misturar com a demonstração). É leitura do que já foi gravado: não depende do
 modo real nem do ambiente ativo e nunca chama a Receita. `GET /ambientes` é o seletor: demonstração sempre e cada
-ambiente real que já tem lotes (só para ADMIN). A Receita vem do BANCO, gravada pelo fluxo real
+ambiente real que já tem lotes de alguma raiz vinculada ao usuário (SPEC 06A). A Receita vem do BANCO, gravada pelo fluxo real
 de sincronização (simulador ou Receita -> worker -> /source-batches) e lida pela persistência, com a procedência
 "Receita Federal" persistida; nunca de arquivo. O SAP segue do cenário sintético `fixtures/relatorios` (`sap-rel-1`),
 que também declara o corte do lado SAP. Nenhuma escrita e nenhuma chamada à Receita. Toda resposta traz
@@ -13,7 +13,8 @@ RELATORIO_ESCOPO_SEM_DADOS; fonte ilegível ou persistência indisponível = 503
 Logs: só resultado, contagem e latência (nunca CNPJ, chave, valor ou hash).
 
 SPEC 05J: `/documentos` ordena (`ordenar`, `direcao`) e devolve os totais do rodapé; filtros novos em todas as rotas
-(`filtros_query`); `GET /exportacao` (CSV/XLSX) só na demonstração até a 06A, bloqueada antes de ler dados.
+(`filtros_query`); `GET /exportacao` (CSV/XLSX). SPEC 06A: fora da demonstração exige vínculo (404), a liberação
+`CBS_EXPORTACAO_REAL=true` (403 EXPORTACAO_REAL_DESLIGADA antes de ler dados) e auditoria gravada (503 sem arquivo).
 
 SPEC 05K: `GET /creditos/fornecedores`, `/creditos/idade` e `/creditos/evolucao` (visão Créditos), filtros
 `somentePositivo`, `grupoFornecedor` e `idadeFaixa`, e a identificação do fornecedor pelos recolhimentos (vínculos lidos
@@ -26,6 +27,7 @@ chave (ou sem ordenação escolhida) segue o cursor da lista tipada, sem teto de
 Atenção (pendência para dados reais): chave e parceiro trafegam na query e aparecem em logs de acesso.
 """
 import logging
+import os
 import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -37,6 +39,7 @@ from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 
+from cbs import access
 from cbs.auth import CurrentUser, UserOut
 from cbs.batches import Environment
 from cbs.coverage import iso_z
@@ -181,6 +184,7 @@ def get_fontes(store: Annotated[Persistence, Depends(get_persistence)]) -> Fonte
 
 
 Fontes = Annotated[FontesRelatorio, Depends(get_fontes)]
+Store = Annotated[Persistence, Depends(get_persistence)]
 EnvironmentQuery = Annotated[Environment, Query()]
 BaseCnpjQuery = Annotated[str, Query(alias="baseCnpj", pattern=r"^[0-9A-Z]{8}$")]
 PaQuery = Annotated[str, Query(pattern=PA_PATTERN)]
@@ -259,13 +263,11 @@ AMBIENTES_REAIS = ("homologacao", "producao")
 
 
 def _ambiente(environment: str, user: UserOut) -> None:
-    """`demo` para todos; ambientes reais só para ADMIN (risco aceito da 06D até a 06A)."""
-    if environment == SUPPORTED_ENVIRONMENT:
+    """SPEC 06A: o escopo (vínculo por raiz) já foi conferido pela política central; aqui só o ambiente suportado.
+    Qualquer vinculado lê dado real (o perfil ADMIN deixou de ser a regra)."""
+    if environment == SUPPORTED_ENVIRONMENT or environment in AMBIENTES_REAIS:
         return
-    if environment not in AMBIENTES_REAIS:
-        raise ValidationFailure("AMBIENTE_NAO_SUPORTADO")
-    if user.role != "ADMIN":
-        raise PermissionError
+    raise ValidationFailure("AMBIENTE_NAO_SUPORTADO")
 
 
 def _log(resultado: str, inicio: float, documentos_: int = 0) -> None:
@@ -275,10 +277,7 @@ def _log(resultado: str, inicio: float, documentos_: int = 0) -> None:
 
 async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
                     user: UserOut) -> Relatorio | Any:
-    try:
-        _ambiente(ambiente, user)
-    except PermissionError:
-        return error_response(request, 403, "FORBIDDEN")
+    _ambiente(ambiente, user)
     correlation_of(request)
     inicio = time.monotonic()
     try:
@@ -298,41 +297,46 @@ async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, p
 
 
 @router.get("/ambientes")
-async def ambientes(request: Request, user: CurrentUser, fontes: Fontes):
-    """Seletor: demonstração sempre; cada ambiente real só para ADMIN e só quando já tem lotes gravados."""
+async def ambientes(request: Request, user: CurrentUser, fontes: Fontes, store: Store):
+    """Seletor: demonstração sempre; cada ambiente real só quando já tem lotes de alguma raiz vinculada ao usuário."""
     correlation_of(request)
     lista = [AMBIENTE_DEMO]
-    if user.role == "ADMIN":
+    if user.acessos:
         try:
-            lista.extend([real for real in AMBIENTES_REAIS if await fontes.escopos(real)])
+            for real in AMBIENTES_REAIS:
+                if await access.visiveis(store, user, real, list(await fontes.escopos(real))):
+                    lista.append(real)
         except FonteIndisponivel:
             return error_response(request, 503, "SERVICE_UNAVAILABLE")
     return {"ambientes": [{"environment": item, "rotulo": ROTULO_AMBIENTE[item], "fonte": FONTE_AMBIENTE[item],
                            "exportacao": _exportacao(item)} for item in lista]}
 
 
-EXPORTACAO_BLOQUEADA = "EXPORTACAO_BLOQUEADA_ATE_06A"
+EXPORTACAO_DESLIGADA = "EXPORTACAO_REAL_DESLIGADA"
+
+
+def exportacao_real_ligada() -> bool:
+    """SPEC 06A (ADR 020 D7): exportação de ambiente real só com CBS_EXPORTACAO_REAL=true (padrão desligada)."""
+    return os.getenv("CBS_EXPORTACAO_REAL") == "true"
 
 
 def _exportacao(ambiente: str) -> dict[str, Any]:
-    """SPEC 05J: só a demonstração exporta até a 06A (controle de acesso por empresa)."""
-    if ambiente == AMBIENTE_DEMO:
+    if ambiente == AMBIENTE_DEMO or exportacao_real_ligada():
         return {"permitida": True, "motivo": None}
-    return {"permitida": False, "motivo": EXPORTACAO_BLOQUEADA}
+    return {"permitida": False, "motivo": EXPORTACAO_DESLIGADA}
 
 
 @router.get("/escopos")
-async def escopos(request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery):
-    try:
-        _ambiente(environment, user)
-    except PermissionError:
-        return error_response(request, 403, "FORBIDDEN")
+async def escopos(request: Request, user: CurrentUser, fontes: Fontes, store: Store, environment: EnvironmentQuery):
+    _ambiente(environment, user)
     correlation_of(request)
     try:
         mapa = await fontes.escopos(environment)
     except FonteIndisponivel:
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
-    return {"matrizes": [{"baseCnpj": base, "pas": pas} for base, pas in sorted(mapa.items())]}
+    # SPEC 06A: só as raízes que o usuário leria (vínculo; na demonstração, também as abertas).
+    permitidas = set(await access.visiveis(store, user, environment, list(mapa)))
+    return {"matrizes": [{"baseCnpj": base, "pas": pas} for base, pas in sorted(mapa.items()) if base in permitidas]}
 
 
 @router.get("/resumo")
@@ -373,10 +377,7 @@ async def posicao_rota(
     pa_ate: Annotated[str, Query(alias="paAte", pattern=PA_PATTERN)],
 ):
     """SPEC 04E · S5: posição por competência (estoque e movimento por PA, mesmo corte, sem total)."""
-    try:
-        _ambiente(environment, user)
-    except PermissionError:
-        return error_response(request, 403, "FORBIDDEN")
+    _ambiente(environment, user)
     meses = (int(pa_ate[:4]) - int(pa_de[:4])) * 12 + int(pa_ate[5:]) - int(pa_de[5:]) + 1
     if not 1 <= meses <= MAX_PAS_POSICAO:  # intervalo invertido ou acima de 12 PAs de calendário
         raise ValidationFailure("INVALID")
@@ -447,10 +448,7 @@ async def evolucao_rota(
     pa_ate: Annotated[str, Query(alias="paAte", pattern=PA_PATTERN)],
 ):
     """Até 12 PAs no mesmo corte (mesma leitura da posição por competência), sem total entre PAs."""
-    try:
-        _ambiente(environment, user)
-    except PermissionError:
-        return error_response(request, 403, "FORBIDDEN")
+    _ambiente(environment, user)
     meses = (int(pa_ate[:4]) - int(pa_de[:4])) * 12 + int(pa_ate[5:]) - int(pa_de[5:]) + 1
     if not 1 <= meses <= MAX_PAS_POSICAO:
         raise ValidationFailure("INVALID")
@@ -485,24 +483,22 @@ def _log_exportacao(resultado: str, formato: str, inicio: float, documentos_: in
 
 @router.get("/exportacao")
 async def exportacao_rota(
-    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
-    pa: PaQuery, visao: VisaoQuery, filtros: FiltrosQuery, formato: Annotated[Literal["csv", "xlsx"], Query()],
+    request: Request, user: CurrentUser, fontes: Fontes, store: Store, environment: EnvironmentQuery,
+    base_cnpj: BaseCnpjQuery, pa: PaQuery, visao: VisaoQuery, filtros: FiltrosQuery,
+    formato: Annotated[Literal["csv", "xlsx"], Query()],
     indicador: IndicadorQuery = None, ordenar: OrdenarQuery = None, direcao: DirecaoQuery = "asc",
 ):
-    """SPEC 05J · F3: sessão (401) -> regra de ambiente real só ADMIN (403) -> fora da demonstração, 403
-    EXPORTACAO_BLOQUEADA_ATE_06A ANTES de ler qualquer dado (inclusive ADMIN) -> mesmo conjunto da tela, inteiro."""
+    """SPEC 05J · F3 + 06A: sessão (401) -> escopo da raiz (404, política central) -> fora da demonstração, 403
+    EXPORTACAO_REAL_DESLIGADA sem CBS_EXPORTACAO_REAL=true ANTES de ler dados -> mesmo conjunto da tela, inteiro ->
+    auditoria gravada antes de entregar (falha = 503 sem arquivo)."""
     inicio = time.monotonic()
-    try:
-        _ambiente(environment, user)
-    except PermissionError:
-        _log_exportacao("PROIBIDO", formato, inicio)
-        return error_response(request, 403, "FORBIDDEN")
-    if environment != AMBIENTE_DEMO:
-        _log_exportacao("BLOQUEADA_ATE_06A", formato, inicio)
-        return error_response(request, 403, EXPORTACAO_BLOQUEADA)
+    _ambiente(environment, user)
+    if environment != AMBIENTE_DEMO and not exportacao_real_ligada():
+        _log_exportacao("REAL_DESLIGADA", formato, inicio)
+        return error_response(request, 403, EXPORTACAO_DESLIGADA)
     if fontes.exporta_continuo(ordenar):
         return await _exportacao_continua(request, fontes, base_cnpj, pa, environment, visao, filtros, indicador,
-                                          ordenar, direcao, formato, inicio)
+                                          ordenar, direcao, formato, inicio, store, user)
     relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         _log_exportacao("SEM_RELATORIO", formato, inicio)
@@ -517,6 +513,10 @@ async def exportacao_rota(
         return error_response(request, 422, "EXPORTACAO_ACIMA_DO_LIMITE")
     except Exception:  # noqa: BLE001 - falha ao montar o arquivo: nunca entregar arquivo parcial
         _log_exportacao("FALHA_ARQUIVO", formato, inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    if not await access.auditar(request, store, user, "EXPORTACAO", base_cnpj, environment, formato=formato,
+                                obrigatoria=True):
+        _log_exportacao("AUDITORIA_INDISPONIVEL", formato, inicio)
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
     _log_exportacao("OK", formato, inicio, quantidade)
     media_type, extensao = FORMATOS[formato]
@@ -538,7 +538,7 @@ def _blocos(arquivo: Any, tamanho: int = 64 * 1024):
 
 async def _exportacao_continua(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
                                visao: str, filtros: Filtros, indicador: str | None, ordenar: str | None,
-                               direcao: str, formato: str, inicio: float):
+                               direcao: str, formato: str, inicio: float, store: Persistence, user: UserOut):
     """SPEC 04E · S6: filtros validados antes de ler; arquivo inteiro em temporário e só então entregue (nunca parcial)."""
     try:
         indicador_da_visao(visao, indicador, validar_filtros(visao, filtros))
@@ -560,6 +560,11 @@ async def _exportacao_continua(request: Request, fontes: FontesRelatorio, base_c
     except Exception:  # noqa: BLE001 - leitura, conferência ou arquivo: nunca entregar arquivo parcial
         _log_exportacao("FALHA_ARQUIVO", formato, inicio)
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    if not await access.auditar(request, store, user, "EXPORTACAO", base_cnpj, ambiente, formato=formato,
+                                obrigatoria=True):
+        arquivo.close()
+        _log_exportacao("AUDITORIA_INDISPONIVEL", formato, inicio)
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
     _log_exportacao("OK_CONTINUA", formato, inicio, quantidade)
     media_type, extensao = FORMATOS[formato]
     return StreamingResponse(_blocos(arquivo), media_type=media_type, headers={
@@ -571,8 +576,8 @@ async def _exportacao_continua(request: Request, fontes: FontesRelatorio, base_c
 
 @router.get("/documentos/{doc_id}")
 async def detalhe_rota(
-    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
-    pa: PaQuery, doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")],
+    request: Request, user: CurrentUser, fontes: Fontes, store: Store, environment: EnvironmentQuery,
+    base_cnpj: BaseCnpjQuery, pa: PaQuery, doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")],
 ):
     relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
@@ -580,6 +585,9 @@ async def detalhe_rota(
     data = detalhe(relatorio, doc_id)
     if data is None:
         return error_response(request, 404, "RELATORIO_DOCUMENTO_NAO_ENCONTRADO")
+    # SPEC 06A: detalhe só sai com a trilha gravada (falha = 503 sem dado).
+    if not await access.auditar(request, store, user, "DETALHE", base_cnpj, environment, obrigatoria=True):
+        return error_response(request, 503, "SERVICE_UNAVAILABLE")
     return data
 
 
@@ -610,10 +618,7 @@ async def caixa_rota(
 ):
     """Linhas de composição de DARF vigentes de UMA perspectiva (nunca somadas com a outra nem com o débito extinto).
     Lê o histórico tipado em qualquer CBS_RELATORIOS_LEITURA: lote do feed sem histórico = 503 HISTORICO_PENDENTE."""
-    try:
-        _ambiente(environment, user)
-    except PermissionError:
-        return error_response(request, 403, "FORBIDDEN")
+    _ambiente(environment, user)
     try:
         de_, ate_ = intervalo(base, pa, de, ate)
     except FiltroInvalido:
@@ -662,10 +667,7 @@ async def apis_rota(request: Request, user: CurrentUser, fontes: Fontes, environ
                     base_cnpj: BaseCnpjQuery):
     """Estado atual dos quatro feeds: cobertura, última consulta, última ingestão, lotes, histórico pendente e desvios.
     Sem tíquete, NI, sha ou URL; não altera nem substitui /rfb/monitoramento."""
-    try:
-        _ambiente(environment, user)
-    except PermissionError:
-        return error_response(request, 403, "FORBIDDEN")
+    _ambiente(environment, user)
     correlation_of(request)
     inicio = time.monotonic()
     try:
@@ -680,8 +682,8 @@ async def apis_rota(request: Request, user: CurrentUser, fontes: Fontes, environ
 
 @router.get("/documentos/{doc_id}/historico")
 async def historico_rota(
-    request: Request, user: CurrentUser, fontes: Fontes, environment: EnvironmentQuery, base_cnpj: BaseCnpjQuery,
-    pa: PaQuery, doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")],
+    request: Request, user: CurrentUser, fontes: Fontes, store: Store, environment: EnvironmentQuery,
+    base_cnpj: BaseCnpjQuery, pa: PaQuery, doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")],
 ):
     """Versões vigente e anteriores do documento na Receita, no corte de conhecimento do cabeça. Lê o histórico tipado
     em qualquer leitura: lote do feed sem histórico = 503 HISTORICO_PENDENTE."""
@@ -714,6 +716,7 @@ async def historico_rota(
         _log("FONTE_INDISPONIVEL", inicio)
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
     _log("OK", inicio, len(itens))
+    await access.auditar(request, store, user, "HISTORICO", base_cnpj, environment)  # melhor esforço (ADR 020 D6)
     return {"docId": doc.doc_id, "operacao": doc.operacao, "chave": doc.chave,
             "contexto": {**_contexto_leitura(environment, base_cnpj), "pa": pa,
                          "corteConhecimento": None if corte is None else iso_z(corte)},

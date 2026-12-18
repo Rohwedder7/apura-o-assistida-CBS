@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from cbs import access
 from cbs.auth import AdminUser
 from cbs.batches import Environment
 from cbs.envelope import correlation_of, error_response
@@ -59,8 +60,9 @@ class StatusOut(HistoryStatus):
 
 
 @router.post("/backfill", response_model=BackfillOut)
-async def backfill(request: Request, body: ScopeIn, _admin: AdminUser, store: Store):
+async def backfill(request: Request, body: ScopeIn, admin: AdminUser, store: Store):
     correlation_of(request)
+    await access.exigir(request, store, admin, body.baseCnpj, body.environment, escrita=True)
     created = await store.rfb_history_backfill_jobs(body.environment, body.baseCnpj)
     out = BackfillOut(
         jobs=[JobBackfill(jobId=job.jobId, loteId=job.batchId, criado=job.created) for job in created.jobs],
@@ -81,8 +83,9 @@ async def status(
 
 
 @router.post("/reprocessamentos", response_model=ReprocessamentoOut)
-async def reprocessar(request: Request, body: ReprocessamentoIn, _admin: AdminUser, store: Store):
+async def reprocessar(request: Request, body: ReprocessamentoIn, admin: AdminUser, store: Store):
     correlation_of(request)
+    await access.exigir(request, store, admin, body.baseCnpj, body.environment, escrita=True)
     schemas = {feed: OfficialCatalog.schema_version(feed) for feed in FEEDS}
     try:
         job = await store.rfb_history_reprocess_job(body.environment, body.baseCnpj, body.jobId, schemas)

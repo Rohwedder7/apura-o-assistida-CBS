@@ -85,10 +85,22 @@ export async function api<T>(
 
 export const roleSchema = z.enum(["ADMIN", "OPERADOR"]);
 export const roleLabel = { ADMIN: "Administrador", OPERADOR: "Operador" } as const;
+/** SPEC 06A: vínculo por raiz (8 caracteres) e papel. O servidor decide o acesso; a tela só reflete. */
+export const papelSchema = z.enum(["OPERACAO", "LEITURA"]);
+export type Papel = z.infer<typeof papelSchema>;
+export const papelLabel: Record<Papel, string> = { OPERACAO: "Operação", LEITURA: "Leitura" };
+export const acessoSchema = z.object({ baseCnpj: z.string().regex(/^[0-9A-Z]{8}$/), papel: papelSchema });
 export const userSchema = z.object({
   id: z.string(), email: z.string(), name: z.string(), role: roleSchema, active: z.boolean(),
+  acessos: z.array(acessoSchema).default([]),
 });
 export type User = z.infer<typeof userSchema>;
+
+export const acessosSchema = z.object({
+  empresas: z.array(z.object({ baseCnpj: z.string(), razoes: z.array(z.string()) })),
+  vinculos: z.array(z.object({ userId: z.string(), baseCnpj: z.string(), papel: papelSchema, concedidoEm: z.string() })),
+});
+export type Acessos = z.infer<typeof acessosSchema>;
 
 export const companySchema = z.object({
   id: z.string(), cnpj: z.string(), legalName: z.string(), createdAt: z.string(), activeKeys: z.number().int(),

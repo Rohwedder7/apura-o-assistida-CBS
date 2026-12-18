@@ -393,14 +393,14 @@ def test_api_negativos_sem_eco_e_sem_dado_em_log(cliente, caplog):  # noqa: F811
         assert proibido not in texto, proibido
 
 
-def test_api_ambiente_real_so_admin_e_exportacao_bloqueada(cliente):  # noqa: F811
+def test_api_ambiente_real_com_vinculo_e_exportacao_desligada(cliente):  # noqa: F811
     resposta = cliente.call("GET", f"{BASE_URL}/fornecedores", params={
         "environment": "homologacao", "baseCnpj": "00123456", "pa": "2026-08"})
-    assert resposta.status_code in (200, 404)  # ADMIN lê (sem lotes reais = 404)
+    assert resposta.status_code in (200, 404)  # vinculado lê (sem lotes reais = 404)
     exportacao = cliente.call("GET", "/api/v1/relatorios/exportacao", params={
         "environment": "homologacao", "baseCnpj": "00123456", "pa": "2026-08", "visao": "creditos", "formato": "csv",
         "grupoFornecedor": FORNECEDOR_C})
-    assert exportacao.status_code == 403 and exportacao.json()["code"] == "EXPORTACAO_BLOQUEADA_ATE_06A"
+    assert exportacao.status_code == 403 and exportacao.json()["code"] == "EXPORTACAO_REAL_DESLIGADA"
 
 
 def test_api_sem_sessao_401(cliente):  # noqa: F811

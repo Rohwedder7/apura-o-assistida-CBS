@@ -121,7 +121,7 @@ Um raio por papel; não misture. Sombra de elevação `--elevation` (`shadow-ele
 | Paginação em círculos | `Pager`, `PageStep` (`first`/`prev`/`next`), `PageList`, `PageNumber`, `PageGap`; números por `pageItems` (`lib/pagination.ts`) | `components/ui/pagination.tsx` |
 | Gráfico (rosca e ponte) | `chart.tsx` sobre Recharts, carregado sob demanda, sempre com valores em texto ao lado | `components/ui/chart.tsx`, `pages/reconciliations/` |
 | Situação de conciliação | `StatusBadge`, `StatusRule`, `STATUS_STYLE` | `components/status-badge.tsx` |
-| Estados | `LoadingState`, `EmptyState`, `ErrorState`, `RestrictedState`, `NotFoundState`, `CapabilityNotice`, `PendingList` | `components/states.tsx` |
+| Estados | `LoadingState`, `EmptyState`, `ErrorState`, `RestrictedState`, `NotFoundState`, `NoCompanyState` (06A: "Nenhuma empresa liberada", cadeado + texto), `CapabilityNotice`, `PendingList` | `components/states.tsx` |
 | Cabeçalho de página | `PageHeader` | `components/page-header.tsx` |
 | Demonstração (selo sólido) | `DemoBadge` | `components/demo-mark.tsx` |
 | Card do painel de análise (sombra, sem borda) | `AnalysisCard` | `pages/reconciliations/analysis-card.tsx` |
@@ -133,6 +133,7 @@ Um raio por papel; não misture. Sombra de elevação `--elevation` (`shadow-ele
 | Drawer lateral em `<dialog>` nativo (05J: `showModal()`, `shadow-elev`, Esc/botão/Voltar fecham, foco devolvido ao gatilho) | `Drawer`, `DocumentDrawer` | `pages/reports/detail-drawer.tsx` |
 | Chips removíveis dos filtros aplicados (05J) | `FilterChips` | `pages/reports/filter-chips.tsx` |
 | Diálogo de colunas (05J: mostrar/ocultar, subir/descer por botão, "Restaurar padrão") | `ColumnSettings` | `pages/reports/column-settings.tsx` |
+| Acesso por empresa do usuário (06A: `<dialog>` nativo via `Modal`, uma linha por raiz com `Select` Sem acesso/Leitura/Operação, salva só o que mudou) | `AccessDialog` | `pages/settings/access-dialog.tsx` |
 | Visão Caixa (05L: perspectiva Pagamentos/Recolhimentos, barra própria de filtros, tabela com DARF fixo ≥1280 px, cartões abaixo, selo "Não fecha") | `CaixaSection`, `NaoFechaBadge` | `pages/reports/caixa.tsx` |
 | Visão APIs (05L: quatro feeds, tabela ≥1280 px e cartões abaixo; "Sem consulta") | `ApisSection` | `pages/reports/apis.tsx` |
 | Composição dos débitos por origem e modelo (05L: tabela ≥1280 px, `<dl>` abaixo) | `ComposicaoSection` | `pages/reports/composicao.tsx` |

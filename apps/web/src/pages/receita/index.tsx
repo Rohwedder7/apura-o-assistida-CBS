@@ -3,7 +3,9 @@ import { Check, CircleDot, CircleHelp, Clock, FlaskConical, ShieldAlert, X } fro
 import { z } from "zod";
 import { ConfirmRootDialog } from "@/components/confirm-root-dialog";
 import { PageHeader } from "@/components/page-header";
-import { EmptyState, ErrorState, LoadingState } from "@/components/states";
+import { EmptyState, ErrorState, LoadingState, NoCompanyState } from "@/components/states";
+import { useAuth } from "@/lib/auth";
+import { semEmpresaLiberada } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge, type BadgeTone, Panel } from "@/components/ui/card";
 import { Field, Label, Select } from "@/components/ui/input";
@@ -25,6 +27,8 @@ const PHASE_ICON = { andamento: CircleDot, sucesso: Check, falha: X, incerta: Ci
 const asApiError = (failure: unknown) => failure instanceof ApiError ? failure : new ApiError(0, "Falha inesperada. Tente novamente.");
 
 export default function ReceitaProducaoPage() {
+  const auth = useAuth();
+  const semEmpresa = auth.session.status === "authenticated" && semEmpresaLiberada(auth.session.user);
   const status = useResource((signal) => fetchStatus(signal), []);
   const companies = useResource((signal) => api("GET", "/companies", z.array(companySchema), undefined, signal), []);
   const [companyId, setCompanyId] = useState<string>();
@@ -42,7 +46,12 @@ export default function ReceitaProducaoPage() {
       <ModeStatus resource={status} />
       {companies.loading && !companies.data && <LoadingState label="Carregando empresas" />}
       {companies.error && <ErrorState error={companies.error} onRetry={companies.retry} />}
-      {companies.data && companies.data.length === 0 && <EmptyState title="Nenhuma empresa cadastrada"
+      {/* SPEC 06A: a lista já vem filtrada pelos vínculos; sem nenhum vínculo, a explicação é a falta de acesso. */}
+      {companies.data && companies.data.length === 0 && semEmpresa && <NoCompanyState
+        action={<Link to="/configuracoes/empresas" className="text-sm font-medium text-brand underline underline-offset-4">Ver empresas</Link>}>
+        As consultas à Receita só ficam disponíveis para as empresas liberadas a você. Ao cadastrar uma empresa, quem cadastra recebe o acesso de Operação.
+      </NoCompanyState>}
+      {companies.data && companies.data.length === 0 && !semEmpresa && <EmptyState title="Nenhuma empresa cadastrada"
         action={<Link to="/configuracoes/empresas" className="text-sm font-medium text-brand underline underline-offset-4">Cadastrar empresa</Link>}>
         Cadastre a empresa e a credencial da Receita antes de consultar.
       </EmptyState>}

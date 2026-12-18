@@ -2,7 +2,9 @@ import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { ChevronRight, FlaskConical, ShieldAlert } from "lucide-react";
 import { DemoBadge } from "@/components/demo-mark";
 import { PageHeader } from "@/components/page-header";
-import { EmptyState, ErrorState, LoadingState, RestrictedState } from "@/components/states";
+import { EmptyState, ErrorState, LoadingState, NoCompanyState, RestrictedState } from "@/components/states";
+import { useAuth } from "@/lib/auth";
+import { semEmpresaLiberada } from "@/lib/permissions";
 import { Badge } from "@/components/ui/card";
 import { detailFocusPlan } from "@/lib/conciliacoes";
 import { formatPa } from "@/lib/demo";
@@ -49,6 +51,7 @@ const focusById = (id: string) => window.requestAnimationFrame(() => document.ge
 const findTrigger = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-detail-trigger="${CSS.escape(id)}"]`))
   .find((element) => element.offsetParent !== null);
 export default function ReportsPage() {
+  const auth = useAuth();
   const search = useSearch();
   const { state, canonical } = parseRelSearch(search);
   const go = (next: RelState, replace = false) => navigate(`${PATH}${buildRelSearch(next)}`, replace);
@@ -125,6 +128,7 @@ export default function ReportsPage() {
   };
   const changePage = (pagina: number) => { go(pageState(state, pagina)); focusById(DOCS_HEADING); };
 
+  const semEmpresa = auth.session.status === "authenticated" && semEmpresaLiberada(auth.session.user);
   const escopoVazio = resumo.error?.status === 404 && resumo.error.code === "RELATORIO_ESCOPO_SEM_DADOS";
   const proibido = resumo.error?.status === 403;
 
@@ -138,6 +142,7 @@ export default function ReportsPage() {
         ? "Créditos, débitos, saldo, conciliação Receita × SAP, caixa e APIs, calculados pela aplicação (evidência de software, não aprovação fiscal)."
         : `Créditos, débitos e saldo por documento com os lotes da Receita Federal (${AMBIENTE_REL_LABEL[state.ambiente]}); SAP não disponível neste ambiente.`} />
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      {semEmpresa && <NoCompanyState>A demonstração com dados sintéticos continua disponível; empresas cadastradas e ambientes da Receita só aparecem com acesso liberado.</NoCompanyState>}
       {mostrarSeletor && <Segmented label="Ambiente" items={opcoes.map((opcao) => {
         const next = changeAmbienteState(state, opcao.environment);
         return { key: opcao.environment, href: `${PATH}${buildRelSearch(next)}`, current: state.ambiente === opcao.environment, onGo: () => go(next),

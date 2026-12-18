@@ -697,7 +697,8 @@ export const fetchDocumentos = (state: RelState, signal?: AbortSignal) =>
   api("GET", documentosPath(state), documentosSchema, undefined, signal);
 export const exportRelatorio = (state: RelState, formato: "csv" | "xlsx", signal?: AbortSignal) =>
   download(exportacaoPath(state, formato), `relatorio-${state.visao}-${state.pa}.${formato}`, signal);
-export const EXPORT_BLOCKED_TEXT = "Exportação de dados reais liberada somente após o controle de acesso por empresa (06A).";
+/** SPEC 06A: exportação real exige vínculo, auditoria e a liberação da instalação (CBS_EXPORTACAO_REAL, padrão desligada). */
+export const EXPORT_BLOCKED_TEXT = "A exportação de dados reais está desligada nesta instalação.";
 export const fetchDetalhe = (state: RelState, doc: string, signal?: AbortSignal) =>
   api("GET", detalhePath(state, doc), detalheSchema, undefined, signal);
 

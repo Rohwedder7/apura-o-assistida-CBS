@@ -37,4 +37,4 @@ A ordem da tabela acima agrupa por fase. A ordem de execução segue o [índice 
 
 O registro de aceite é validado por `harness/check_acceptance.py` dentro do preflight. Um AT só pode ser marcado `implementado` ou `validado` quando aponta para um arquivo de teste existente no repositório que cita o ID do AT. Enquanto todos estiverem `pendente`, a verificação é informativa.
 
-Decisões de arquitetura: [ADR 001 · fronteiras](../decisions/001-fronteiras.md) e [ADR 002 · cobertura](../decisions/002-cobertura.md). Estado revisado: [STATE](../memory/STATE.md).
+Decisões de arquitetura: [ADR 001 · fronteiras](../decisions/001-fronteiras.md), [ADR 002 · cobertura](../decisions/002-cobertura.md) e [ADR 020 · acesso por empresa](../decisions/020-acesso-por-empresa.md) (a 06A depende de 05E e 05J, não mais da 05B). Estado revisado: [STATE](../memory/STATE.md).

@@ -1,9 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "./generated/client.js";
+import { accessSelect, grantOnCreate, registerAccessRoutes, withAcessos } from "./access.js";
 import { registerBatchRoutes } from "./batches.js";
 import { registerCoverageRoutes } from "./coverage.js";
 import { registerHistoricoJobRoutes } from "./historicoJobs.js";
-import { registerJobRoutes } from "./jobs.js";
+import { correlationOf, registerJobRoutes } from "./jobs.js";
 import { registerReconciliationRoutes } from "./reconciliation.js";
 import { registerRfbAggregateRoutes } from "./rfbAggregate.js";
 import { registerRfbConfigRoutes } from "./rfbConfig.js";
@@ -38,15 +39,20 @@ export function registerRoutes(
 
   server.get(`${base}/users/count`, async () => ({ count: await prisma.user.count() }));
 
+  // SPEC 06A: usuários, sessão e login trazem os vínculos (`acessos`) lidos a cada chamada, sem cache.
   server.get(`${base}/users`, async () => ({
-    users: await prisma.user.findMany({ select: publicUser, orderBy: { createdAt: "asc" } }),
+    users: (await prisma.user.findMany({
+      select: { ...publicUser, companyAccess: accessSelect }, orderBy: { createdAt: "asc" },
+    })).map(withAcessos),
   }));
 
   server.get<{ Params: { email: string } }>(`${base}/users/by-email/:email`, {
     schema: { params: { type: "object", required: ["email"], properties: { email: { type: "string", maxLength: 254 } } } },
   }, async (request, reply) => {
-    const user = await prisma.user.findUnique({ where: { email: request.params.email } });
-    return user ?? reply.code(404).send({ code: "NOT_FOUND" });
+    const user = await prisma.user.findUnique({
+      where: { email: request.params.email }, include: { companyAccess: accessSelect },
+    });
+    return user ? withAcessos(user) : reply.code(404).send({ code: "NOT_FOUND" });
   });
 
   server.post<{ Body: { email: string; name: string; passwordHash: string; role: "ADMIN" | "OPERADOR"; bootstrapOnly?: boolean } }>(
@@ -77,7 +83,7 @@ export function registerRoutes(
           }
           return tx.user.create({ data, select: publicUser });
         });
-        return user ? reply.code(201).send(user) : reply.code(409).send({ code: "BOOTSTRAP_CLOSED" });
+        return user ? reply.code(201).send({ ...user, acessos: [] }) : reply.code(409).send({ code: "BOOTSTRAP_CLOSED" });
       } catch (error) {
         if (uniqueViolation(error)) return reply.code(409).send({ code: "EMAIL_EXISTS" });
         throw error;
@@ -113,12 +119,12 @@ export function registerRoutes(
     async (request, reply) => {
       const session = await prisma.session.findUnique({
         where: { tokenHash: request.params.tokenHash },
-        select: { expiresAt: true, user: { select: publicUser } },
+        select: { expiresAt: true, user: { select: { ...publicUser, companyAccess: accessSelect } } },
       });
       if (!session || session.expiresAt <= new Date() || !session.user.active) {
         return reply.code(404).send({ code: "NOT_FOUND" });
       }
-      return { user: session.user, expiresAt: session.expiresAt };
+      return { user: withAcessos(session.user), expiresAt: session.expiresAt };
     },
   );
 
@@ -141,7 +147,7 @@ export function registerRoutes(
     };
   });
 
-  server.post<{ Body: { cnpj: string; legalName: string } }>(
+  server.post<{ Body: { cnpj: string; legalName: string; grantToUserId?: string } }>(
     `${base}/companies`,
     {
       schema: {
@@ -150,14 +156,20 @@ export function registerRoutes(
           properties: {
             cnpj: { type: "string", pattern: "^[0-9A-Z]{12}[0-9]{2}$" },
             legalName: { type: "string", minLength: 1, maxLength: 160 },
+            // SPEC 06A (ADR 020 D8): quem cria recebe OPERACAO na raiz na MESMA transação (com trilha).
+            grantToUserId: uuid,
           },
         },
       },
     },
     async (request, reply) => {
+      const { grantToUserId, ...data } = request.body;
+      const correlationId = correlationOf(request);
       try {
-        const company = await prisma.company.create({
-          data: request.body, select: { id: true, cnpj: true, legalName: true, createdAt: true },
+        const company = await prisma.$transaction(async (tx) => {
+          const created = await tx.company.create({ data, select: { id: true, cnpj: true, legalName: true, createdAt: true } });
+          if (grantToUserId) await grantOnCreate(tx, grantToUserId, created.cnpj, correlationId);
+          return created;
         });
         return reply.code(201).send({ ...company, activeKeys: 0 });
       } catch (error) {
@@ -195,6 +207,7 @@ export function registerRoutes(
     },
   );
 
+  registerAccessRoutes(server, prisma);
   registerBatchRoutes(server, prisma);
   registerCoverageRoutes(server, prisma);
   registerJobRoutes(server, prisma);

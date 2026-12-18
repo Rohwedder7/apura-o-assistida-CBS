@@ -60,8 +60,8 @@ test("05J: download devolve o arquivo e o nome seguro; erro segue o envelope v1"
   assert.deepEqual([...new Uint8Array(await ok.blob.arrayBuffer())].slice(0, 3), [0xef, 0xbb, 0xbf], "BOM preservado");
   globalThis.fetch = async () => new Response("x", { status: 200, headers: { "Content-Disposition": 'attachment; filename="../x y.csv"' } });
   assert.equal((await download("/v1/x", "relatorio.csv")).filename, "relatorio.csv");
-  respond(403, { code: "EXPORTACAO_BLOQUEADA_ATE_06A", message: "Exportação bloqueada.", correlationId: "corr-2", retryable: false });
+  respond(403, { code: "EXPORTACAO_REAL_DESLIGADA", message: "Exportação desligada.", correlationId: "corr-2", retryable: false });
   const error = await failure(download("/v1/relatorios/exportacao", "r.csv"));
-  assert.equal(error.code, "EXPORTACAO_BLOQUEADA_ATE_06A");
+  assert.equal(error.code, "EXPORTACAO_REAL_DESLIGADA");
   assert.equal(error.correlationId, "corr-2");
 });

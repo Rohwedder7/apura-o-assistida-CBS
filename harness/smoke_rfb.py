@@ -150,7 +150,8 @@ def check_reads(client: Client, jobs: dict[str, str]) -> None:
 
     status, body = client.call("GET", "/api/v1/lotes-rfb", params={"environment": "homologacao", "baseCnpj": BASE_CNPJ,
                                                                    "feed": "DEBITOS"})
-    check(status == 422 and (body or {}).get("code") == "AMBIENTE_NAO_SUPORTADO", f"homologação: {status}")
+    # SPEC 06A: em homologação a raiz sem vínculo responde 404 antes da regra de ambiente (escopo vem antes).
+    check(status == 404 and (body or {}).get("code") == "NOT_FOUND", f"homologação sem vínculo: {status}")
     for feed in FEEDS:
         lots = read(client, "/api/v1/lotes-rfb", feed=feed)
         check(bool(lots["itens"]), f"lotes-rfb {feed} vazio")

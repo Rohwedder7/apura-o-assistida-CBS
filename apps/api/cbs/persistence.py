@@ -232,8 +232,30 @@ class Persistence:
     async def list_companies(self) -> list[dict[str, Any]]:
         return (await self._call("GET", "/companies"))["companies"]
 
-    async def create_company(self, cnpj: str, legal_name: str) -> dict[str, Any]:
-        return await self._call("POST", "/companies", {"cnpj": cnpj, "legalName": legal_name})
+    async def create_company(self, cnpj: str, legal_name: str, grant_to_user_id: str | None = None) -> dict[str, Any]:
+        """SPEC 06A: `grant_to_user_id` recebe OPERACAO na raiz na mesma transação da empresa (com trilha)."""
+        body: dict[str, Any] = {"cnpj": cnpj, "legalName": legal_name}
+        if grant_to_user_id is not None:
+            body["grantToUserId"] = grant_to_user_id
+        return await self._call("POST", "/companies", body)
+
+    # ---- Acesso por empresa (SPEC 06A, ADR 020) ----
+
+    async def list_access(self) -> dict[str, Any]:
+        """{empresas:[{baseCnpj, razoes}], vinculos:[{userId, baseCnpj, papel, grantedAt}]}."""
+        return await self._call("GET", "/access")
+
+    async def set_access(self, user_id: str, base_cnpj: str, papel: str, actor_user_id: str) -> dict[str, Any]:
+        """NotFound = usuário inexistente; Rejected("ROOT_WITHOUT_COMPANY") = raiz sem empresa."""
+        return await self._call("PUT", f"/access/{UUID(user_id)}/{quote(base_cnpj, safe='')}",
+                                {"papel": papel, "actorUserId": actor_user_id})
+
+    async def revoke_access(self, user_id: str, base_cnpj: str, actor_user_id: str) -> None:
+        await self._call("DELETE", f"/access/{UUID(user_id)}/{quote(base_cnpj, safe='')}",
+                         params={"actorUserId": actor_user_id})
+
+    async def access_audit(self, event: dict[str, Any], correlation_id: str | None = None) -> None:
+        await self._call("POST", "/access-audit", event, correlation_id=correlation_id)
 
     async def list_api_keys(self, company_id: str) -> list[dict[str, Any]]:
         return (await self._call("GET", f"/companies/{company_id}/api-keys"))["keys"]
