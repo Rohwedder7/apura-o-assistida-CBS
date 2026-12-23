@@ -39,7 +39,7 @@ Plano aprovado pelo usuário em 2026-12-23, com o volume de referência de 100 m
 | F3 · SQL (implementada) | `SET LOCAL work_mem` nas consultas de agregação e lista (medido e descartado, sem ganho); empurrar cursor e limite para dentro da CTE só quando `ordenar = chave` e sem filtros, provando antes que um `itemKey` não muda de chave entre versões. Sem materializar a vigência. | M1 falhou (F0) |
 | F4 · Cache do relatório montado (implementada) | Guardar o `Relatorio` montado, com o lote SAP e os vínculos na chave; tirar a montagem dos fatos do event loop. | M2 falhou com 50 mil (F0) |
 | F5 · Corte de relógio fora da chave (implementada) | O corte igual ao relógio do banco (dashboards) não entra na chave do cache. | M4 falhou (F0) |
-| F6 · Restauração e evidência | `pg_dump` + brutos restaurados em projeto descartável; relatório de evidência para a 06B. | Antes da 06B |
+| F6 · Restauração e evidência (implementada) | `pg_dump` + brutos restaurados em projeto descartável; relatório de evidência para a 06B. | Antes da 06B |
 
 ## Fronteira
 
@@ -63,6 +63,7 @@ Plano aprovado pelo usuário em 2026-12-23, com o volume de referência de 100 m
 - **F3.** Um `itemKey` com outra chave é recusado pelo banco nas duas tabelas (CHECK, provado por teste). A página por chave é igual à calculada sobre a vigência inteira, nas duas direções, em vários limites e cortes, com empates divergentes e documento de vários registros. Sem estatísticas do lote recém-gravado, 60 mil documentos por chave custam menos do que pela vigência inteira.
 - **F4.** Resposta aquecida igual à fria em todas as rotas; uma montagem por escopo, fora do event loop; requisições simultâneas do mesmo escopo leem uma vez; vínculo de fornecedor ou lote SAP novo nunca devolve o relatório antigo; `paridade` nunca guarda.
 - **F5.** Com o relógio do banco andando e o mesmo cabeça, dashboards e posição não leem a Receita de novo, mostram o corte da leitura atual e não expulsam o `/resumo`.
+- **F6.** `harness/backup_restauracao.py` copia banco e brutos só lendo a origem e restaura apenas em projeto `cbs-restauracao-*` que ainda não existe, removido no fim também em caso de falha. Aprova só com sha256 dos arquivos, contagem e conteúdo por tabela, objetos do banco, migrations, brutos referenciados e `/api/ready` 200; dump vazio, truncado, bruto ausente ou valor diferente reprovam. O guia diz o que o `pg_dump` não cobre e como restaurar de verdade.
 - **Paridade.** Instantes que diferem só abaixo de 1 ms = iguais; 1 ms ou mais = `ATRIBUTO` (ver a diferença conhecida na [04E](SPEC-04E-motor-indicadores.md), S3).
 - **Geral.** `verify.py`, pytest, testes web, `gate qualidade`, `gate seguranca` e `smoke_relatorios` (`tipado` e `eav`) aprovados. STATE e EVOLUCAO recebem só números medidos nesta execução.
 
@@ -184,4 +185,22 @@ Mesmo ambiente da F0 (`cbs-perf-06h`, porta 18106, só volume sintético, tudo p
 
 **Validação.** Vermelhos antes (teto 4 em pytest e 1 arquivo na web; paridade 4; F5 por mutação 2); pytest 1922; persistência 405; web 300; `test:db` 345/345 em `cbs-test` (derrubado); smoke `tipado` e `eav` em `cbs-perf-06h` e `tipado` do zero em `cbs-smoke-06h` (derrubados com `down -v`); `verify.py` e `gate qualidade` aprovados. **`gate seguranca` reprovado só no `npm audit`**: aviso GHSA-f763-mv98-7rv9 em `mysql2`, dependência indireta do CLI do `prisma`, sem mudança de dependência nesta rodada (o sistema usa só PostgreSQL); segredos, ruff e `uv audit` sem achados. A correção (`overrides` ou atualização do Prisma) depende de autorização.
 
-**Próximo passo.** F2, com o usuário: concluir a paridade no `cbs-local` e trocar o padrão para `tipado`. Depois, F6 antes da 06B. A agregação da M1 com 1 milhão de versões fica registrada como não atendida.
+**Próximo passo.** F2, com o usuário: concluir a paridade no `cbs-local` e trocar o padrão para `tipado`. A agregação da M1 com 1 milhão de versões fica registrada como não atendida.
+
+## Evidência F6 (2026-12-23)
+
+Procedimento em [Backup e restauração](../BACKUP-RESTAURACAO.md). Origem sintética em projeto próprio (`cbs-restauracao-origem`, carga de demonstração, conciliações e um CSV SAP), PostgreSQL 17.12, tudo em projetos descartáveis já removidos.
+
+| Prova | Resultado |
+| --- | --- |
+| Backup e restauração sintéticos | 32 tabelas, 4.921 linhas e 22 migrations com conteúdo e objetos iguais; 10 brutos com sha256 conferido e 9 de 9 referências do banco com arquivo; `/api/ready` 200; 22,8 s no total |
+| Aplicação sobre o banco restaurado | Mesmo login e 8 respostas dos relatórios iguais (hash, sem corte e `correlationId`); workers leem os 9 brutos dos seus volumes; `smoke_relatorios` aprovado |
+| Comandos do guia (`dropdb`, `pg_restore`, tar) | Aprovados em projeto vazio (máquina nova) e sobre um projeto danificado (tabela apagada, vínculos truncados, bruto adulterado), com as mesmas respostas |
+| Reprovações esperadas | Dump de 0 byte, dump truncado, bruto referenciado ausente e conteúdo de tabela diferente: saída 1 e projeto removido |
+| Dump mais recente do usuário (`pre-06H-F3`, 10:07:58) | Restaura: 32 tabelas, 546 linhas, 22 migrations, nada inválido, `/api/ready` 200, 20,5 s. Contra o `cbs-local` (só `count(*)`): 22 tabelas iguais e 10 com mais linhas hoje, pelo uso depois do backup |
+
+**Achados.** Os dumps guardados até aqui não têm os brutos: o mais recente cita 3 arquivos que não estão nele. Um dos dumps (`pre-06H-F3`, 10:07:37) tem 0 byte, porque o redirecionamento do shell cria o arquivo mesmo quando o `pg_dump` falha; o script só dá o nome final ao backup completo. Os comandos de Rollback com `$F` não funcionavam no zsh e foram trocados por uma função.
+
+**Limites.** O conteúdo do dump do usuário não foi comparado, só contagens. Cofre, AppRoles e `~/.cbs-cofre` ficam fora do script, e a restauração do volume do cofre não foi testada (caminho suportado: recriar e recadastrar). O volume `rfb_raw_data` foi provado com arquivo sintético, sem o `rfb-worker`. Sem agendamento, cifra ou cópia externa do backup. A 06B ainda precisa de TI e Fiscal para retenção, objetivos de recuperação e o aceite do run antigo.
+
+**Validação.** Regressão vermelha antes (módulo inexistente), depois 13/13; `verify.py`, `gate qualidade` (pytest 1922) e `gate seguranca` aprovados. `test:db` não reexecutado: sem mudança em schema, consultas ou produto.

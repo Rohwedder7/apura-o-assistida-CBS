@@ -15,6 +15,7 @@ QUALITY = [
     [PYTHON, "harness/test_check_acceptance.py"],
     [PYTHON, "harness/test_check_skills.py"],
     [PYTHON, "harness/test_check_design.py"],
+    [PYTHON, "harness/test_backup_restauracao.py"],
     ["node", "--test", "harness/test_policy.mjs"],
     ["node", "--test", "harness/test_hooks.mjs"],
     ["node", "--test", "harness/test_claude_hooks.mjs"],

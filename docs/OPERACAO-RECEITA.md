@@ -87,7 +87,7 @@ sh scripts/cbs-real.sh status   # prontidão em /api/ready
 
 Sem o modo real, use `docker compose up -d --build` só com o `compose.yaml`. Não use `down -v` na stack do dia a dia: apaga os volumes (banco e cofre).
 
-**Token só em memória.** Quando a mudança for só da web ou da API, recrie apenas esses serviços (`docker compose $F up -d --build --no-deps web api`, com `F` como no Rollback) e **não recrie o `rfb-worker`**: ele guarda o token da Receita só em memória, e reiniciá-lo obriga a pedir outro, gastando o orçamento de 2 tokens por hora (a 3ª renovação na hora vira `RFB_TOKEN_COTA_ESGOTADA`).
+**Token só em memória.** Quando a mudança for só da web ou da API, recrie apenas esses serviços (`dc up -d --build --no-deps web api`, com `dc` como no Rollback) e **não recrie o `rfb-worker`**: ele guarda o token da Receita só em memória, e reiniciá-lo obriga a pedir outro, gastando o orçamento de 2 tokens por hora (a 3ª renovação na hora vira `RFB_TOKEN_COTA_ESGOTADA`).
 
 ## Rollback
 
@@ -96,8 +96,9 @@ Sem o modo real, use `docker compose up -d --build` só com o `compose.yaml`. N�
 
 ```bash
 export CBS_COFRE_DIR="${CBS_COFRE_DIR:-$HOME/.cbs-cofre}"
-F="-f compose.yaml -f compose.cofre.yaml -f compose.rfb-real.yaml"   # sem modo real: F="-f compose.yaml" e sem rfb-worker
-docker compose $F stop web api persistence worker sap-worker rfb-worker   # o db (e o cofre) continuam no ar
+# função, e não variável: o zsh (padrão do macOS) não separa as palavras de $F. Sem modo real: só -f compose.yaml, sem rfb-worker
+dc() { docker compose -f compose.yaml -f compose.cofre.yaml -f compose.rfb-real.yaml "$@"; }
+dc stop web api persistence worker sap-worker rfb-worker   # o db (e o cofre) continuam no ar
 docker compose exec -T db dropdb -U cbs cbs
 docker compose exec -T db createdb -U cbs -O cbs cbs
 docker compose exec -T db pg_restore -U cbs -d cbs --no-owner --exit-on-error < ~/.cbs-backups/cbs-$D.dump
@@ -106,4 +107,4 @@ sh scripts/cbs-real.sh up
 sh scripts/cbs-real.sh status
 ```
 
-Isso substitui todos os dados atuais pelos do backup: confirme antes. Subir o código novo sobre o banco restaurado reaplicaria as migrations. Os volumes do cofre e dos arquivos brutos não fazem parte do dump e não são tocados.
+Isso substitui todos os dados atuais pelos do backup: confirme antes. Subir o código novo sobre o banco restaurado reaplicaria as migrations. Os volumes do cofre e dos arquivos brutos não fazem parte do dump e não são tocados; para guardar também os brutos e testar a restauração, veja [Backup e restauração](BACKUP-RESTAURACAO.md).

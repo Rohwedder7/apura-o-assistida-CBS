@@ -38,8 +38,7 @@ Guarde uma cópia de `~/.cbs-cofre` (inclusive `recuperacao/`, preenchida no pas
 ## 2. Backup do banco e subir o modo real
 
 ```bash
-mkdir -p ~/cbs-backups && chmod 700 ~/cbs-backups
-docker compose exec -T db pg_dump -U cbs -d cbs -Fc > ~/cbs-backups/cbs-antes-do-modo-real.dump && chmod 600 ~/cbs-backups/cbs-antes-do-modo-real.dump
+python3 harness/backup_restauracao.py backup --compose-project cbs-local   # banco e brutos; ver BACKUP-RESTAURACAO.md
 scripts/cbs-real.sh up
 scripts/cbs-real.sh status
 ```
