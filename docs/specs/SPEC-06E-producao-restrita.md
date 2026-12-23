@@ -27,7 +27,7 @@
 
 ## Fora do escopo
 
-Apagar dados, conciliação QAS × SAP, uso de produção, pagamentos/recolhimentos, aprovação de host pela tela.
+Apagar dados, conciliação QAS × SAP, uso de produção, pagamentos/recolhimentos (liberados depois, na [06I](SPEC-06I-feeds-financeiros-reais.md)), aprovação de host pela tela.
 
 ## Andamento (para retomada)
 

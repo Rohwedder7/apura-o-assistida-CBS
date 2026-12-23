@@ -175,6 +175,32 @@ describe("POST /internal/v1/syncs (criação)", () => {
   });
 });
 
+describe("SPEC 06I · cota por feed", () => {
+  test("com limite 4, a 5ª abertura de um feed é 429 e os outros três feeds da mesma credencial seguem aceitos", async () => {
+    const scope = fresh();
+    for (const feed of ["PAGAMENTOS", "RECOLHIMENTOS"]) {
+      for (let index = 1; index <= 4; index += 1) {
+        await created({ ...scope, feed, idempotencyKey: `${feed}-${index}` }, appLimit4);
+      }
+      assertCode(await createSync(appLimit4, syncBody({ ...scope, feed, idempotencyKey: `${feed}-5` })), 429, "QUOTA_EXHAUSTED");
+    }
+    for (const feed of ["DEBITOS", "CREDITOS"]) {
+      await created({ ...scope, feed, idempotencyKey: `${feed}-1` }, appLimit4);
+    }
+    const counts = await db(`SELECT "feed"::text AS "feed", count(*)::int AS "n" FROM "SyncRequest"
+      WHERE "credentialRef" = $1 GROUP BY "feed" ORDER BY "feed"::text`, [scope.credentialRef]);
+    assert.deepEqual(counts.map((row) => [row.feed, row.n]),
+      [["CREDITOS", 1], ["DEBITOS", 1], ["PAGAMENTOS", 4], ["RECOLHIMENTOS", 4]]);
+  });
+
+  test("mesma chave com outro feed financeiro = 409 sem criar nada", async () => {
+    const scope = fresh();
+    await created({ ...scope, feed: "PAGAMENTOS" }, appLimit4);
+    assertCode(await createSync(appLimit4, syncBody({ ...scope, feed: "RECOLHIMENTOS" })), 409, "IDEMPOTENCY_CONFLICT");
+    assert.equal(await prisma.syncRequest.count({ where: { credentialRef: scope.credentialRef } }), 1);
+  });
+});
+
 describe("GET /internal/v1/syncs/:jobId e /internal/v1/quota", () => {
   test("visão composta sem payload nem credencial; escopo divergente = 404; leitura não altera nada", async () => {
     const scope = fresh();

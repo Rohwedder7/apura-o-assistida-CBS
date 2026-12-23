@@ -17,7 +17,7 @@
 - **Débitos reais.** Em QAS, a consulta terminou com lista vazia. Em Produção, a Receita respondeu "serviço indisponível" (HTTP 503) em 17, 18 e 23/12.
 - **Saldo líquido real.** Precisa de débitos e créditos. Sem documentos de débito, a regra atual mostra "indisponível", e não zero.
 - **Conciliação com SAP real.** Só existe na Demonstração.
-- **Pagamentos e recolhimentos reais.** A tela de consulta à Receita só aceita Débitos e Créditos.
+- **Pagamentos e recolhimentos reais.** A consulta foi liberada no código em 23/12 e testada com dados sintéticos. Falta atualizar o sistema local e consultar em QAS.
 - **Exportação de dados reais.** Está desligada.
 - **Emissão de DARF.** Foi adiada por decisão sua, em 17/12.
 
@@ -52,8 +52,8 @@ Quatro situações aparecem separadas, porque uma não substitui a outra:
 | Autenticação | Pronta, mas desligada | Ligada, com a credencial guardada em cofre | Sim | Sim, pelo teste de conexão | Não |
 | Débitos | Só no simulador | Consulta real em QAS e Produção | Sim | QAS: concluída, lista vazia. Produção: erro 503 em 17, 18 e 23/12 | Não |
 | Créditos | Só no simulador | Consulta real em QAS e Produção | Sim | QAS: 15 registros. Produção: nunca consultada | Não |
-| Pagamentos | Só no simulador | Só no simulador, agora com tela própria | Sim | Não: consulta real não liberada | Não |
-| Recolhimentos | Só no simulador | Só no simulador, agora com tela própria | Sim | Não: consulta real não liberada | Não |
+| Pagamentos | Só no simulador | Consulta real liberada no código, com tela própria | Sim | Não: nunca consultada | Não |
+| Recolhimentos | Só no simulador | Consulta real liberada no código, com tela própria | Sim | Não: nunca consultada | Não |
 | Situação da consulta | Só no simulador | Também na consulta real | Sim | Sim, em QAS | Não |
 | Download do arquivo | Só no simulador | Também na consulta real | Sim | Sim, em QAS | Não |
 | DARF (duas operações) | Não havia | Não há: adiado | Não se aplica | Não | Não |
@@ -66,11 +66,11 @@ Antes, a página mostrava só a cobertura e uma lista de relatórios indisponív
 
 | Visão | Antes | O que mostra agora | Com dados reais hoje |
 | --- | --- | --- | --- |
-| Créditos | Indisponível | Documentos, disponíveis, pendentes, restrições, por fornecedor, por idade e evolução | QAS: sim, 15 registros. O fornecedor não pode vir dos recolhimentos, que ainda não são consultados |
+| Créditos | Indisponível | Documentos, disponíveis, pendentes, restrições, por fornecedor, por idade e evolução | QAS: sim, 15 registros. O fornecedor ainda não vem dos recolhimentos, que nunca foram consultados |
 | Débitos | Não havia | Documentos e composição por origem e modelo | Sem documentos |
 | Saldo | Não havia | Saldo líquido com memória de cálculo e posição por mês | Indisponível enquanto não houver débitos |
 | Conciliação Receita × SAP | Prévia em outra tela | Comparação por documento | Não: falta o SAP real |
-| Caixa | Indisponível | Pagamentos e recolhimentos, sem somar um ao outro | Não: consulta real não liberada |
+| Caixa | Indisponível | Pagamentos e recolhimentos, sem somar um ao outro | Não: nunca consultados na Receita |
 | APIs | Não havia | Última consulta, último arquivo e pendências de cada fonte | Sim |
 | Detalhe do documento | Não havia | Valores, origem e histórico de versões | Só créditos de QAS |
 | Exportação CSV e Excel | Não havia | Relatórios de documentos; Caixa, APIs e dashboards não exportam | Não: desligada |
@@ -257,7 +257,7 @@ Faltam sua conferência e aprovação para:
 | 6 | Conferir os 15 créditos de QAS e obter um período de QAS com débitos | Fiscal | Conferência registrada |
 | 7 | Aprovar ou corrigir as regras da seção 8.2 | Fiscal | Cada regra com decisão e data |
 | 8 | Fornecer um arquivo SAP sem dados sensíveis e o layout real | Fiscal e responsável pelo SAP | Layout aprovado |
-| 9 | Liberar consultas reais de Pagamentos e Recolhimentos, se você priorizar | Desenvolvimento | Consulta testada em QAS |
+| 9 | Consultar Pagamentos e Recolhimentos em QAS. A liberação no código foi feita em 23/12 | Fiscal autoriza; Desenvolvimento atualiza o sistema local | Consulta concluída em QAS |
 | 10 | Homologar o ciclo completo (SPEC 06B) e só então decidir sobre exportação real | Fiscal e TI | Termo de aceite assinado |
 
 DARF fica fora desta lista até nova decisão sua.

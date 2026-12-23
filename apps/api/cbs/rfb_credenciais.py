@@ -51,6 +51,7 @@ from cbs.syncs import (
     RFB_BASE_CNPJ,
     TERMINAL_STATES,
     ErroPublico,
+    Feed,
     IngestionState,
     SyncCreateIn,
     SyncState,
@@ -151,7 +152,7 @@ class ConfirmacaoIn(_In):
 
 class ConsultaIn(_In):
     companyId: UUID
-    feed: Literal["DEBITOS", "CREDITOS"]
+    feed: Feed  # SPEC 06I: os quatro feeds do contrato; DARF não é feed de consulta
     confirmacaoRaiz: StrictStr = Field(min_length=1, max_length=8)
     versaoConfiguracao: VersaoConfiguracao
 
@@ -207,7 +208,7 @@ class IngestaoOut(BaseModel):
 
 class ConsultaOut(BaseModel):
     jobId: str
-    feed: Literal["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"]
+    feed: Feed
     situacao: SyncState
     terminal: bool
     tiquete: str | None = None

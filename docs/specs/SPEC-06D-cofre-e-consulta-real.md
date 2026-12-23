@@ -35,7 +35,7 @@
 
 ## Fora do escopo
 
-Pagamentos, recolhimentos, DARF, callback, visualizar ou conciliar dados `producao`, 06A, 06B, remover `CompanyApiKey`/`CBS_SECRET_KEY`, mover as senhas do compose para o cofre e rotação de chaves.
+Pagamentos e recolhimentos (liberados depois, na [06I](SPEC-06I-feeds-financeiros-reais.md)), DARF, callback, visualizar ou conciliar dados `producao`, 06A, 06B, remover `CompanyApiKey`/`CBS_SECRET_KEY`, mover as senhas do compose para o cofre e rotação de chaves.
 
 ## Andamento (para retomada)
 

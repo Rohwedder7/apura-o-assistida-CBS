@@ -4,7 +4,7 @@ import { test } from "node:test";
 import {
   ambienteReal, classifyQuery, classifyTest, type Consulta, confirmationMatches, isActive, isNumericRoot, rootOf, situacaoLabel,
   statusSchema, validateCredential, configuracaoSchema, trocaSchema, historicoSchema, credentialSchema, validatePaths, rfbSeal,
-  showsSeal, sealGroupLabel, refusal, isVersionConflict, pendingText, waitingText, alteracaoLabel, historyDetail, SIGLA,
+  REAL_FEEDS, REAL_FEED_LABEL, feedLabel, showsSeal, sealGroupLabel, refusal, isVersionConflict, pendingText, waitingText, alteracaoLabel, historyDetail, SIGLA,
 } from "../src/lib/receita.ts";
 import { ApiError } from "../src/lib/api.ts";
 
@@ -23,6 +23,13 @@ test("raiz é texto: zero à esquerda preservado; só numérica de 8 dígitos va
   assert.equal(isNumericRoot("12ABC345"), false);
   assert.equal(confirmationMatches(" 00123456 ", "00123456"), true);
   assert.equal(confirmationMatches("123456", "00123456"), false);
+});
+
+test("SPEC 06I: a consulta real oferece os quatro feeds, na ordem da API, com rótulo próprio; DARF fica fora", () => {
+  assert.deepEqual([...REAL_FEEDS], ["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"]);
+  assert.deepEqual(REAL_FEEDS.map((feed) => REAL_FEED_LABEL[feed]), ["Débitos", "Créditos", "Pagamentos", "Recolhimentos"]);
+  assert.ok(REAL_FEEDS.every((feed) => feedLabel(feed) === REAL_FEED_LABEL[feed]));
+  assert.equal(feedLabel("DARF"), "DARF", "feed desconhecido aparece como veio");
 });
 
 test("validação local da credencial não ecoa o valor", () => {

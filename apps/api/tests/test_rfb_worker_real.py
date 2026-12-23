@@ -8,11 +8,14 @@ SPEC 06F: ambiente, caminhos e hosts de download vêm da configuração no banco
 import asyncio
 import hashlib
 import importlib.util
+import json
 import logging
+import re
 from datetime import timedelta
 from pathlib import Path
 
 import httpx
+import pytest
 from sync_fakes import FakeSyncStore
 
 from cbs.cofre import SegredoAusente
@@ -224,6 +227,23 @@ def test_one_worker_serves_both_real_environments_each_with_its_own_path(tmp_pat
     assert store.requests[prod.requestId]["environment"] == "producao"
 
 
+@pytest.mark.parametrize("feed", ["PAGAMENTOS", "RECOLHIMENTOS"])
+def test_06i_financial_feeds_use_their_own_path_and_land_in_homologacao(tmp_path, caplog, feed):
+    """SPEC 06I: ciclo real contra o stub (caminho próprio do feed, lote em QAS, nada sensível em log)."""
+    caplog.set_level(logging.INFO)
+    store, stub = FakeSyncStore(), ReceitaStub()
+    reg, outcome = download_with(store, stub, tmp_path, feed=feed)
+    assert outcome == "baixada"
+    assert stub.paths[0] == f"/prr-apuracao-cbs/v2/{feed.lower()}/99900001"
+    assert set(stub.prefixes) == {"prr"} and stub.open_posts == 1
+    [batch] = store.batches.values()
+    assert batch.environment == "homologacao" and batch.origin == f"RFB_{feed}" and batch.items
+    ticket = store.requests[reg.requestId]["ticket"]
+    for text in ("99900001", ticket, "99900002000100", "99900003000100", "SIMULADA-NFE-", SECRET, CLIENT_ID,
+                 "assinatura="):
+        assert text not in caplog.text, "identificador em log"
+
+
 def test_real_worker_never_claims_demo_jobs(tmp_path):
     """Regressão H3: claim sem ambiente na persistência = qualquer ambiente; o worker real pede só QAS e PRD."""
     store, stub = FakeSyncStore(), ReceitaStub()
@@ -252,8 +272,8 @@ class CnpjNiStub(ReceitaStub):
         return httpx.Response(200, content=body)
 
 
-def download_with(store, stub, tmp_path):
-    reg = create(store)
+def download_with(store, stub, tmp_path, feed="DEBITOS"):
+    reg = create(store, feed=feed)
     authorize_host(store)
     worker = make_worker(store, stub, tmp_path)
     assert run(worker.run_once()) == "aberta"
@@ -275,12 +295,60 @@ def test_ni_with_14_digits_of_the_root_is_ingested_and_raw_is_untouched(tmp_path
     assert stored and all(path.read_bytes() == served for path in stored if path.is_file())
 
 
-def test_ni_with_14_digits_of_another_root_is_rejected_as_scope_divergence(tmp_path):
+@pytest.mark.parametrize("feed", ["DEBITOS", "PAGAMENTOS", "RECOLHIMENTOS"])
+def test_ni_with_14_digits_of_another_root_is_rejected_as_scope_divergence(tmp_path, feed):
     store, stub = FakeSyncStore(), CnpjNiStub("99900002000191")
-    reg, outcome = download_with(store, stub, tmp_path)
+    reg, outcome = download_with(store, stub, tmp_path, feed=feed)
     assert outcome == "arquivo_rejeitado"
     request = store.requests[reg.requestId]
     assert store.jobs[reg.jobId]["errorCode"] == "ARQUIVO_ESCOPO_DIVERGENTE"
     assert request["rejectionPath"] == "/ni"
     assert request["rejectedSha256"] == hashlib.sha256(stub.served[0]).hexdigest()
     assert not store.batches
+
+
+class ApuracaoStub(ReceitaStub):
+    """Mesmo arquivo do stub com a `apuracao` alterada (variações do contrato que o QAS pode devolver)."""
+
+    def __init__(self, change):
+        super().__init__()
+        self.change = change
+
+    async def _object(self, request):
+        document = json.loads((await super()._object(request)).content, parse_float=str)
+        self.change(document)
+        # Decimais de volta ao literal exato (parse_float=str guarda o texto).
+        text = re.sub(r'"(\d+\.\d{2})"', r"\1", json.dumps(document, ensure_ascii=False))
+        return httpx.Response(200, content=text.encode())
+
+
+def _due(index, value):
+    def change(document):
+        document["apuracao"][0]["pagamentos"][index]["composicao"][0]["vencimento"] = value
+    return change
+
+
+def _type_2(document):
+    document["apuracao"][0]["pagamentos"][0]["tipo"] = 2
+
+
+@pytest.mark.parametrize("feed, change", [
+    ("PAGAMENTOS", _due(0, "2026-11-20")),            # RAD só com data (decisão 3 da 06I: recusa mantida)
+    ("PAGAMENTOS", _due(1, "2026-11-20T00:00:00Z")),  # PCONT com data e hora
+    ("RECOLHIMENTOS", _type_2),
+], ids=["rad-date", "pcont-date-time", "recolhimento-tipo-2"])
+def test_06i_contract_variants_are_quarantined_in_the_real_flow(tmp_path, feed, change):
+    store = FakeSyncStore()
+    reg, outcome = download_with(store, ApuracaoStub(change), tmp_path, feed=feed)
+    assert outcome == "arquivo_rejeitado" and not store.batches
+    assert store.jobs[reg.jobId]["errorCode"] == "ARQUIVO_SCHEMA_INCOMPATIVEL"
+    assert store.requests[reg.requestId]["rejectedSha256"], "o bruto recusado fica guardado"
+
+
+@pytest.mark.parametrize("feed", ["PAGAMENTOS", "RECOLHIMENTOS"])
+def test_06i_empty_file_is_a_batch_without_items(tmp_path, feed):
+    store = FakeSyncStore()
+    _, outcome = download_with(store, ApuracaoStub(lambda document: document.update(apuracao=[])), tmp_path, feed=feed)
+    assert outcome == "baixada"
+    [batch] = store.batches.values()
+    assert batch.environment == "homologacao" and list(batch.items) == []

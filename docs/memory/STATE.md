@@ -542,3 +542,11 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Fora: cofre, AppRoles, `~/.cbs-cofre` e variáveis de ambiente; restauração do volume do cofre não testada; sem agendamento, cifra ou cópia externa.
 - Próxima ação (2026-12-23): backup completo do `cbs-local` e `testar` aprovados (32 tabelas, 568 linhas, 5 brutos, 24,5 s); [relatório de entrega](../RELATORIO-ENTREGA-RELATORIOS.md) escrito; falta a F2 (`cbs-local` em `paridade`, histórico pendente da Demonstração, depois `tipado`), refazer as imagens com o `mysql2` corrigido, a decisão do Fiscal sobre arquivo vazio e a 06B.
 - **06H F2 no `cbs-local` (2026-12-23).** Paridade sem divergência em todos os escopos; leitura `tipado` ativa via `scripts/cbs-real.sh` (volta: `CBS_RELATORIOS_LEITURA=eav`); imagens com `mysql2` 3.25.0. Próxima ação: consulta real de Pagamentos e Recolhimentos (plano a aprovar).
+
+## SPEC 06I · consulta real de Pagamentos e Recolhimentos (2026-12-23)
+
+- Entrega ([SPEC-06I](../specs/SPEC-06I-feeds-financeiros-reais.md)): `ConsultaIn.feed` e `REAL_FEEDS` com os quatro feeds, em QAS e PRD (ambiente ativo segue QAS); `log_format sem_consulta` no nginx (método e caminho, sem query string nem referer); stub e `smoke_cofre` com os quatro feeds. Sem migration, dependência ou mudança de cota.
+- Decisões do usuário: recolhimento real pode definir o fornecedor em Créditos (`NAO_APROVADA`); vencimento RAD só com data segue recusado até evidência de QAS; raiz só com DARF fora do seletor de Relatórios fica para depois.
+- Resultados desta execução: vermelhos antes (pytest 13, segurança 1, web 1); pytest 1943; persistência 405; web 301; `test:db` 347/347; `verify.py` e os dois gates aprovados; `smoke_cofre` (`tipado`) em `cbs-06i`, removido com `down -v`.
+- Armadilhas: o `error_log` do nginx ainda grava a query string quando a API falha (risco residual na SPEC); o `smoke_cofre` esperava 403 onde a 06A responde 404 e não havia sido corrigido.
+- Próxima ação: inspecionar `/receita` em 390/768/1440 (sem Google Chrome para o MCP); atualizar o `cbs-local` com backup; com autorização do usuário, uma consulta de Pagamentos e uma de Recolhimentos em QAS, conferindo o formato do vencimento RAD.

@@ -307,8 +307,6 @@ def test_guards_mode_confirmation_and_credential(admin, store, company, monkeypa
     no_key = admin.call("POST", "/api/v1/rfb/consultas", json={
         "companyId": company, "feed": "DEBITOS", "confirmacaoRaiz": "11222333", "versaoConfiguracao": 1})
     envelope(no_key, 422, "CHAVE_IDEMPOTENCIA_INVALIDA")
-    bad_feed = post_query(admin, company, feed="PAGAMENTOS")
-    assert bad_feed.status_code == 422
     with_env = admin.call("POST", "/api/v1/rfb/consultas", json={
         "companyId": company, "feed": "DEBITOS", "confirmacaoRaiz": "11222333", "versaoConfiguracao": 1,
         "environment": "demo"},
@@ -318,6 +316,54 @@ def test_guards_mode_confirmation_and_credential(admin, store, company, monkeypa
     envelope(post_query(admin, company), 409, "MODO_REAL_DESLIGADO")
     envelope(post_test(admin, company), 409, "MODO_REAL_DESLIGADO")
     assert store.requests == {} and store.enqueued == {}
+
+
+FEEDS = ("DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS")
+
+
+@pytest.mark.parametrize("feed", FEEDS)
+def test_06i_four_feeds_create_a_real_query_with_every_guard(admin, store, company, monkeypatch, feed):
+    """SPEC 06I: os quatro feeds abrem consulta real; cada guarda da 06D/06F vale igual para todos."""
+    envelope(post_query(admin, company, feed=feed), 409, "SEM_CREDENCIAL")
+    put_credential(admin, company)
+    envelope(post_query(admin, company, feed=feed, raiz="11222334"), 422, "CONFIRMACAO_DIVERGENTE")
+    envelope(post_query(admin, company, feed=feed, versao=99), 409, "CONFIG_DESATUALIZADA")
+    crossed = admin.call("POST", "/api/v1/rfb/consultas", json={
+        "companyId": company, "feed": feed, "confirmacaoRaiz": "11222333", "versaoConfiguracao": 1},
+        headers={"Idempotency-Key": "k", "Origin": "http://outra.origem.invalid"})
+    assert crossed.status_code == 403
+    with monkeypatch.context() as patch:
+        patch.setenv("CBS_RFB_REAL_UI", "false")
+        envelope(post_query(admin, company, feed=feed), 409, "MODO_REAL_DESLIGADO")
+    assert store.requests == {}, "nenhuma recusa cria job"
+
+    created = post_query(admin, company, feed=feed)
+    assert created.status_code == 202, created.text
+    [request] = store.requests.values()
+    assert request["feed"] == feed and request["environment"] == "homologacao"
+    [job] = store.jobs.values()
+    assert job["payload"] == {"feed": feed, "credentialRef": credential_ref(CLIENT_ID)}
+    listing = admin.call("GET", f"/api/v1/rfb/consultas?companyId={company}").json()
+    assert [item["feed"] for item in listing["itens"]] == [feed]
+
+
+@pytest.mark.parametrize("feed", ["DARF", "pagamentos", "Recolhimentos", "", " PAGAMENTOS", None])
+def test_06i_unknown_feed_is_422_without_job(admin, store, company, feed):
+    put_credential(admin, company)
+    assert post_query(admin, company, feed=feed).status_code == 422
+    assert store.requests == {} and store.jobs == {}
+
+
+@pytest.mark.parametrize("feed, other", [("PAGAMENTOS", "RECOLHIMENTOS"), ("RECOLHIMENTOS", "DEBITOS")])
+def test_06i_same_key_with_another_feed_conflicts_and_quota_is_per_feed(admin, store, company, feed, other):
+    put_credential(admin, company)
+    assert post_query(admin, company, feed=feed).status_code == 202
+    envelope(post_query(admin, company, feed=other), 409, "IDEMPOTENCY_CONFLICT")
+    assert len(store.requests) == 1
+    for index in range(2, 5):
+        assert post_query(admin, company, feed=feed, key=f"consulta-{index}").status_code == 202
+    envelope(post_query(admin, company, feed=feed, key="consulta-5"), 429, "QUOTA_EXHAUSTED")
+    assert post_query(admin, company, feed=other, key="consulta-outra").status_code == 202
 
 
 def test_alphanumeric_root_is_refused(admin, store):

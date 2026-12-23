@@ -10,10 +10,13 @@ import { api, ApiError } from "./api.ts";
  */
 
 export const POLL_MS = 15_000;
-export const REAL_FEEDS = ["DEBITOS", "CREDITOS"] as const;
+/** SPEC 06I: os quatro feeds do contrato, na ordem da visão APIs. DARF não é consulta e fica fora. */
+export const REAL_FEEDS = ["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"] as const;
 export type RealFeed = (typeof REAL_FEEDS)[number];
-export const REAL_FEED_LABEL: Record<RealFeed, string> = { DEBITOS: "Débitos", CREDITOS: "Créditos" };
-const FEED_LABEL: Record<string, string> = { ...REAL_FEED_LABEL, PAGAMENTOS: "Pagamentos", RECOLHIMENTOS: "Recolhimentos" };
+export const REAL_FEED_LABEL: Record<RealFeed, string> = {
+  DEBITOS: "Débitos", CREDITOS: "Créditos", PAGAMENTOS: "Pagamentos", RECOLHIMENTOS: "Recolhimentos",
+};
+const FEED_LABEL: Record<string, string> = REAL_FEED_LABEL;
 export const feedLabel = (feed: string) => FEED_LABEL[feed] ?? feed;
 const SITUACAO_LABEL: Record<string, string> = {
   SOLICITADA: "Solicitada", ABRINDO: "Abrindo", COTA_ESGOTADA: "Cota esgotada", ABERTURA_INCERTA: "Abertura incerta",

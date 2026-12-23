@@ -28,7 +28,7 @@
 
 ## Fora do escopo
 
-URL ou host de API/token configurável, método de autenticação pela tela, apagar dados, conciliação QAS × SAP, pagamentos e recolhimentos.
+URL ou host de API/token configurável, método de autenticação pela tela, apagar dados, conciliação QAS × SAP, pagamentos e recolhimentos (liberados depois, na [06I](SPEC-06I-feeds-financeiros-reais.md)).
 
 ## Plano aprovado em fatias (2026-12-15)
 

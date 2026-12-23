@@ -19,6 +19,10 @@ empresa 404) em ordem cronológica, com o código HTTP de cada passo (201 na abe
 arquivo, 401 no token recusado) e o motivo TIMEOUT sem status na abertura que estourou o tempo; o teste de conexão OK
 mostra HTTP 200.
 
+SPEC 06I: créditos, pagamentos e recolhimentos pelo mesmo fluxo real (stub), lotes só em homologacao, visão APIs com os
+quatro feeds sem histórico pendente, Caixa com as duas perspectivas sem soma, fornecedor do crédito vindo do recolhimento
+e chave canário pesquisada em Caixa ausente dos logs (inclusive o do nginx).
+
 Uso (projeto DESCARTÁVEL, nunca o cbs-local; pasta do cofre temporária, nunca ~/.cbs-cofre):
   CBS_COFRE_DIR=$(mktemp -d "$HOME/cbs-cofre-smoke.XXXXXX") sh scripts/preparar_cofre.sh
   CBS_COFRE_DIR=... CBS_WEB_PORT=18095 docker compose -p cbs-cofre-smoke -f compose.yaml -f compose.cofre.yaml \
@@ -49,6 +53,9 @@ STUB_HOST = "objetos.stub-receita.example"
 AMBIENTE = "homologacao"  # o seed da configuração deixa a Produção Restrita ativa
 CRED = f"/credenciais/{AMBIENTE}"
 DEADLINE = 300
+# Identificadores dos arquivos sintéticos (RfbSimulator._apuracao): consumidor/adquirente, fornecedor e chaves.
+STUB_NIS = ("99900002000100", "99900003000100")
+STUB_KEYS = ("SIMULADA-NFE-DEBITO-0001", "SIMULADA-NFE-CREDITO-0001")
 
 
 def cnpj(root: str) -> str:
@@ -323,10 +330,11 @@ def run(base: str, stack: Stack) -> None:
           and contexto["procedencia"]["sap"]["codigo"] == "NAO_DISPONIVEL", "procedência do QAS")
     status, body = call(operator, "GET", "/api/v1/relatorios/resumo", params={
         "environment": "homologacao", "baseCnpj": root, "pa": escopo["pas"][0], "visao": "debitos"})
-    check(status == 403, f"operador lendo QAS: {status}")
+    # SPEC 06A (ADR 020 D3): sem vínculo com a raiz = 404 de escopo, igual ao inexistente.
+    check(status == 404 and body["code"] == "NOT_FOUND", f"operador sem vínculo lendo QAS: {status}")
     status, body = call(admin, "GET", "/api/v1/relatorios/escopos", params={"environment": "demo"})
     check(status == 200 and all(m["baseCnpj"] != root for m in body["matrizes"]), "QAS apareceu na demonstração")
-    print("relatórios: QAS no seletor, procedência do ambiente, SAP não disponível, operador 403, demo sem QAS")
+    print("relatórios: QAS no seletor, procedência do ambiente, SAP não disponível, operador sem vínculo 404, demo sem QAS")
 
     # Cota: já há uma abertura de débitos hoje; mais 3 enchem o limite 4; a 5ª é 429.
     for index in range(3):
@@ -339,6 +347,8 @@ def run(base: str, stack: Stack) -> None:
                         headers={"Idempotency-Key": f"smoke-cota-{uuid.uuid4()}"})
     check(status == 429 and body["code"] == "QUOTA_EXHAUSTED", f"5ª abertura: {status}")
     print("cota: 5ª abertura do dia = 429")
+
+    tickets, search = check_financial_feeds(call, admin, stack, company, root, version)
 
     # Rotas de demonstração não enxergam o ambiente real.
     status, body = call(admin, "GET", "/api/v1/sincronizacoes", params={"environment": "demo", "baseCnpj": root})
@@ -377,6 +387,7 @@ def run(base: str, stack: Stack) -> None:
         check(canary not in text, f"canário encontrado em {name}")
         check("assinatura=stub-sintetica" not in text, f"URL assinada encontrada em {name}")
     print("canário: ausente de respostas, logs, pg_dump, docker inspect e ps")
+    check_logs(stack, (root, cnpj(root), *STUB_NIS, *STUB_KEYS, search, opened["tiquete"], *tickets))
 
     # Revogar destrói no cofre.
     status, _ = call(admin, "DELETE", f"/api/v1/rfb/empresas/{company}{CRED}")
@@ -390,6 +401,73 @@ def run(base: str, stack: Stack) -> None:
     check_monitoring(call, admin, operator, (canary, root, ref, opened["tiquete"], client_id, STUB_HOST, company, job))
     check_audit(call, admin, operator, companies, job, refused_job, timeout_job,
                 (canary, root, cnpj(root), ref, opened["tiquete"], client_id, STUB_HOST, "assinatura="))
+
+
+def check_financial_feeds(call, admin: Client, stack: Stack, company: str, root: str, version: int) -> tuple[list, str]:
+    """SPEC 06I: os outros três feeds pelo fluxo real, com a cota de DEBITOS já esgotada (a cota é por feed)."""
+    stack.reset_tokens()
+
+    def ask(feed: str, key: str) -> tuple[int, dict]:
+        return call(admin, "POST", "/api/v1/rfb/consultas", {"companyId": company, "feed": feed, "confirmacaoRaiz": root,
+                    "versaoConfiguracao": version}, headers={"Idempotency-Key": key})
+
+    status, _ = ask("DARF", "smoke-06i-darf")
+    check(status == 422, f"DARF aceito como feed: {status}")
+    tickets = []
+    for feed in ("CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"):
+        status, created = ask(feed, f"smoke-06i-{feed}")
+        check(status == 202, f"consulta {feed}: {status}")
+        done = wait(admin, f"/api/v1/rfb/consultas/{created['jobId']}", {"companyId": company},
+                    lambda body: body["ingestao"]["estado"] in ("PROMOVIDA", "REJEITADA") or body["erro"], feed)
+        check(done["ingestao"]["estado"] == "PROMOVIDA", f"{feed}: {done['ingestao']['estado']} {done['erro']}")
+        tickets.append(done["tiquete"])
+    status, _ = ask("RECOLHIMENTOS", "smoke-06i-PAGAMENTOS")
+    check(status == 409, f"mesma chave com outro feed: {status}")
+    logs = stack.compose("logs", "--no-color", "rfb-worker")
+    check(all(logs.count(f" feed={feed}\n") == 1 for feed in ("creditos", "pagamentos", "recolhimentos")),
+          "o stub não recebeu uma abertura em cada caminho de feed")
+    check("prefixo=producao" not in logs, "o stub recebeu caminho de Produção")
+    # As aberturas extras do teste de cota também viram lote de DEBITOS: aqui só importam ambiente e origem.
+    batches = stack.sql('SELECT DISTINCT "environment" || \':\' || "origin" FROM "SourceBatch" ORDER BY 1').split()
+    check(batches == [f"{AMBIENTE}:RFB_{feed}" for feed in ("CREDITOS", "DEBITOS", "PAGAMENTOS", "RECOLHIMENTOS")],
+          f"lotes por ambiente: {batches}")
+    print("06I: créditos, pagamentos e recolhimentos promovidos só em homologacao; DARF 422; cota por feed")
+
+    scope = {"environment": AMBIENTE, "baseCnpj": root}
+    status, apis = call(admin, "GET", "/api/v1/relatorios/apis", params=scope)
+    check(status == 200 and [f["feed"] for f in apis["feeds"]] == ["DEBITOS", "CREDITOS", "PAGAMENTOS", "RECOLHIMENTOS"]
+          and all(f["lotes"] >= 1 and f["semHistorico"] == 0 for f in apis["feeds"]), f"visão APIs: {status}")
+    for perspective, lines, total in (("pagamentos", 2, "1469.12"), ("recolhimentos", 1, "1234.56")):
+        status, body = call(admin, "GET", f"/api/v1/relatorios/caixa/{perspective}", params={**scope, "pa": "2026-11"})
+        check(status == 200 and body["total"] == lines and body["totais"]["total"] == total
+              and body["contexto"]["perspectiva"] == perspective, f"caixa {perspective}: {status}")
+        check(body["contexto"]["regras"]["perspectivas"] == "PAGAMENTOS_E_RECOLHIMENTOS_NUNCA_SOMADOS", "regra da caixa")
+    status, body = call(admin, "GET", "/api/v1/relatorios/creditos/fornecedores", params={**scope, "pa": "2026-11"})
+    check(status == 200 and body["contexto"]["aprovacaoFiscal"] == "NAO_APROVADA", f"fornecedores: {status}")
+    text = json.dumps(body)
+    check(STUB_NIS[1] in text and "RECOLHIMENTO" in text, "fornecedor do crédito não veio do recolhimento")
+    print("06I: APIs com quatro feeds e semHistorico=0; Caixa com 1469.12 e 1234.56 em perspectivas separadas; "
+          "fornecedor do crédito pelo recolhimento (NAO_APROVADA)")
+
+    # Chave canário pesquisada em Caixa, pela API e pela URL da tela, com o referer que um navegador poderia mandar.
+    search = f"CANARIO-CHAVE-{secrets.token_hex(12)}"
+    referer = {"Referer": f"{admin.base}/relatorios?visao=caixa&chave={search}"}
+    status, body = call(admin, "GET", "/api/v1/relatorios/caixa/pagamentos",
+                        params={**scope, "pa": "2026-11", "chave": search}, headers=referer)
+    check(status == 200 and body["total"] == 0, f"busca por chave: {status}")
+    admin.call("GET", "/relatorios", params={"visao": "caixa", "raiz": root, "chave": search}, headers=referer)
+    return tickets, search
+
+
+def check_logs(stack: Stack, forbidden: tuple) -> None:
+    """SPEC 06I: nenhum serviço registra raiz, NI, chave ou tíquete; o nginx registra só método e caminho."""
+    web = stack.compose("logs", "--no-color", "web")
+    check("GET /api/v1/relatorios/caixa/pagamentos 200 " in web, "o log de acesso do nginx sumiu")
+    for service in ("web", "api", "persistence", "rfb-worker"):
+        logs = web if service == "web" else stack.compose("logs", "--no-color", service)
+        for index, value in enumerate(forbidden):
+            check(value not in logs, f"identificador {index} no log de {service}")
+    print("logs: web, api, persistence e rfb-worker sem raiz, NI, chave (inclusive a canário) ou tíquete")
 
 
 def audit_of(call, client: Client, company: str, job: str) -> tuple[int, dict]:

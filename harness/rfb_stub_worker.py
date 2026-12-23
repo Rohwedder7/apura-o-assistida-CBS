@@ -11,10 +11,12 @@ Comportamento (determinístico, sobrevive a reinício porque o tíquete codifica
   chamada registra o prefixo em `prefixes` e no log (`prefixo=prr|producao`), para o smoke conferir o ambiente.
   SPEC 06F: os caminhos vêm da configuração no banco; o stub aceita os padrões do contrato (versão e caminho do
   token) e registra o caminho em `paths` e `token_paths` para os testes conferirem a versão usada.
-- POST {prefixo}/{debitos|creditos}/{raiz}: raiz 99900077 = timeout (abertura incerta); senão 201 + tíquete.
+- POST {prefixo}/{debitos|creditos|pagamentos|recolhimentos}/{raiz} (SPEC 06I: o log diz o feed, nunca a raiz):
+  raiz 99900077 = timeout (abertura incerta); senão 201 + tíquete.
 - GET situacao/{tíquete}: a primeira consulta neste processo = PENDENTE; depois CONCLUIDA.
 - GET download/{tíquete}: link para `objetos.stub-receita.example` (host fora da lista padrão).
-- GET no objeto: arquivo oficial sintético (schemas 1.0.0) com o tíquete e a raiz.
+- GET no objeto: arquivo oficial sintético (schemas 1.0.0) com o tíquete e a raiz. O recolhimento cita a chave do
+  crédito sintético (`chaveDFE`), para o smoke conferir o fornecedor em Créditos.
 
 Logs só com ação, contador e a referência derivada do client_id (nunca client_id, segredo, token ou URL).
 """
@@ -37,10 +39,11 @@ import httpx
 API_HOST = "api.receitafederal.gov.br"
 OBJECT_HOST = "objetos.stub-receita.example"
 TIMEOUT_ROOT = "99900077"
+CREDIT_KEY = "SIMULADA-NFE-CREDITO-0001"  # chave do crédito em RfbSimulator._apuracao
 API_PATH = re.compile(r"^/(prr-)?apuracao-cbs/v[1-9][0-9]?(/.*)$")
 TOKEN_PATH = re.compile(r"^(/[a-z0-9-]{1,32}){0,3}/token$")
-OPEN = re.compile(r"^/(debitos|creditos)/([0-9]{8})$")
-TICKET = re.compile(r"^stub\.(DEBITOS|CREDITOS)\.([0-9]{8})\.[0-9a-f]{12}$")
+OPEN = re.compile(r"^/(debitos|creditos|pagamentos|recolhimentos)/([0-9]{8})$")
+TICKET = re.compile(r"^stub\.(DEBITOS|CREDITOS|PAGAMENTOS|RECOLHIMENTOS)\.([0-9]{8})\.[0-9a-f]{12}$")
 logger = logging.getLogger("cbs.rfb_stub")
 
 
@@ -126,7 +129,7 @@ class ReceitaStub:
             return httpx.Response(400, json={"codigoErro": "REQUISICAO_INVALIDA"})
         self.open_posts += 1
         feed, root = match.group(1).upper(), match.group(2)
-        self._log("abertura", self.open_posts)
+        self._log("abertura", self.open_posts, f" feed={match.group(1)}")
         if root == TIMEOUT_ROOT:
             raise httpx.ReadTimeout("tempo esgotado sintético", request=request)
         self._opened += 1
@@ -168,9 +171,12 @@ class ReceitaStub:
         from cbs.rfb_simulator import SIMULATED_CONSUMER, RfbSimulator
 
         generated = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+        apuracao = RfbSimulator._apuracao(match.group(1), generated)
+        if match.group(1) == "RECOLHIMENTOS":
+            apuracao[0]["pagamentos"][0]["composicao"][0]["chaveDFE"] = CREDIT_KEY
         document = {"tiqueteSolicitacao": ticket, "ni": match.group(2), "niConsumidor": SIMULATED_CONSUMER,
                     "geradoEm": generated.isoformat().replace("+00:00", "Z"),
-                    "apuracao": RfbSimulator._apuracao(match.group(1), generated)}
+                    "apuracao": apuracao}
         return httpx.Response(200, content=RfbSimulator._encode(document))
 
 

@@ -65,7 +65,7 @@ Na mesma tela, no painel do ambiente ativo, **Testar conexão**, digite a raiz d
 
 O código, o status HTTP e o `error` do OAuth podem ser compartilhados para ajuste; nunca o corpo da resposta, que não é guardado.
 
-## 5. Primeira consulta (débitos ou créditos)
+## 5. Primeira consulta (débitos, créditos, pagamentos ou recolhimentos)
 
 Em `http://127.0.0.1:8080/receita` (o endereço antigo `/receita-producao` redireciona): confira o selo do ambiente ("Produção Restrita (QAS)"), empresa, fonte, **Revisar e confirmar**, raiz digitada, **Abrir consulta**. O histórico mostra: aguardando worker → em processamento → concluída → **aguardando host**. Nessa etapa o worker pediu o link uma vez, guardou só o nome do host e não baixou nada.
 
