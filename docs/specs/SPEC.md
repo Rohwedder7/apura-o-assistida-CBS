@@ -44,6 +44,7 @@ Leia a coluna **Depende de** antes de iniciar. Todas as dependências listadas s
 | [06E · Produção Restrita (QAS) e visualização dos dados](SPEC-06E-producao-restrita.md) | 06D, 05I | Ambiente da Receita na implantação (QAS padrão), dados QAS em /relatorios e simulador fora das empresas cadastradas. |
 | [06F · Ambiente da Receita, endereços, eventos e monitoramento](SPEC-06F-ambiente-e-endpoints.md) | 06D, 06E | Ambiente QAS/PRD e endereços no banco (versões imutáveis), eventos estruturados, monitoramento e relatório de operação. |
 | [06G · Código HTTP da Receita e trilha de auditoria por consulta](SPEC-06G-auditoria-consultas.md) | 06F | Código HTTP da última resposta e motivo em cada evento da Receita; trilha de auditoria por consulta em /receita. |
+| [06H · Desempenho dos relatórios em volume](SPEC-06H-desempenho.md) | 04E, 05M, 06A | Medição ponta a ponta pelo nginx com até 100 mil documentos por feed e PA (`harness/perf_relatorios.py`), exportação contínua sem 504 nem bloqueio do event loop e plano F2–F6 (tipado como padrão, SQL, cache, restauração). |
 | [06B · Homologar, restaurar e liberar a operação](SPEC-06B-homologacao.md) | 06A | Decisão de liberação fiscal e técnica documentada para o escopo efetivamente testado. |
 | [07 · Avaliar emissão futura de DARF](SPEC-07-darf-opcional.md) | 06B | Decisão separada sobre geração de guias RAD/PCONT. |
 

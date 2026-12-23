@@ -8,6 +8,8 @@ documentos chegam um a um pelo cursor da lista tipada (`Percurso`), passam pelo 
 linha, e o arquivo é escrito em disco temporário (memória limitada, sem teto de documentos). Nada é entregue antes do
 fim: a conferência Σ lista = agregação acontece no fim do percurso e qualquer falha descarta o arquivo inteiro. Na
 visão "saldo" o contexto traz o saldo líquido do período (`cbs.relatorios_saldo`).
+SPEC 06H · F1: o predicado, a montagem e a escrita das linhas (e o fechamento do arquivo) rodam numa thread, em lotes
+de `LOTE_LINHAS` documentos, um lote por vez; o event loop só segue o cursor e continua atendendo as outras rotas.
 Dinheiro sai como texto decimal com vírgula; ausente = "Não informado", nunca 0. Texto livre que comece (inclusive
 após espaços) por `=`, `+`, `-`, `@`, tabulação, CR ou variantes de largura total recebe `'` na frente (injeção de
 fórmula); o dinheiro validado segue caminho próprio e não é alterado (−2,00 continua "-2,00").
@@ -15,6 +17,7 @@ fórmula); o dinheiro validado segue caminho próprio e não é alterado (−2,0
 CSV: UTF-8 com BOM, separador `;`, CRLF, contexto repetido em colunas de cada linha. XLSX: aba "Documentos" e aba
 "Contexto", toda célula como texto (chave, CNPJ e dinheiro nunca viram número).
 """
+import asyncio
 import csv
 import io
 import tempfile
@@ -70,6 +73,7 @@ COBERTURA_ROTULO = {"COMPLETA": "Completa", "INCOMPLETA": "Incompleta", "NAO_IMP
 # Arquivo em memória até este tamanho; acima, o temporário vai para o disco (memória limitada em qualquer volume).
 MEMORIA_ARQUIVO = 8 * 1024 * 1024
 ORDENACOES_CONTINUAS = (None, "chave")  # ordens que o cursor da lista tipada entrega sem ordenar em memória
+LOTE_LINHAS = 500  # SPEC 06H: documentos filtrados, montados e escritos por vez fora do event loop
 # SPEC 05K: origem do parceiro; divergência entre níveis vai junto ("Recolhimento (diverge: SAP 99…)").
 ORIGEM_PARCEIRO_ROTULO = {"RECOLHIMENTO": "Recolhimento (niFornecedor)", "SAP": "SAP",
                           "DERIVADO_DA_CHAVE": "Derivado da chave"}
@@ -321,8 +325,10 @@ async def exportar_continuo(percurso: Percurso, visao: str, filtros: Filtros, in
     relatorio = percurso.relatorio
     acumulador = Acumulador()
     sem = dict.fromkeys(SEM_ATRIBUTO, 0)
-    try:
-        async for doc in percurso.documentos():
+
+    def escrever(lote: list[Documento]) -> None:
+        """Numa thread; um lote por vez (o `await` abaixo serializa), então escritor e acumuladores não disputam."""
+        for doc in lote:
             acumulador.adicionar(doc)  # o saldo líquido é do período inteiro: antes dos filtros da tabela
             if not aceita(visao, filtros, operacao, doc, sem, relatorio.corte):
                 continue
@@ -330,10 +336,19 @@ async def exportar_continuo(percurso: Percurso, visao: str, filtros: Filtros, in
             if escolhido is not None and (valor is None or (filtros.somente_positivo and valor <= 0)):
                 continue
             escritor.linha(_linha(visao, doc, valor, com_indicador))
+
+    pendentes: list[Documento] = []
+    try:
+        async for doc in percurso.documentos():
+            pendentes.append(doc)
+            if len(pendentes) >= LOTE_LINHAS:
+                lote, pendentes = pendentes, []
+                await asyncio.to_thread(escrever, lote)
+        await asyncio.to_thread(escrever, pendentes)
         saldo = acumulador.resultado(relatorio) if visao == "saldo" else None
         ctx = _contexto(relatorio, visao, filtros, None if escolhido is None else escolhido.id, "chave",
                         percurso.direcao, gerado_em, saldo)
-        return escritor.finalizar(ctx), escritor.documentos
+        return await asyncio.to_thread(escritor.finalizar, ctx), escritor.documentos
     except BaseException:
         escritor.descartar()
         raise

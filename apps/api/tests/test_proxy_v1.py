@@ -26,7 +26,7 @@ def test_nginx_proxies_api_prefix_without_uri_rewrite_or_error_interception():
     # mantém o limite padrão de corpo (1m).
     locations = re.findall(r"location\s+([^{]*?)\s*\{", conf)
     assert [item for item in locations if "/api" in item] == [
-        "/api/", "= /api/v1/importacoes", "= /api/v1/conciliacoes"]
+        "/api/", "= /api/v1/importacoes", "= /api/v1/conciliacoes", "= /api/v1/relatorios/exportacao"]
     assert "client_max_body_size" not in body
 
 
@@ -127,3 +127,17 @@ def test_nginx_reconciliation_location_fits_the_measured_worst_case():
     indented = len(json.dumps(worst, indent=2).encode())
     assert compact < 9 * 1024 * 1024, compact
     assert indented < 10 * 1024 * 1024, indented
+
+
+def test_nginx_export_location_outlasts_the_continuous_export_without_widening_api():
+    """SPEC 06H · F1: a exportação contínua monta o arquivo inteiro antes do primeiro byte; com 100 mil documentos isso
+    passa dos 15 s de /api/ (504 medido na F0). Só a location exata (GET) ganha 330 s, acima da meta M3 (5 min); o resto
+    da API mantém 15 s e nenhuma location aceita corpo maior por causa disso."""
+    conf = (WEB / "nginx.conf").read_text(encoding="utf-8")
+    body = _location(conf, "= /api/v1/relatorios/exportacao")
+    assert re.search(r"^\s*proxy_pass http://api:8000;\s*$", body, re.MULTILINE)
+    assert re.search(r"^\s*proxy_set_header Host \$http_host;\s*$", body, re.MULTILINE)
+    assert re.search(r"^\s*proxy_connect_timeout 3s;\s*$", body, re.MULTILINE)
+    assert re.search(r"^\s*proxy_read_timeout 330s;\s*$", body, re.MULTILINE)
+    assert "client_max_body_size" not in body and "proxy_request_buffering" not in body
+    assert re.search(r"^\s*proxy_read_timeout 15s;\s*$", _location_api(conf), re.MULTILINE)

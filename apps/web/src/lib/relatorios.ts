@@ -739,6 +739,13 @@ export const historicoPendente = (error: { status: number; code?: string } | und
   error?.status === 503 && error.code === "HISTORICO_PENDENTE";
 export const HISTORICO_PENDENTE_TEXTO = "O histórico tipado dos arquivos da Receita ainda não foi gerado para algum lote deste escopo. "
   + "Os totais não são exibidos para não misturar leituras. Um administrador pode recarregar o histórico em Receita Federal.";
+/** SPEC 06H: título do erro da exportação; a explicação vem do servidor (ex.: 429 EXPORTACAO_EM_ANDAMENTO). */
+export function tituloErroExportacao(code: string | undefined): string {
+  if (code === "EXPORTACAO_EM_ANDAMENTO") return "Exportação em andamento";
+  if (code === "EXPORTACAO_ACIMA_DO_LIMITE") return "Recorte acima do limite de exportação";
+  return "Não foi possível exportar";
+}
+
 /** Título e mensagem do estado de erro: o histórico pendente tem texto próprio (o protocolo de suporte é mantido). */
 export function erroRelatorio(error: ApiError, title: string): { title: string; error: ApiError } {
   if (!historicoPendente(error)) return { title, error };

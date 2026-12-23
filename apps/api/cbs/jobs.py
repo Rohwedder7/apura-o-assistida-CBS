@@ -358,6 +358,9 @@ ERROR_MESSAGES: dict[str, str] = {
     "RAIZ_SEM_EMPRESA": "Não há empresa cadastrada com esta raiz de CNPJ.",
     "EXPORTACAO_ACIMA_DO_LIMITE": (
         "O recorte tem mais documentos do que o limite de exportação. Aplique filtros e exporte novamente."),
+    # SPEC 06H: uma exportação contínua por vez na instalação.
+    "EXPORTACAO_EM_ANDAMENTO": (
+        "Outra exportação grande está sendo gerada nesta instalação. Aguarde alguns minutos e exporte novamente."),
     # SPEC 06D · cofre de credenciais e consulta real em produção.
     "COFRE_INDISPONIVEL": "O cofre de credenciais está indisponível ou selado. Nada foi gravado; tente novamente.",
     "COFRE_NAO_CONFIGURADO": "O cofre de credenciais não está configurado nesta instalação.",
@@ -396,7 +399,7 @@ ERROR_MESSAGES: dict[str, str] = {
         "A Receita concluiu a consulta, mas o host do arquivo ainda não foi confirmado na configuração. Nada foi "
         "baixado."),
 }
-RETRYABLE_CODES = frozenset({"INTERNAL", "QUOTA_EXHAUSTED", "SERVICE_UNAVAILABLE"})
+RETRYABLE_CODES = frozenset({"INTERNAL", "QUOTA_EXHAUSTED", "SERVICE_UNAVAILABLE", "EXPORTACAO_EM_ANDAMENTO"})
 
 
 class PublicJobError(BaseModel):

@@ -546,6 +546,30 @@ async def exportacao_rota(
     })
 
 
+class VagaExportacao:
+    """SPEC 06H · F1: uma exportação contínua por vez no processo (a API roda um único worker do uvicorn). Só o event
+    loop toca o estado (a escrita das linhas vai para uma thread, a vaga não), então não precisa de trava."""
+
+    def __init__(self) -> None:
+        self._ocupada = False
+
+    @property
+    def ocupada(self) -> bool:
+        return self._ocupada
+
+    def tentar(self) -> bool:
+        if self._ocupada:
+            return False
+        self._ocupada = True
+        return True
+
+    def liberar(self) -> None:
+        self._ocupada = False
+
+
+VAGA_EXPORTACAO = VagaExportacao()
+
+
 def _blocos(arquivo: Any, tamanho: int = 64 * 1024):
     try:
         while bloco := arquivo.read(tamanho):
@@ -557,11 +581,26 @@ def _blocos(arquivo: Any, tamanho: int = 64 * 1024):
 async def _exportacao_continua(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
                                visao: str, filtros: Filtros, indicador: str | None, ordenar: str | None,
                                direcao: str, formato: str, inicio: float, store: Persistence, user: UserOut):
-    """SPEC 04E · S6: filtros validados antes de ler; arquivo inteiro em temporário e só então entregue (nunca parcial)."""
+    """SPEC 04E · S6: filtros validados antes de ler; arquivo inteiro em temporário e só então entregue (nunca parcial).
+    SPEC 06H · F1: uma por vez; a segunda recebe 429 EXPORTACAO_EM_ANDAMENTO antes de ler dados ou gravar auditoria. A
+    vaga volta ao fim da geração (sucesso, erro ou cancelamento), antes do envio do arquivo já pronto."""
     try:
         indicador_da_visao(visao, indicador, validar_filtros(visao, filtros))
     except FiltroInvalido:
         raise ValidationFailure("INVALID") from None
+    if not VAGA_EXPORTACAO.tentar():
+        _log_exportacao("EM_ANDAMENTO", formato, inicio)
+        return error_response(request, 429, "EXPORTACAO_EM_ANDAMENTO")
+    try:
+        return await _gerar_continua(request, fontes, base_cnpj, pa, ambiente, visao, filtros, indicador, ordenar,
+                                     direcao, formato, inicio, store, user)
+    finally:
+        VAGA_EXPORTACAO.liberar()
+
+
+async def _gerar_continua(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
+                          visao: str, filtros: Filtros, indicador: str | None, ordenar: str | None, direcao: str,
+                          formato: str, inicio: float, store: Persistence, user: UserOut):
     sentido = direcao if ordenar else "asc"
     try:
         percurso = await fontes.percurso(base_cnpj, pa, ambiente, sentido)

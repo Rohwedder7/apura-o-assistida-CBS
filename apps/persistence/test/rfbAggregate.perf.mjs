@@ -57,12 +57,18 @@ async function main() {
         // SPEC 04E-S6: página exata da exportação contínua (chave em ordem de bytes, documento em conflito marcado).
         const byKey = await explain(client, "lista 1ª página (chave COLLATE C, MARCAR, 1000)",
           rowsQuery({ ...scope, conflito: "MARCAR", limit: 1000, ordenar: "chave" }, at));
+        // SPEC 06H (hipótese 3): página do MEIO do cursor por chave; se custar o mesmo que a 1ª, a vigência é
+        // recalculada no escopo inteiro a cada página.
+        const meio = `SINT-VOL-${String(Math.floor(size / 4)).padStart(9, "0")}`;
+        const cursor = Buffer.from(JSON.stringify([1, "chave", "asc", false, meio, `of1:0:55:${meio}`]), "utf8").toString("base64url");
+        const byKeyMid = await explain(client, "lista página do meio (chave COLLATE C, MARCAR, 1000)",
+          rowsQuery({ ...scope, conflito: "MARCAR", limit: 1000, ordenar: "chave", cursor }, at));
         const filtered = await explain(client, "agregação com filtro de emissão e valor", aggregateQuery({
           ...scope, conflito: "EXCLUIR_DOCUMENTO", medidas: ["DEBITO_APURADO"],
           filtros: { emissaoDe: "2026-06-10T03:00:00Z", emissaoAntesDe: "2026-06-20T03:00:00Z",
             valor: { medida: "DEBITO_APURADO", min: "100.00" } },
         }, at));
-        results.push({ size, agg, first, ordered, byKey, filtered, page });
+        results.push({ size, agg, first, ordered, byKey, byKeyMid, filtered, page });
       });
     }
   } finally {
@@ -72,6 +78,7 @@ async function main() {
   for (const r of results) {
     console.log(`${r.size} versões: agregação ${r.agg.toFixed(0)}; lista 1ª página ${r.first.toFixed(0)} (${r.page - 1} linhas + 1);`
       + ` lista por valor ${r.ordered.toFixed(0)}; lista por chave (exportação) ${r.byKey.toFixed(0)};`
+      + ` página do meio por chave ${r.byKeyMid.toFixed(0)};`
       + ` agregação filtrada ${r.filtered.toFixed(0)}`);
   }
 }
