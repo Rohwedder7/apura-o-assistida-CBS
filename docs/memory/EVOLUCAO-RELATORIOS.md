@@ -63,8 +63,8 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 
 ## Ambientes
 
-- **Migrations.** Última migration no código: `202612200002_rfb_jobs_historico` (02H-S3, CHECK dos jobs do histórico; `rollback-0020.sql` antes do 0019, que vem antes do 0018). `cbs-local` ainda sem a 0018, a 0019 e a 0020.
-- **cbs-local.** Atualizado em 2026-12-17 com a 02F e a 05J (`sh scripts/cbs-real.sh up`; `/api/ready` respondeu `ready`). Backup anterior à 05J: `~/.cbs-backups/cbs-local-pre-05J-20261217-140552.dump`.
+- **Migrations.** As 22 migrations do código estão aplicadas no `cbs-local` (restauração testada em 2026-12-23: 32 tabelas, 22 migrations).
+- **cbs-local.** Em 2026-12-23, código de `a079271`, leitura `paridade`; falta reconstruir as imagens com a correção do `mysql2` (`f982dbf`) e trocar para `tipado` após zerar o histórico pendente. Backup completo testado no mesmo dia (`harness/backup_restauracao.py`).
 - **Testes de banco.** Sempre no projeto descartável `cbs-test` (`compose.test.yaml`, tmpfs, porta 55432 em loopback).
 
 ## Diário
