@@ -128,9 +128,11 @@ export function registerRfbSnapshotRoutes(server: FastifyInstance, prisma: Prism
       WITH c AS (SELECT ${at}::timestamptz AS "at")
       SELECT feeds."feed", h."id"::text AS "loteId", h."sha256", h."version" AS "versao", h."schemaVersion",
         h."capturedAt", h."generatedAt", h."procedencia",
-        EXISTS (SELECT 1 FROM "RfbFactVersion" AS f, c WHERE f."environment" = ${env} AND f."baseCnpj" = ${root}
+        -- EXISTS com a ordem do índice (metric): em volume, sem ela, o planejador varria a tabela até achar a primeira
+        -- linha do escopo, em toda requisição de relatório (SPEC 06H).
+        (SELECT f."metric" FROM "RfbFactVersion" AS f WHERE f."environment" = ${env} AND f."baseCnpj" = ${root}
           AND f."feed" = feeds."feed"::"Feed" AND f."pa" = ${period} AND f."documentKey" IS NOT NULL
-          AND f."knownAt" <= c."at") AS "temFatosNoPa",
+          AND f."knownAt" <= c."at" ORDER BY f."metric" LIMIT 1) IS NOT NULL AS "temFatosNoPa",
         d."seq" AS "coverageSeq", d."state" AS "coverageState", d."reasons" AS "coverageReasons",
         d."validFrom" AS "coverageValidFrom"
       FROM (VALUES ('DEBITOS'), ('CREDITOS')) AS feeds("feed")
@@ -170,11 +172,22 @@ export function registerRfbSnapshotRoutes(server: FastifyInstance, prisma: Prism
       querystring: { type: "object", required: ["environment"], properties: { environment } },
     },
   }, async (request) => {
+    // SPEC 06H: salta de escopo em escopo pelo índice (environment, baseCnpj, feed, pa, ...). O DISTINCT direto lia todos
+    // os fatos do ambiente (~1 s com 5,9 milhões) no começo de cada dashboard.
+    const documentos = Prisma.sql`f."environment" = ${request.query.environment}
+      AND f."feed" IN ('DEBITOS', 'CREDITOS') AND f."documentKey" IS NOT NULL`;
     const rows = await prisma.$queryRaw<{ baseCnpj: string; pa: string }[]>`
-      SELECT DISTINCT f."baseCnpj", f."pa" FROM "RfbFactVersion" AS f
-      WHERE f."environment" = ${request.query.environment} AND f."feed" IN ('DEBITOS', 'CREDITOS')
-        AND f."documentKey" IS NOT NULL
-      ORDER BY f."baseCnpj", f."pa"
+      WITH RECURSIVE escopo AS (
+        (SELECT f."baseCnpj", f."feed", f."pa" FROM "RfbFactVersion" AS f WHERE ${documentos}
+          ORDER BY f."baseCnpj", f."feed", f."pa" LIMIT 1)
+        UNION ALL
+        SELECT p."baseCnpj", p."feed", p."pa" FROM escopo AS e CROSS JOIN LATERAL (
+          SELECT f."baseCnpj", f."feed", f."pa" FROM "RfbFactVersion" AS f
+          WHERE ${documentos} AND (f."baseCnpj", f."feed", f."pa") > (e."baseCnpj", e."feed", e."pa")
+          ORDER BY f."baseCnpj", f."feed", f."pa" LIMIT 1) AS p
+      )
+      SELECT DISTINCT e."baseCnpj", e."pa" FROM escopo AS e
+      ORDER BY e."baseCnpj", e."pa"
       LIMIT ${MAX_SCOPES + 1}`;
     if (rows.length > MAX_SCOPES) return { scopes: [], truncated: true };
     const scopes: { baseCnpj: string; pas: string[] }[] = [];

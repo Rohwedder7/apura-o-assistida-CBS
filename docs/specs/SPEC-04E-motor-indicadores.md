@@ -55,19 +55,21 @@ Saldo líquido = Σ `saldoDevedor` (débitos) − Σ `naoUtilizado.saldoCredor` 
 
 ## S2 · lista tipada com keyset
 
-`POST /internal/v1/rfb-history/rows` com o **mesmo** construtor de predicado da S1 e `conflito: EXCLUIR_DOCUMENTO | MARCAR` (marcar devolve o registro com `conflitoVersao` e `documentoEmConflito`), `ordenar` (`itemKey` padrão, `chave`, `origem`, `documento`, `emissao`, `atualizacao` ou uma medida do feed), `direcao`, `cursor` opaco e `limit` (1..1000). Nulos sempre no fim nas duas direções; desempate por `itemKey`. O cursor carrega ordenação, direção, valor tipado e `itemKey`; cursor de outra ordenação ou malformado = 400 `CURSOR_INVALIDO`.
+`POST /internal/v1/rfb-history/rows` com o **mesmo** construtor de predicado da S1 e `conflito: EXCLUIR_DOCUMENTO | MARCAR` (marcar devolve o registro com `conflitoVersao` e `documentoEmConflito`), `ordenar` (`itemKey` padrão, `chave`, `origem`, `documento`, `emissao`, `atualizacao` ou uma medida do feed), `direcao`, `cursor` opaco e `limit` (1..5000, SPEC 06H). Nulos sempre no fim nas duas direções; desempate por `itemKey`. O cursor carrega ordenação, direção, valor tipado e `itemKey`; cursor de outra ordenação ou malformado = 400 `CURSOR_INVALIDO`.
 
 - Filtros (S1 e S2): `origem[]`, `documento[]`, `chave` (contém, sem diferenciar caixa), `emissaoDe`/`emissaoAntesDe` e `atualizacaoDe`/`atualizacaoAntesDe` (instantes; a FastAPI converte o dia civil de Brasília), `valor{medida, min?, max?}` (string decimal; mín > máx = 400; registro com a medida nula fica fora).
 - Registro: `{itemKey, pa, origem, documento, chave, emissao, registro, atualizacao, knownAt, sourcePointer, loteId, loteSha256, loteVersao, loteCapturedAt, escritaPor, valores{coluna: "0.00"|null}, conflitoVersao, documentoEmConflito}`; instantes ISO UTC com microssegundos. Sem NI, tíquete, `rawRef` ou hash de valor.
 - Sem teto de 50 mil: a lista percorre qualquer volume por keyset.
+- SPEC 06H · F3: `limit` até 5000; com `ordenar = chave`, `conflito = MARCAR` e sem filtros, a página é escolhida antes de calcular a vigência (a chave é parte do `itemKey` por CHECK do banco, então não muda entre versões). Mesmo resultado, provado por teste contra a consulta sobre a vigência inteira.
 
 ## S3 · troca de leitura com paridade
 
 - `CBS_RELATORIOS_LEITURA = eav | tipado | paridade` (padrão `eav`; valor inválido impede o boot da API); declarada nos `compose*.yaml` do serviço `api`.
 - `FonteReceitaTipada` (`relatorios_fontes.py`): mesmo cabeça (`rfb-snapshot/head`: lote, cobertura, corte), registros pela lista tipada no corte do cabeça (`conflito = MARCAR`), conferência Σ lista = agregação no mesmo corte, e fatos montados como na leitura EAV (omitido = 0,00 `OMITIDO_ZERO`, ponteiro do campo = ponteiro do registro + caminho oficial). Lote oficial com fato no PA e sem histórico tipado = 503 `HISTORICO_PENDENTE` (sem cair para o EAV).
 - `paridade`: calcula pelos dois caminhos, devolve o EAV e registra divergência só com contagens, feed e identificadores (`docId`, `loteId`), sem valores fiscais, CNPJ ou chave. Histórico pendente em paridade = registrado como divergência `HISTORICO_PENDENTE` e o EAV segue.
-- Chave do cache inclui a fonte (`eav`/`tipado`) e a versão do motor (`MOTOR_VERSAO`).
+- Chave do cache inclui a fonte (`eav`/`tipado`) e a versão do motor (`MOTOR_VERSAO`). O relatório montado também é guardado (SPEC 06H · F4), exceto em `paridade`, que compara a cada requisição.
 - Diferença conhecida de forma: `emissao`/`registro` vêm do histórico como instante UTC (o EAV guarda o texto do arquivo, com o fuso original). A paridade compara instantes; a tela mostra a data.
+- Diferença conhecida de precisão (achada em paridade no ambiente do usuário, 2026-12-23): a Receita envia `atualizacao` com microssegundos. O histórico tipado guarda o instante completo; a escrita EAV (`factsOf` em `apps/persistence/src/coverage.ts`, `new Date(originAt)`) ainda trunca `RfbFactVersion.originAt` em milissegundos. A paridade trunca os dois lados em milissegundos (sem arredondar) só para comparar: diferença abaixo de 1 ms = igual; de 1 ms ou mais continua `ATRIBUTO`. Os dados e a leitura tipada não mudam. Consequência: duas versões do mesmo registro dentro do mesmo milissegundo são empate no EAV (vence a conhecida antes e, com valores diferentes, `CONFLITO_VERSAO`) e ordenadas no tipado (vence a mais nova). Nesse caso a paridade acusa a diferença, e o tipado é o correto.
 
 ## S4 · saldo líquido
 

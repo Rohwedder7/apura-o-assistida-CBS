@@ -29,6 +29,7 @@ Atenção (pendência para dados reais): chave e parceiro trafegam na query e ap
 import logging
 import os
 import time
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -82,13 +83,17 @@ from cbs.relatorios_exportacao import (
     exportar_continuo,
 )
 from cbs.relatorios_fontes import (
+    CACHE_RELATORIOS,
+    AcimaDoTeto,
     CacheReceita,
     CenarioSintetico,
     FonteIndisponivel,
     FonteReceitaBanco,
     FonteSapSintetica,
     HistoricoPendente,
+    ReceitaCarregada,
     carregar_vinculos,
+    chave_relatorio,
     fixtures_relatorios_dir,
     fonte_receita,
     modo_leitura,
@@ -108,11 +113,15 @@ class FontesRelatorio:
     continuam no EAV. `directory=None` resolve `CBS_FIXTURES` a cada uso; a Receita nunca é lida de lá."""
 
     def __init__(self, store: Any, directory: Path | None = None, cache: CacheReceita | None = None,
-                 leitura: str | None = None):
+                 leitura: str | None = None, relatorios: CacheReceita | None = None):
         self.directory = directory
         # SPEC 04E · S3: eav (padrão), tipado ou paridade (CBS_RELATORIOS_LEITURA, validada no boot).
         self.leitura = modo_leitura() if leitura is None else leitura
         self._store = store
+        # SPEC 06H · F4: relatórios montados do processo; com cache próprio da Receita (testes), montados próprios.
+        self._relatorios = relatorios
+        if relatorios is None:  # (um cache vazio é falso: comparar com None)
+            self._relatorios = CACHE_RELATORIOS if cache is None else CacheReceita()
         self._cortes: dict[tuple[str, str, str], Any] = {}  # SPEC 05L: corte de conhecimento do cabeça lido
         self._escopos = FonteReceitaBanco(store, cache=cache)
         self._receita = fonte_receita(store, self.leitura, cache=cache)
@@ -140,13 +149,28 @@ class FontesRelatorio:
             return None
         self._cortes[(ambiente, base_cnpj, pa)] = receita.corte_conhecimento
         vinculos = await self.vinculos(ambiente, base_cnpj, receita.corte_conhecimento)
-        if ambiente != AMBIENTE_DEMO:
-            # Ambiente real: nunca o SAP nem o corte do cenário sintético.
-            return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente,
-                                           vinculos)
-        corte, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
-        return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte, None, AMBIENTE_DEMO,
-                                       vinculos)
+        return await self._completo(base_cnpj, pa, ambiente, receita, vinculos)
+
+    async def _completo(self, base_cnpj: str, pa: str, ambiente: str, receita: ReceitaCarregada,
+                        vinculos: Any) -> Relatorio:
+        """O relatório de /relatorios: lote e corte SAP do cenário só na demonstração (ambiente real: nunca)."""
+        corte, lote = (None, None) if ambiente != AMBIENTE_DEMO else await run_in_threadpool(
+            self._lado_sap, base_cnpj, pa)
+        return await self._montar(base_cnpj, pa, ambiente, receita, lote, corte, vinculos)
+
+    async def _montar(self, base_cnpj: str, pa: str, ambiente: str, receita: ReceitaCarregada, lote: Any, corte: Any,
+                      vinculos: Any) -> Relatorio:
+        """SPEC 06H · F4: monta fora do event loop e guarda pelo que muda o resultado (`chave_relatorio`)."""
+        chave = chave_relatorio(receita, lote, corte, vinculos)
+        if chave is None:
+            return await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte, None, ambiente, vinculos)
+        async with self._relatorios.trava(chave):
+            relatorio = self._relatorios.obter(chave)
+            if relatorio is None:
+                relatorio = await run_in_threadpool(montar_relatorio, base_cnpj, pa, receita, lote, corte, None,
+                                                    ambiente, vinculos)
+                self._relatorios.guardar(chave, relatorio, len(relatorio.documentos))
+        return relatorio
 
     @property
     def store(self) -> Any:
@@ -179,19 +203,16 @@ class FontesRelatorio:
         vinculos = await self.vinculos(ambiente, base_cnpj, corte) if completo else None
         itens: list[tuple[str, Any]] = []
         for pa in pas:
-            receita = await self._receita.carregar(base_cnpj, pa, ambiente, corte)
+            # SPEC 06H · F5: `corte` é o relógio do banco (lido acima), então a leitura é reaproveitada do cache.
+            receita = await self._receita.carregar(base_cnpj, pa, ambiente, corte, relogio=True)
             if receita is None:
                 itens.append((pa, None))
-            elif not completo:
-                itens.append((pa, await run_in_threadpool(
-                    montar_relatorio, base_cnpj, pa, receita, None, corte, None, ambiente)))
-            elif ambiente != AMBIENTE_DEMO:
-                itens.append((pa, await run_in_threadpool(
-                    montar_relatorio, base_cnpj, pa, receita, None, None, None, ambiente, vinculos)))
+            elif completo:
+                itens.append((pa, await self._completo(base_cnpj, pa, ambiente, receita, vinculos)))
             else:
-                corte_sap, lote = await run_in_threadpool(self._lado_sap, base_cnpj, pa)
-                itens.append((pa, await run_in_threadpool(
-                    montar_relatorio, base_cnpj, pa, receita, lote, corte_sap, None, AMBIENTE_DEMO, vinculos)))
+                # Sem lote SAP, os documentos não dependem do corte: guarda sem ele e aplica o corte desta leitura.
+                montado = await self._montar(base_cnpj, pa, ambiente, receita, None, None, None)
+                itens.append((pa, replace(montado, corte=corte)))
         return corte, itens
 
 
@@ -293,6 +314,19 @@ def _log(resultado: str, inicio: float, documentos_: int = 0) -> None:
                 int((time.monotonic() - inicio) * 1000))
 
 
+def _fonte_falhou(request: Request, erro: FonteIndisponivel, inicio: float) -> Response:
+    """Falha da leitura, sempre sem total parcial. SPEC 04E: histórico pendente tem 503 próprio (nunca cai para o EAV em
+    silêncio). SPEC 06H: acima do teto é 422 não repetível, porque tentar de novo não muda o resultado."""
+    if isinstance(erro, HistoricoPendente):
+        _log("HISTORICO_PENDENTE", inicio)
+        return error_response(request, 503, "HISTORICO_PENDENTE")
+    if isinstance(erro, AcimaDoTeto):
+        _log("ACIMA_DO_TETO", inicio)
+        return error_response(request, 422, "RELATORIO_ACIMA_DO_TETO")
+    _log("FONTE_INDISPONIVEL", inicio)
+    return error_response(request, 503, "SERVICE_UNAVAILABLE")
+
+
 async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, pa: str, ambiente: str,
                     user: UserOut) -> Relatorio | Any:
     _ambiente(ambiente, user)
@@ -300,13 +334,8 @@ async def _carregar(request: Request, fontes: FontesRelatorio, base_cnpj: str, p
     inicio = time.monotonic()
     try:
         relatorio = await fontes.relatorio(base_cnpj, pa, ambiente)
-    except HistoricoPendente:
-        # SPEC 04E: leitura tipada com lote sem histórico tipado; nunca cai para o EAV em silêncio.
-        _log("HISTORICO_PENDENTE", inicio)
-        return error_response(request, 503, "HISTORICO_PENDENTE")
-    except FonteIndisponivel:
-        _log("FONTE_INDISPONIVEL", inicio)
-        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    except FonteIndisponivel as erro:
+        return _fonte_falhou(request, erro, inicio)
     if relatorio is None:
         _log("ESCOPO_SEM_DADOS", inicio)
         return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
@@ -366,7 +395,7 @@ async def resumo_rota(
     if not isinstance(relatorio, Relatorio):
         return relatorio
     try:
-        return resumo(relatorio, visao, filtros)
+        return await run_in_threadpool(resumo, relatorio, visao, filtros)
     except FiltroInvalido:
         raise ValidationFailure("INVALID") from None
 
@@ -382,7 +411,7 @@ async def documentos_rota(
     if not isinstance(relatorio, Relatorio):
         return relatorio
     try:
-        data = documentos(relatorio, visao, filtros, indicador, pagina, tamanho, ordenar, direcao)
+        data = await run_in_threadpool(documentos, relatorio, visao, filtros, indicador, pagina, tamanho, ordenar, direcao)
     except FiltroInvalido:
         raise ValidationFailure("INVALID") from None
     return {"contexto": contexto(relatorio), **data}
@@ -408,14 +437,10 @@ async def posicao_rota(
             _log("ESCOPO_SEM_DADOS", inicio)
             return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
         corte, itens = await fontes.posicao(base_cnpj, sorted(pas), environment)
-    except HistoricoPendente:
-        _log("HISTORICO_PENDENTE", inicio)
-        return error_response(request, 503, "HISTORICO_PENDENTE")
-    except FonteIndisponivel:
-        _log("FONTE_INDISPONIVEL", inicio)
-        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    except FonteIndisponivel as erro:
+        return _fonte_falhou(request, erro, inicio)
     _log("OK", inicio, sum(len(rel.documentos) for _pa, rel in itens if rel is not None))
-    dados = posicao(itens, corte, environment)
+    dados = await run_in_threadpool(posicao, itens, corte, environment)
     return {"contexto": {"environment": environment, "baseCnpj": base_cnpj, "paDe": pa_de, "paAte": pa_ate,
                          "corte": dados["corte"], "aprovacaoFiscal": "NAO_APROVADA",
                          "evidencia": "SINTETICA_SOFTWARE" if environment == AMBIENTE_DEMO else "RECEITA_SEM_SAP",
@@ -438,7 +463,7 @@ async def fornecedores_rota(
     if not isinstance(relatorio, Relatorio):
         return relatorio
     try:
-        dados = fornecedores(relatorio, filtros, ordenar, direcao, pagina, tamanho)
+        dados = await run_in_threadpool(fornecedores, relatorio, filtros, ordenar, direcao, pagina, tamanho)
     except FiltroInvalido:
         raise ValidationFailure("INVALID") from None
     return {"contexto": contexto(relatorio), **dados}
@@ -453,7 +478,7 @@ async def idade_rota(
     if not isinstance(relatorio, Relatorio):
         return relatorio
     try:
-        dados = idade(relatorio, filtros, filtros.idade_limites)
+        dados = await run_in_threadpool(idade, relatorio, filtros, filtros.idade_limites)
     except FiltroInvalido:
         raise ValidationFailure("INVALID") from None
     return {"contexto": contexto(relatorio), **dados}
@@ -479,14 +504,10 @@ async def evolucao_rota(
             _log("ESCOPO_SEM_DADOS", inicio)
             return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
         corte, itens = await fontes.posicao(base_cnpj, sorted(pas), environment)
-    except HistoricoPendente:
-        _log("HISTORICO_PENDENTE", inicio)
-        return error_response(request, 503, "HISTORICO_PENDENTE")
-    except FonteIndisponivel:
-        _log("FONTE_INDISPONIVEL", inicio)
-        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    except FonteIndisponivel as erro:
+        return _fonte_falhou(request, erro, inicio)
     _log("OK", inicio, sum(len(rel.documentos) for _pa, rel in itens if rel is not None))
-    dados = evolucao(itens, corte, environment)
+    dados = await run_in_threadpool(evolucao, itens, corte, environment)
     return {"contexto": {"environment": environment, "baseCnpj": base_cnpj, "paDe": pa_de, "paAte": pa_ate,
                          "corte": dados["corte"], "aprovacaoFiscal": "NAO_APROVADA",
                          "evidencia": "SINTETICA_SOFTWARE" if environment == AMBIENTE_DEMO else "RECEITA_SEM_SAP",
@@ -639,7 +660,7 @@ async def detalhe_rota(
     relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         return relatorio
-    data = detalhe(relatorio, doc_id)
+    data = await run_in_threadpool(detalhe, relatorio, doc_id)
     if data is None:
         return error_response(request, 404, "RELATORIO_DOCUMENTO_NAO_ENCONTRADO")
     # SPEC 06A: detalhe só sai com a trilha gravada (falha = 503 sem dado).
@@ -716,7 +737,7 @@ async def composicao_rota(
     relatorio = await _carregar(request, fontes, base_cnpj, pa, environment, user)
     if not isinstance(relatorio, Relatorio):
         return relatorio
-    return {"contexto": contexto(relatorio), **composicao_debitos(relatorio)}
+    return {"contexto": contexto(relatorio), **(await run_in_threadpool(composicao_debitos, relatorio))}
 
 
 @router.get("/apis")
@@ -806,12 +827,8 @@ async def _janela(request: Request, fontes: FontesRelatorio, user: UserOut, ambi
             _log("ESCOPO_SEM_DADOS", inicio)
             return error_response(request, 404, "RELATORIO_ESCOPO_SEM_DADOS")
         corte, itens = await fontes.posicao(base_cnpj, lidos, ambiente, completo=completo)
-    except HistoricoPendente:
-        _log("HISTORICO_PENDENTE", inicio)
-        return error_response(request, 503, "HISTORICO_PENDENTE")
-    except FonteIndisponivel:
-        _log("FONTE_INDISPONIVEL", inicio)
-        return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    except FonteIndisponivel as erro:
+        return _fonte_falhou(request, erro, inicio)
     por_pa = dict(itens)
     return corte, [(p, por_pa.get(p)) for p in pas], inicio
 
@@ -835,7 +852,7 @@ async def dashboard_serie_rota(
     if not isinstance(lido, tuple):
         return lido
     corte, itens, inicio = lido
-    dados = serie(itens, corte, environment, pa)
+    dados = await run_in_threadpool(serie, itens, corte, environment, pa)
     _log("OK", inicio, sum(len(rel.documentos) for _p, rel in itens if rel is not None))
     return {"contexto": _contexto_janela(environment, base_cnpj, pa, janela, corte, itens),
             **{k: v for k, v in dados.items() if k not in ("corte", "ambiente")}}
@@ -855,7 +872,7 @@ async def dashboard_fornecedores_rota(
     if not isinstance(lido, tuple):
         return lido
     corte, itens, inicio = lido
-    dados = fornecedores_painel(itens, pa, base, top, grupo, limites_idade())
+    dados = await run_in_threadpool(fornecedores_painel, itens, pa, base, top, grupo, limites_idade())
     _log("OK", inicio, sum(len(rel.documentos) for _p, rel in itens if rel is not None))
     return {"contexto": _contexto_janela(environment, base_cnpj, pa, janela, corte, itens), **dados}
 
@@ -870,6 +887,6 @@ async def dashboard_conciliacao_rota(
     if not isinstance(lido, tuple):
         return lido
     corte, itens, inicio = lido
-    dados = conciliacao_painel(itens, pa)
+    dados = await run_in_threadpool(conciliacao_painel, itens, pa)
     _log("OK", inicio, sum(len(rel.documentos) for _p, rel in itens if rel is not None))
     return {"contexto": _contexto_janela(environment, base_cnpj, pa, janela, corte, itens), **dados}

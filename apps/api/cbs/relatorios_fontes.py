@@ -19,15 +19,19 @@
 Qualquer falha de leitura, parse ou contrato vira `FonteIndisponivel` (503): nunca um total parcial. Logs e erros
 nunca citam CNPJ, chave, valor ou caminho.
 """
+import asyncio
+import hashlib
 import logging
 import os
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
@@ -36,12 +40,14 @@ from cbs.relatorios import (
     Cobertura,
     Documento,
     EvidenciaLote,
+    FatosDoFeed,
+    FatosDoRegistro,
     FeedReceita,
     LoteRef,
     Percurso,
+    Registro,
     Relatorio,
     Vinculos,
-    agrupar_fatos,
     construir,
     doc_id,
     documento,
@@ -67,8 +73,15 @@ ARQUIVO_FEED = {"DEBITOS": "rfb-debitos.json", "CREDITOS": "rfb-creditos.json"}
 AMBIENTE = "demo"
 MAX_ARQUIVO = 12 * 1024 * 1024
 MAX_PAGINAS = 50
+# SPEC 06H: na leitura tipada a página conta registros (não fatos): 100 mil por feed e PA, o volume medido. Acima
+# disso, `AcimaDoTeto` (a exportação contínua não tem teto). 5000 = `ROWS_MAX_LIMIT` da persistência.
+MAX_PAGINAS_TIPADA = 20
+LIMITE_PAGINA_TIPADA = 5000
 LIMITE_PAGINA = 1000
-CACHE_ENTRADAS = 8
+# SPEC 06H · F4: uma janela de 12 PAs dos dashboards cabe junto com os relatórios abertos; o limite que protege a
+# memória é o de documentos.
+CACHE_ENTRADAS = 32
+CACHE_DOCUMENTOS = 250_000
 logger = logging.getLogger("cbs.relatorios")
 # SPEC 04E · S3: fonte da Receita nos relatórios. `eav` (padrão), `tipado` (histórico da 02H) ou `paridade` (os dois,
 # devolve o EAV e registra divergência). Valor inválido impede o boot da API (main.py chama `modo_leitura`).
@@ -83,6 +96,10 @@ class FonteIndisponivel(Exception):
 class HistoricoPendente(FonteIndisponivel):
     """SPEC 04E: leitura tipada com lote oficial do escopo sem histórico tipado (pendente de backfill). 503 próprio,
     sem cair para o EAV."""
+
+
+class AcimaDoTeto(FonteIndisponivel):
+    """SPEC 06H: o PA tem mais dados do que a leitura comporta (nunca um total parcial). 422 próprio, não repetível."""
 
 
 def modo_leitura(env: Mapping[str, str] | None = None) -> str:
@@ -151,6 +168,14 @@ class ReceitaCarregada:
     # SPEC 05K: corte de conhecimento do cabeça desta leitura (relógio do banco ou o corte explícito). Os vínculos de
     # fornecedor dos recolhimentos são lidos neste corte, nunca no corte SAP do cenário.
     corte_conhecimento: datetime | None = None
+    # SPEC 06H · F4: identidade da leitura (a chave do cache). None = leitura que não pode ser reaproveitada.
+    chave: Hashable | None = None
+
+    @property
+    def documentos(self) -> int:
+        """Registros lidos (peso no cache): todo registro traz todas as métricas do feed."""
+        return sum(-(-len(feed.facts) // len(DOCUMENT_METRICS[nome])) + len(feed.conflitos)
+                   for nome, feed in self.feeds.items() if feed is not None)
 
 
 def _ler(path: Path) -> bytes:
@@ -227,35 +252,83 @@ class FonteSapSintetica:
 
 class CacheReceita:
     """LRU em processo. Chave inclui o lote-cabeça e a declaração vigente de cada feed: dado versionado é imutável e
-    um lote novo muda a chave, então não há invalidação manual. Só é consultado depois de um cabeça lido com sucesso."""
+    um lote novo muda a chave, então não há invalidação manual. Só é consultado depois de um cabeça lido com sucesso.
 
-    def __init__(self, entradas: int = CACHE_ENTRADAS):
+    SPEC 06H · F4: também limitado pelo total de documentos guardados (a memória cresce com eles, não com o número de
+    escopos); um valor sozinho acima do limite não é guardado. `trava` evita que duas requisições simultâneas da mesma
+    chave (a tela pede /resumo e /documentos juntos) leiam e montem o mesmo escopo duas vezes."""
+
+    def __init__(self, entradas: int = CACHE_ENTRADAS, documentos: int = CACHE_DOCUMENTOS):
         self._entradas = entradas
-        self._itens: OrderedDict[Hashable, Any] = OrderedDict()
+        self._documentos = documentos
+        self._itens: OrderedDict[Hashable, tuple[Any, int]] = OrderedDict()
+        self._total = 0
+        self._travas: WeakValueDictionary[Hashable, asyncio.Lock] = WeakValueDictionary()
 
     def __len__(self) -> int:
         return len(self._itens)
+
+    @property
+    def documentos(self) -> int:
+        return self._total
+
+    def trava(self, chave: Hashable) -> asyncio.Lock:
+        """Vive enquanto alguém a segura ou espera por ela."""
+        trava = self._travas.get(chave)
+        if trava is None:
+            trava = self._travas[chave] = asyncio.Lock()
+        return trava
 
     def obter(self, chave: Hashable) -> Any:
         if chave not in self._itens:
             return None
         self._itens.move_to_end(chave)
-        return self._itens[chave]
+        return self._itens[chave][0]
 
-    def guardar(self, chave: Hashable, valor: Any) -> None:
-        self._itens[chave] = valor
-        self._itens.move_to_end(chave)
-        while len(self._itens) > self._entradas:
-            self._itens.popitem(last=False)
+    def _retirar(self, chave: Hashable) -> None:
+        self._total -= self._itens.pop(chave)[1]
+
+    def guardar(self, chave: Hashable, valor: Any, documentos: int = 0) -> None:
+        if chave in self._itens:
+            self._retirar(chave)
+        if documentos > self._documentos:
+            return
+        self._itens[chave] = (valor, documentos)
+        self._total += documentos
+        while len(self._itens) > self._entradas or self._total > self._documentos:
+            self._retirar(next(iter(self._itens)))
 
 
 _CACHE_PADRAO = CacheReceita()
+CACHE_RELATORIOS = CacheReceita()  # SPEC 06H · F4: `Relatorio` montado (ver `chave_relatorio`)
+
+
+def identidade_vinculos(vinculos: Vinculos | None) -> str:
+    """Conteúdo dos vínculos de fornecedor (não a referência): entram no parceiro de cada documento."""
+    if vinculos is None:
+        return "SEM_LEITURA"
+    resumo = hashlib.sha256(vinculos.situacao.encode())
+    for chave in sorted(vinculos.fornecedores):
+        resumo.update(f"|{chave}={','.join(sorted(vinculos.fornecedores[chave]))}".encode())
+    return resumo.hexdigest()
+
+
+def chave_relatorio(receita: "ReceitaCarregada", lote: LoteSapCarregado | None, corte: datetime | None,
+                    vinculos: Vinculos | None) -> Hashable | None:
+    """SPEC 06H · F4: tudo o que muda o relatório montado: a leitura da Receita (ambiente, raiz, PA, fonte, motor, lotes
+    e declarações), o lote SAP, o corte do cenário e os vínculos. None = não guardar (ex.: paridade, que tem de comparar
+    as duas leituras a cada requisição)."""
+    if receita.chave is None:
+        return None
+    return (receita.chave, None if lote is None else lote.sha256, None if corte is None else utc_text(corte),
+            identidade_vinculos(vinculos))
 
 
 def chave_cache(fonte: str, ambiente: str, base_cnpj: str, pa: str, cabeca: Any,
                 corte: datetime | None = None) -> Hashable:
     """SPEC 04E: a chave inclui a fonte (eav/tipado) e a versão do motor, além do lote-cabeça e da declaração. Corte
-    explícito (S5, posição por competência) entra na chave: o mesmo cabeça em outro corte pode ter outra vigência."""
+    explícito entra na chave: o mesmo cabeça em outro corte pode ter outra vigência. SPEC 06H · F5: o corte que é o
+    relógio do banco (posição e dashboards) não entra, porque é a mesma leitura do padrão: o estado atual do cabeça."""
     return (MOTOR_VERSAO, fonte, ambiente, base_cnpj, pa, tuple(sorted(
         (feed, item.loteId, None if item.cobertura is None else item.cobertura.seq)
         for feed, item in cabeca.feeds.items())), None if corte is None else utc_text(corte))
@@ -315,7 +388,7 @@ class FonteReceitaBanco:
             depois = pagina.nextAfter
             if depois is None:
                 return linhas
-        raise FonteIndisponivel()  # acima do teto: nunca um total parcial
+        raise AcimaDoTeto()  # nunca um total parcial
 
     async def corte_atual(self, ambiente: str, base_cnpj: str, pa: str) -> datetime:
         """SPEC 04E · S5: o relógio do banco fixado por um cabeça; a posição lê todos os PAs neste mesmo corte."""
@@ -325,19 +398,25 @@ class FonteReceitaBanco:
             raise FonteIndisponivel() from error
 
     async def carregar(self, base_cnpj: str, pa: str, ambiente: str = AMBIENTE,
-                       corte: datetime | None = None) -> ReceitaCarregada | None:
+                       corte: datetime | None = None, relogio: bool = False) -> ReceitaCarregada | None:
         """SPEC 06E: `ambiente` = demo ou o ambiente real ativo; os lotes de um ambiente nunca aparecem em outro.
-        SPEC 04E · S5: `corte` explícito lê o estado conhecido naquele instante (padrão: relógio do banco)."""
+        SPEC 04E · S5: `corte` explícito lê o estado conhecido naquele instante (padrão: relógio do banco). SPEC 06H · F5:
+        `relogio` = esse corte acabou de sair de `corte_atual` (relógio do banco), então não separa a chave do cache."""
         try:
             cabeca = await self._store.rfb_snapshot_head(ambiente, base_cnpj, pa, cutoff=corte)
         except Exception as error:
             raise FonteIndisponivel() from error
         if not cabeca.feeds or not any(feed.temFatosNoPa for feed in cabeca.feeds.values()):
             return None
-        chave = chave_cache("eav", ambiente, base_cnpj, pa, cabeca, corte)
-        guardada = self._cache.obter(chave)
-        if guardada is not None:
-            return _no_corte(guardada, cabeca.corteConhecimento)
+        chave = chave_cache("eav", ambiente, base_cnpj, pa, cabeca, None if relogio else corte)
+        async with self._cache.trava(chave):
+            guardada = self._cache.obter(chave)
+            if guardada is None:
+                guardada = await self._ler(ambiente, base_cnpj, pa, cabeca, chave)
+                self._cache.guardar(chave, guardada, guardada.documentos)
+        return _no_corte(guardada, cabeca.corteConhecimento)
+
+    async def _ler(self, ambiente: str, base_cnpj: str, pa: str, cabeca: Any, chave: Hashable) -> ReceitaCarregada:
         feeds: dict[str, FeedReceita | None] = {}
         try:
             for feed in FEEDS:
@@ -346,34 +425,37 @@ class FonteReceitaBanco:
                     feeds[feed] = None
                     continue
                 linhas = await self._fatos(ambiente, base_cnpj, pa, feed, cabeca.corteConhecimento) if head.temFatosNoPa else []
-                if any(linha.feed != feed or linha.pa != pa for linha in linhas):
-                    raise FonteIndisponivel()
-                # SPEC 02F: um fato em conflito de versão invalida o documento inteiro (nenhum valor dele é usado).
-                conflitos = frozenset(linha.documentKey for linha in linhas if linha.conflitoVersao)
-                linhas = [linha for linha in linhas if linha.documentKey not in conflitos]
-                feeds[feed] = FeedReceita(
-                    feed=feed, sha256=head.sha256, schema_version=head.schemaVersion, generated_at=head.generatedAt,
-                    facts=tuple(_fato_oficial(linha) for linha in linhas),
-                    evidencia=EvidenciaLote(
-                        lote_id=head.loteId, sha256=head.sha256, versao=head.versao,
-                        schema_version=head.schemaVersion, captured_at=head.capturedAt,
-                        generated_at=head.generatedAt, procedencia=head.procedencia),
-                    lotes={f"{linha.itemKey}|{linha.metric}": LoteRef(linha.loteId, linha.loteSha256,
-                                                                      linha.loteCapturedAt) for linha in linhas},
-                    conflitos=conflitos,
-                )
+                feeds[feed] = await asyncio.to_thread(_feed_eav, feed, pa, head, linhas)
         except FonteIndisponivel:
             raise
         except Exception as error:
             raise FonteIndisponivel() from error
-        carregada = ReceitaCarregada(
-            feeds=feeds,
-            cobertura={NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS},
-            conhecido_em=max(item.capturedAt for item in cabeca.feeds.values()),
-            corte_conhecimento=cabeca.corteConhecimento,
-        )
-        self._cache.guardar(chave, carregada)
-        return carregada
+        return _carregada(feeds, cabeca, chave)
+
+
+def _feed_eav(feed: str, pa: str, head: Any, linhas: list[Any]) -> FeedReceita:
+    """Fora do event loop (SPEC 06H · F4): puro, sem rede."""
+    if any(linha.feed != feed or linha.pa != pa for linha in linhas):
+        raise FonteIndisponivel()
+    # SPEC 02F: um fato em conflito de versão invalida o documento inteiro (nenhum valor dele é usado).
+    conflitos = frozenset(linha.documentKey for linha in linhas if linha.conflitoVersao)
+    linhas = [linha for linha in linhas if linha.documentKey not in conflitos]
+    return FeedReceita(
+        feed=feed, sha256=head.sha256, schema_version=head.schemaVersion, generated_at=head.generatedAt,
+        facts=tuple(_fato_oficial(linha) for linha in linhas), evidencia=_evidencia(head),
+        lotes={f"{linha.itemKey}|{linha.metric}": LoteRef(linha.loteId, linha.loteSha256, linha.loteCapturedAt)
+               for linha in linhas},
+        conflitos=conflitos,
+    )
+
+
+def _carregada(feeds: dict[str, FeedReceita | None], cabeca: Any, chave: Hashable) -> ReceitaCarregada:
+    return ReceitaCarregada(
+        feeds=feeds,
+        cobertura={NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS},
+        conhecido_em=max(item.capturedAt for item in cabeca.feeds.values()),
+        corte_conhecimento=cabeca.corteConhecimento, chave=chave,
+    )
 
 
 # ---- Receita do histórico tipado e paridade (SPEC 04E · S3) ----
@@ -395,26 +477,127 @@ def _conferir_soma(feed: str, agregacao: Agregacao, validas: list[RegistroTipado
             raise FonteIndisponivel()
 
 
-def _fatos_tipados(feed: str, linhas: list[RegistroTipado]) -> tuple[list[OfficialFact], dict[str, LoteRef]]:
+class LotesPorRegistro(Mapping[str, LoteRef]):
+    """`lotes` ("itemKey|métrica" -> lote) guardado por registro: na leitura tipada todas as métricas vêm do mesmo lote,
+    e uma entrada por métrica custaria a maior parte da memória do escopo (SPEC 06H · F4)."""
+
+    def __init__(self, feed: str, por_registro: dict[str, LoteRef]):
+        self._feed, self._por_registro = feed, por_registro
+
+    def __getitem__(self, chave: str) -> LoteRef:
+        registro, _, metrica = chave.rpartition("|")
+        if metrica not in MEDIDAS[self._feed]:
+            raise KeyError(chave)
+        return self._por_registro[registro]
+
+    def __iter__(self) -> Iterator[str]:
+        return (f"{registro}|{metrica}" for registro in self._por_registro for metrica in MEDIDAS[self._feed])
+
+    def __len__(self) -> int:
+        return len(self._por_registro) * len(MEDIDAS[self._feed])
+
+
+# (métrica, coluna tipada, caminho oficial) na ordem oficial de cada feed.
+_CAMPOS = {feed: tuple((metrica, HISTORICO_COLUNA[metrica], "/".join(caminho)) for caminho, metrica, _ in regras)
+           for feed, regras in DOCUMENT_METRICS.items()}
+_COLUNA = {feed: {metrica: coluna for metrica, coluna, _ in campos} for feed, campos in _CAMPOS.items()}
+
+
+class _FatosDaLinha(FatosDoRegistro):
     """Mesma forma da leitura EAV: omitido = 0,00 OMITIDO_ZERO (ADR 013 D9); ponteiro do campo = ponteiro do registro +
     caminho oficial; emissão e registro como instante UTC (o EAV guarda o texto do arquivo)."""
-    fatos: list[OfficialFact] = []
-    lotes: dict[str, LoteRef] = {}
+
+    __slots__ = ("_feed", "_linha")
+
+    def __init__(self, feed: str, linha: RegistroTipado):
+        self._feed, self._linha = feed, linha
+
+    def quantia(self, metrica: str) -> tuple[Decimal, str] | None:
+        coluna = _COLUNA[self._feed].get(metrica)
+        if coluna is None:
+            return None
+        texto = self._linha.valores[coluna]
+        return (Decimal("0.00"), "OMITIDO_ZERO") if texto is None else (Decimal(texto), "INFORMADO")
+
+    def __getitem__(self, metrica: str) -> OfficialFact:
+        quantia = self.quantia(metrica)
+        if quantia is None:
+            raise KeyError(metrica)
+        linha = self._linha
+        ordinal, caminho = next((i, caminho) for i, (nome, _, caminho) in enumerate(_CAMPOS[self._feed], start=1)
+                                if nome == metrica)
+        return OfficialFact(
+            ordinal=ordinal, item_key=linha.itemKey, pa=linha.pa, metric=metrica, amount=quantia[0],
+            value_source=quantia[1], origin_at=linha.atualizacao, origin_source="ATUALIZADO_EM",
+            source_pointer=f"{linha.sourcePointer}/{caminho}", origem=linha.origem, documento=linha.documento,
+            document_key=linha.chave,
+            attributes={"emissao": utc_text(linha.emissao), "registro": utc_text(linha.registro)},
+        )
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(_COLUNA[self._feed])
+
+    def __len__(self) -> int:
+        return len(_COLUNA[self._feed])
+
+
+class _FatosTipados(FatosDoFeed):
+    """Fatos de um feed da leitura tipada, um registro por linha da lista (ver `FatosDoFeed`)."""
+
+    def __init__(self, feed: str, registros: dict[str, tuple[Registro, ...]]):
+        self._metricas, self._registros = MEDIDAS[feed], registros
+        self._quantidade = sum(len(itens) for itens in registros.values())
+
+    def registros_por_chave(self) -> Mapping[str, tuple[Registro, ...]]:
+        return self._registros
+
+    def __len__(self) -> int:
+        return self._quantidade * len(self._metricas)
+
+    def __iter__(self) -> Iterator[OfficialFact]:
+        return (registro.facts[metrica] for itens in self._registros.values() for registro in itens
+                for metrica in self._metricas)
+
+    def __getitem__(self, indice):
+        return tuple(self)[indice] if isinstance(indice, slice) else next(islice(iter(self), indice, None))
+
+
+def _registros_tipados(feed: str, linhas: list[RegistroTipado]) -> tuple[dict[str, tuple[Registro, ...]],
+                                                                         Mapping[str, LoteRef]]:
+    """Registros por chave, em ordem de (origem, modelo), e o lote de cada um."""
+    por_chave: dict[str, list[Registro]] = {}
+    por_registro: dict[str, LoteRef] = {}
+    refs: dict[tuple[str, str, datetime], LoteRef] = {}  # poucos lotes, muitos registros
+    colunas = set(COLUNAS[feed])
     for linha in linhas:
-        if set(linha.valores) != set(COLUNAS[feed]):
+        if linha.valores.keys() != colunas:
             raise FonteIndisponivel()
-        atributos = {"emissao": utc_text(linha.emissao), "registro": utc_text(linha.registro)}
-        for caminho, metrica, _obrigatoria in DOCUMENT_METRICS[feed]:
-            texto = linha.valores[HISTORICO_COLUNA[metrica]]
-            fatos.append(OfficialFact(
-                ordinal=len(fatos) + 1, item_key=linha.itemKey, pa=linha.pa, metric=metrica,
-                amount=Decimal("0.00") if texto is None else Decimal(texto),
-                value_source="OMITIDO_ZERO" if texto is None else "INFORMADO", origin_at=linha.atualizacao,
-                origin_source="ATUALIZADO_EM", source_pointer=f"{linha.sourcePointer}/{'/'.join(caminho)}",
-                origem=linha.origem, documento=linha.documento, document_key=linha.chave, attributes=dict(atributos),
-            ))
-            lotes[f"{linha.itemKey}|{metrica}"] = LoteRef(linha.loteId, linha.loteSha256, linha.loteCapturedAt)
-    return fatos, lotes
+        identidade = (linha.loteId, linha.loteSha256, linha.loteCapturedAt)
+        lote = refs.get(identidade)
+        if lote is None:
+            lote = refs[identidade] = LoteRef(*identidade)
+        por_registro[linha.itemKey] = lote
+        por_chave.setdefault(linha.chave, []).append(Registro(
+            origem=linha.origem, modelo=linha.documento, emissao=utc_text(linha.emissao),
+            registro=utc_text(linha.registro), atualizacao=linha.atualizacao, facts=_FatosDaLinha(feed, linha),
+            lote=lote))
+    return ({chave: tuple(itens) if len(itens) == 1 else tuple(sorted(itens, key=lambda r: (r.origem, r.modelo)))
+             for chave, itens in por_chave.items()}, LotesPorRegistro(feed, por_registro))
+
+
+def _feed_tipado(feed: str, pa: str, head: Any, agregacao: Agregacao, linhas: list[RegistroTipado]) -> FeedReceita:
+    """Conferência e registros fora do event loop (SPEC 06H · F4): puro, sem rede."""
+    if any(linha.pa != pa for linha in linhas):
+        raise FonteIndisponivel()
+    conflitos = frozenset(linha.chave for linha in linhas if linha.conflitoVersao)
+    if frozenset(linha.chave for linha in linhas if linha.documentoEmConflito) != conflitos:
+        raise FonteIndisponivel()
+    validas = [linha for linha in linhas if linha.chave not in conflitos]
+    _conferir_soma(feed, agregacao, validas, len(linhas) - len(validas))
+    registros, lotes = _registros_tipados(feed, validas)
+    return FeedReceita(feed=feed, sha256=head.sha256, schema_version=head.schemaVersion,
+                       generated_at=head.generatedAt, facts=_FatosTipados(feed, registros), evidencia=_evidencia(head), lotes=lotes,
+                       conflitos=conflitos)
 
 
 class FonteReceitaTipada:
@@ -423,11 +606,11 @@ class FonteReceitaTipada:
     Mesmo cabeça do EAV (`rfb-snapshot/head`: lote-cabeça, cobertura fiscal e corte). Por feed: a agregação no corte
     diz se há lote oficial com fato no PA sem histórico (HistoricoPendente, sem cair para o EAV) e dá os totais; a lista
     (`conflito = MARCAR`) dá os registros vigentes; Σ lista = agregação. Documento em conflito (empate divergente) sai
-    inteiro, como no EAV. Teto igual ao do EAV (S7 o remove) na leitura inteira; `percorrer` (S6, exportação) não
+    inteiro, como no EAV. Teto de `MAX_PAGINAS_TIPADA` páginas (SPEC 06H) na leitura inteira; `percorrer` (S6, exportação) não
     tem teto: segue o cursor pela chave de acesso, documento a documento, e confere Σ lista = agregação no fim."""
 
-    def __init__(self, store: Any, cache: CacheReceita | None = None, max_paginas: int = MAX_PAGINAS,
-                 limite: int = LIMITE_PAGINA):
+    def __init__(self, store: Any, cache: CacheReceita | None = None, max_paginas: int = MAX_PAGINAS_TIPADA,
+                 limite: int = LIMITE_PAGINA_TIPADA):
         self._store = store
         self._cache = _CACHE_PADRAO if cache is None else cache
         self._max_paginas = max_paginas
@@ -435,16 +618,17 @@ class FonteReceitaTipada:
 
     async def _registros(self, ambiente: str, base_cnpj: str, pa: str, feed: str,
                          corte: datetime) -> list[RegistroTipado]:
+        """SPEC 06H · F3: pela chave, a ordem em que a persistência só calcula a vigência da página pedida."""
         linhas: list[RegistroTipado] = []
         cursor: str | None = None
         for _ in range(self._max_paginas):
             pagina = await self._store.rfb_history_rows(ambiente, base_cnpj, pa, feed, conflito="MARCAR", cutoff=corte,
-                                                        cursor=cursor, limit=self._limite)
+                                                        cursor=cursor, limit=self._limite, ordenar="chave")
             linhas.extend(pagina.registros)
             cursor = pagina.nextCursor
             if cursor is None:
                 return linhas
-        raise FonteIndisponivel()  # acima do teto: nunca um total parcial
+        raise AcimaDoTeto()  # nunca um total parcial
 
     async def _feed(self, ambiente: str, base_cnpj: str, pa: str, feed: str, head: Any,
                     corte: datetime) -> FeedReceita:
@@ -453,17 +637,7 @@ class FonteReceitaTipada:
             raise HistoricoPendente()
         vazio = agregacao.registros == 0 and agregacao.conflitos.registros == 0
         linhas = [] if vazio else await self._registros(ambiente, base_cnpj, pa, feed, corte)
-        if any(linha.pa != pa for linha in linhas):
-            raise FonteIndisponivel()
-        conflitos = frozenset(linha.chave for linha in linhas if linha.conflitoVersao)
-        if frozenset(linha.chave for linha in linhas if linha.documentoEmConflito) != conflitos:
-            raise FonteIndisponivel()
-        validas = [linha for linha in linhas if linha.chave not in conflitos]
-        _conferir_soma(feed, agregacao, validas, len(linhas) - len(validas))
-        fatos, lotes = _fatos_tipados(feed, validas)
-        return FeedReceita(feed=feed, sha256=head.sha256, schema_version=head.schemaVersion,
-                           generated_at=head.generatedAt, facts=tuple(fatos), evidencia=_evidencia(head), lotes=lotes,
-                           conflitos=conflitos)
+        return await asyncio.to_thread(_feed_tipado, feed, pa, head, agregacao, linhas)
 
     async def _cabeca(self, ambiente: str, base_cnpj: str, pa: str, corte: datetime | None) -> Any:
         try:
@@ -475,32 +649,32 @@ class FonteReceitaTipada:
         return cabeca
 
     async def carregar(self, base_cnpj: str, pa: str, ambiente: str = AMBIENTE,
-                       corte: datetime | None = None) -> ReceitaCarregada | None:
+                       corte: datetime | None = None, relogio: bool = False) -> ReceitaCarregada | None:
         cabeca = await self._cabeca(ambiente, base_cnpj, pa, corte)
         if cabeca is None:
             return None
-        chave = chave_cache("tipado", ambiente, base_cnpj, pa, cabeca, corte)
-        guardada = self._cache.obter(chave)
-        if guardada is not None:
-            return _no_corte(guardada, cabeca.corteConhecimento)
-        feeds: dict[str, FeedReceita | None] = {}
-        try:
-            for feed in FEEDS:
-                head = cabeca.feeds.get(feed)
-                feeds[feed] = None if head is None else await self._feed(
-                    ambiente, base_cnpj, pa, feed, head, cabeca.corteConhecimento)
-        except FonteIndisponivel:
-            raise
-        except Exception as error:
-            raise FonteIndisponivel() from error
-        carregada = ReceitaCarregada(
-            feeds=feeds,
-            cobertura={NATUREZA_DO_FEED[feed]: _cobertura(cabeca.feeds.get(feed)) for feed in FEEDS},
-            conhecido_em=max(item.capturedAt for item in cabeca.feeds.values()),
-            corte_conhecimento=cabeca.corteConhecimento,
-        )
-        self._cache.guardar(chave, carregada)
-        return carregada
+        chave = chave_cache("tipado", ambiente, base_cnpj, pa, cabeca, None if relogio else corte)
+        async with self._cache.trava(chave):
+            guardada = self._cache.obter(chave)
+            if guardada is None:
+                guardada = await self._ler(ambiente, base_cnpj, pa, cabeca, chave)
+                self._cache.guardar(chave, guardada, guardada.documentos)
+        return _no_corte(guardada, cabeca.corteConhecimento)
+
+    async def _ler(self, ambiente: str, base_cnpj: str, pa: str, cabeca: Any, chave: Hashable) -> ReceitaCarregada:
+        """SPEC 06H: os dois feeds ao mesmo tempo (o banco e a persistência trabalham em paralelo)."""
+        presentes = [feed for feed in FEEDS if cabeca.feeds.get(feed) is not None]
+        lidos = await asyncio.gather(*(self._feed(ambiente, base_cnpj, pa, feed, cabeca.feeds[feed],
+                                                  cabeca.corteConhecimento) for feed in presentes),
+                                     return_exceptions=True)
+        falhas = [item for item in lidos if isinstance(item, BaseException)]
+        if falhas:
+            proprias = [f for tipo in (HistoricoPendente, AcimaDoTeto) for f in falhas if isinstance(f, tipo)]
+            if proprias:
+                raise proprias[0]
+            raise FonteIndisponivel() from falhas[0]
+        por_feed = dict(zip(presentes, lidos, strict=True))
+        return _carregada({feed: por_feed.get(feed) for feed in FEEDS}, cabeca, chave)
 
     async def percorrer(self, base_cnpj: str, pa: str, ambiente: str, lote: LoteSapCarregado | None,
                         corte_sap: datetime | None, direcao: str = "asc",
@@ -605,12 +779,8 @@ class _PercursoTipado:
         conflito = any(linha.conflitoVersao for linha in linhas)
         if any(linha.documentoEmConflito != conflito for linha in linhas):
             raise FonteIndisponivel()
-        grupos: Mapping[tuple[int, int], list[OfficialFact]] = {}
-        lotes: dict[str, LoteRef] = {}
-        if not conflito:
-            fatos, lotes = _fatos_tipados(feed, linhas)
-            grupos = agrupar_fatos(fatos).get(chave, {})
-        return documento(self._relatorio, operacao, chave, grupos, lotes, conflito,
+        registros = () if conflito else _registros_tipados(feed, linhas)[0][chave]
+        return documento(self._relatorio, operacao, chave, registros, conflito,
                          self._sap.get((operacao, chave), []))
 
     async def _operacao(self, operacao: str) -> AsyncIterator[Documento]:
@@ -620,14 +790,14 @@ class _PercursoTipado:
         indice = 0
         async for chave, linhas in self._grupos(feed):
             while indice < len(sap) and (sap[indice] > chave if self._desc else sap[indice] < chave):
-                yield documento(self._relatorio, operacao, sap[indice], {}, {}, False,
+                yield documento(self._relatorio, operacao, sap[indice], (), False,
                                 self._sap[(operacao, sap[indice])])
                 indice += 1
             if indice < len(sap) and sap[indice] == chave:
                 indice += 1
             yield self._documento(operacao, feed, chave, linhas)
         for resto in sap[indice:]:
-            yield documento(self._relatorio, operacao, resto, {}, {}, False, self._sap[(operacao, resto)])
+            yield documento(self._relatorio, operacao, resto, (), False, self._sap[(operacao, resto)])
 
     def documentos(self) -> AsyncIterator[Documento]:
         return _intercalar(self._operacao("entrada"), self._operacao("saida"), self._desc)
@@ -698,9 +868,15 @@ def _instante_texto(texto: str | None) -> datetime | None:
     return valor if valor.tzinfo is not None else None
 
 
+def _milissegundo(instante: datetime) -> datetime:
+    """SPEC 06H: `RfbFactVersion.originAt` é gravado truncado em milissegundos (Date do JavaScript) e o histórico tipado
+    guarda o instante completo. Trunca (não arredonda) os dois lados, só para comparar; a leitura não muda."""
+    return instante.replace(microsecond=instante.microsecond // 1000 * 1000)
+
+
 def _normalizar(feed: FeedReceita) -> dict[tuple[str, str], tuple[Any, ...]]:
     return {(f.item_key, f.metric): (
-        f.amount, f.value_source, f.origin_at, f.pa, f.origem, f.documento, f.document_key, f.source_pointer,
+        f.amount, f.value_source, _milissegundo(f.origin_at), f.pa, f.origem, f.documento, f.document_key, f.source_pointer,
         _instante_texto(f.attributes.get("emissao")), _instante_texto(f.attributes.get("registro")),
     ) for f in feed.facts}
 
@@ -766,10 +942,12 @@ class FonteReceitaParidade:
         self._tipado = tipado
 
     async def carregar(self, base_cnpj: str, pa: str, ambiente: str = AMBIENTE,
-                       corte: datetime | None = None) -> ReceitaCarregada | None:
-        resultado = await self._eav.carregar(base_cnpj, pa, ambiente, corte)
+                       corte: datetime | None = None, relogio: bool = False) -> ReceitaCarregada | None:
+        resultado = await self._eav.carregar(base_cnpj, pa, ambiente, corte, relogio)
+        if resultado is not None:
+            resultado = replace(resultado, chave=None)  # SPEC 06H: comparar sempre; nunca um relatório guardado
         try:
-            tipado = await self._tipado.carregar(base_cnpj, pa, ambiente, corte)
+            tipado = await self._tipado.carregar(base_cnpj, pa, ambiente, corte, relogio)
         except HistoricoPendente:
             registrar_paridade([Divergencia("*", "HISTORICO_PENDENTE", 1)])
             return resultado

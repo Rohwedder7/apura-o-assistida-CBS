@@ -19,6 +19,10 @@ export class ApiError extends Error {
   }
 }
 
+/** SPEC 06H: falha que só muda com ação do administrador; a tela não oferece "Tentar novamente". */
+export const repetirResolve = (error: ApiError | string): boolean =>
+  typeof error === "string" || error.code !== "RELATORIO_ACIMA_DO_TETO";
+
 let onUnauthorized: () => void = () => {};
 export function setUnauthorizedHandler(handler: () => void) { onUnauthorized = handler; }
 

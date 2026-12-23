@@ -182,7 +182,7 @@ def cod(resposta: Resposta) -> str:
 
 @dataclass
 class Sonda:
-    """`/api/health` pelo nginx a cada 250 ms enquanto a exportação roda."""
+    """`/api/health` pelo nginx a cada 250 ms enquanto a exportação ou o `/resumo` frio roda."""
 
     cliente: Cliente
     latencias: list[float] = field(default_factory=list)
@@ -207,19 +207,30 @@ class Sonda:
         self._parar.set()
         self._thread.join(timeout=35)
 
+    def texto(self) -> str:
+        return f"máx {fmt(max(self.latencias or [0.0]))} · {self.falhas} falha(s) em {len(self.latencias)}"
+
 
 def medir_escopo(projeto: Projeto, cliente: Cliente, raiz: str, repeticoes: int, exportar: bool,
                  timeout_exportacao: float, so_exportacao: bool = False) -> dict:
     params = {"environment": "demo", "baseCnpj": raiz, "pa": PA}
     resumo = {**params, "visao": "debitos"}
-    frio = Resposta(0, 0.0, codigo="NAO_MEDIDO") if so_exportacao else cliente.pedir(
-        "GET", "/api/v1/relatorios/resumo", resumo)
-    linha = {"resumo_frio": "-" if so_exportacao else f"{cod(frio)} {fmt(frio.segundos)}"}
+    if so_exportacao:
+        frio, linha = Resposta(0, 0.0, codigo="NAO_MEDIDO"), {"resumo_frio": "-", "health_frio": "-"}
+    else:
+        with Sonda(cliente) as sonda_frio:
+            frio = cliente.pedir("GET", "/api/v1/relatorios/resumo", resumo)
+        linha = {"resumo_frio": f"{cod(frio)} {fmt(frio.segundos)}", "health_frio": sonda_frio.texto()}
     if frio.status == 200:
         quentes = [cliente.pedir("GET", "/api/v1/relatorios/resumo", resumo) for _ in range(repeticoes)]
         tempos = [r.segundos for r in quentes]
         linha["resumo_quente"] = (f"{'/'.join(sorted({cod(r) for r in quentes}))} P50 {fmt(pct(tempos, 50))}"
                                   f" · P95 {fmt(pct(tempos, 95))}")
+        creditos = [cliente.pedir("GET", "/api/v1/relatorios/resumo", {**params, "visao": "creditos"})
+                    for _ in range(repeticoes)]
+        tempos = [r.segundos for r in creditos]
+        linha["resumo_quente"] += (f"; créditos {'/'.join(sorted({cod(r) for r in creditos}))} P50 {fmt(pct(tempos, 50))}"
+                                   f" · P95 {fmt(pct(tempos, 95))}")
         docs = [cliente.pedir("GET", "/api/v1/relatorios/documentos", {**resumo, "tamanho": 50})
                 for _ in range(repeticoes)]
         tempos = [r.segundos for r in docs]
@@ -237,8 +248,7 @@ def medir_escopo(projeto: Projeto, cliente: Cliente, raiz: str, repeticoes: int,
         linha["exportacao"] = (f"{cod(arquivo)} {fmt(arquivo.segundos)}"
                                + (f" · {linhas} docs" if linhas is not None else ""))
         linha["servidor"] = projeto.duracao_exportacao(antes, timeout_exportacao)
-        latencias = sonda.latencias or [0.0]
-        linha["health"] = f"máx {fmt(max(latencias))} · {sonda.falhas} falha(s) em {len(sonda.latencias)}"
+        linha["health"] = sonda.texto()
     rss, pico = projeto.rss()
     linha["rss"] = f"{rss} MiB (pico {pico})"
     return linha
@@ -303,14 +313,14 @@ def main() -> int:
             cliente.cookie = ""
             cliente.entrar()
             print(f"\n# leitura {modo} (API recriada; RSS inicial {projeto.rss()[0]} MiB)")
-            print("| docs/feed | /resumo frio | /resumo aquecido | /documentos (50) | total | exportação (nginx) "
+            print("| docs/feed | /resumo frio | /api/health no frio | /resumo aquecido (débitos; créditos) | /documentos (50) | total | exportação (nginx) "
                   "| exportação (servidor) | /api/health durante | RSS da API |")
-            print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+            print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
             for tamanho, raiz in raizes.items():
                 exportar = tamanho >= args.exportar_a_partir_de
                 m = medir_escopo(projeto, cliente, raiz, args.repeticoes, exportar, args.timeout_exportacao,
                                  args.so_exportacao)
-                print(f"| {tamanho} | {m['resumo_frio']} | {m['resumo_quente']} | {m['documentos']} | {m['total']} "
+                print(f"| {tamanho} | {m['resumo_frio']} | {m['health_frio']} | {m['resumo_quente']} | {m['documentos']} | {m['total']} "
                       f"| {m.get('exportacao', '-')} | {m.get('servidor', '-')} | {m.get('health', '-')} | {m['rss']} |",
                       flush=True)
             for tamanho, raiz in ({} if args.so_exportacao else raizes_dash).items():

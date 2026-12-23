@@ -43,6 +43,8 @@ async function main() {
     for (const [index, size] of sizes.entries()) {
       const base = `95${String(index + 1).padStart(6, "0")}`;
       await withClient(pg, url, async (client) => {
+        // SPEC 06H · F3: a rota usa o padrão do banco (4 MB); CBS_PERF_WORK_MEM só para comparar.
+        await client.query("SELECT set_config('work_mem', $1, false)", [process.env.CBS_PERF_WORK_MEM ?? "4MB"]);
         const started = Date.now();
         await bulkDebitos(client, { base, documentos: size / 2, versoes: 2 });
         await client.query(`ANALYZE "RfbDebitoVersao"; ANALYZE "SourceBatch"; ANALYZE "RfbArquivo"`);

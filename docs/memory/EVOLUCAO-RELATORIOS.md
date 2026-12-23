@@ -2,9 +2,9 @@
 
 > **Regra de atualização.** O Build atualiza este arquivo ao fim de cada fatia, só com evidência executada naquela execução (comando e resultado). Scout e Planner propõem mudanças na conversa e não editam. Nunca registre CNPJ, chave de acesso, URL, credencial ou dado fiscal. Mantenha perto de 200 linhas: resuma ou remova entradas antigas do Diário em vez de crescer. Detalhes de cada fatia ficam na SPEC; aqui fica o mapa.
 
-- **Atualizado:** 2026-12-18 (06H F0–F1)
+- **Atualizado:** 2026-12-23 (06H F3–F5)
 - **Commit base:** `ee89155` (anterior à 02F)
-- **Próxima ação:** o usuário confirma as metas M1–M4 da 06H e decide a F2 (no `cbs-local`: migrations 0018–0020, backfill, `CBS_RELATORIOS_LEITURA=paridade` até zero divergência, depois `tipado` como padrão); em seguida 06H F3–F5 (M1, M2 com 50 mil ou mais e M4 reprovadas); aprovação do Fiscal das regras NAO_APROVADA.
+- **Próxima ação:** F2 da 06H com o usuário: atualizar o `cbs-local`, repetir a paridade (a divergência de microssegundos deixou de ser acusada) e, com zero divergência, `tipado` como padrão; depois F6 (restauração); aprovação do Fiscal das regras NAO_APROVADA.
 
 ## Andamento
 
@@ -23,7 +23,7 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 | [06A · segregação por empresa](../specs/SPEC-06A-acessos.md) | S1 validada por software (commit `718f9a6`) | Ver STATE (SPEC 06A · S1) | Pré-condição de dado real em dashboards e exportação cumprida no código; SSO e auditoria corporativa seguem pendentes |
 | [05M · /dashboards](../specs/SPEC-05M-dashboards.md) | F1–F3 validadas por software e no navegador (CDP) | Vermelho antes (coleta Python e import web); pytest 1895; web 295; gates de 2026-12-18; smoke `tipado` e `eav` em `cbs-smoke-05m` (série/fornecedores/conciliação 74–111 ms); CDP 30 combinações (6 abas × 5 larguras) com drill, histórico e Voltar | Aprovação do Fiscal das regras (NAO_APROVADA); estados de erro e ambiente real com dados não vistos no navegador; commit |
 | 04F · conciliação persistida | planejada | — | — |
-| [06H · desempenho](../specs/SPEC-06H-desempenho.md) | F0 e F1 validadas por software | 504 vermelho antes (exportação de 50 mil, 23,1 s no servidor); pytest 1900; web 297; `test:db` 343/343; smoke `tipado` e `eav` em `cbs-perf-06h`; exportação de 100 mil em 81,9 s pelo nginx | Metas a confirmar; M1, M2 (≥ 50 mil) e M4 reprovadas; teto de 50 mil documentos também no `tipado`; mensagem do teto no `eav`; F2–F6 |
+| [06H · desempenho](../specs/SPEC-06H-desempenho.md) | F0, F1, F3, F4 e F5 validadas por software | 504 vermelho antes (exportação de 50 mil, 23,1 s no servidor); pytest 1900; web 297; `test:db` 343/343; smoke `tipado` e `eav` em `cbs-perf-06h`; exportação de 100 mil em 81,9 s pelo nginx | Agregação da M1 com 1 milhão de versões (2,1–3,4 s, meta 2 s); `eav` com 50 mil ainda dá 504 antes da mensagem do teto; custo dos vínculos de fornecedor em volume não medido; F2 e F6 |
 | 07 · DARF | adiada | — | Sem emissão nem tela de histórico DARF; números de DARF de pagamentos e recolhimentos continuam |
 
 ## Decisões
@@ -69,6 +69,7 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 
 ## Diário
 
+- **2026-12-23 · 06H F3–F5 validadas por software.** Leitura `tipado` com 100 mil documentos por feed: `/resumo` frio de 504 para 9,79 s, aquecido com P95 de 787 ms (débitos) e 1,31 s (créditos); 6 PAs × 4.000 no dashboard de 9,00 s para 151 ms (P50); exportação de 100 mil de 81,9 s para 13,27 s; página por chave com 1 milhão de versões de 3.178 para 280 ms. Teto com código próprio (422 `RELATORIO_ACIMA_DO_TETO`, sem "Tentar novamente"). Paridade ignora só a diferença abaixo de 1 ms (a escrita EAV trunca `originAt`). Sem migration nem índice.
 - **2026-12-18 · 06H F0–F1 validadas por software.** Medição pelo nginx com volume sintético (`harness/perf_relatorios.py`, `cbs-perf-06h` derrubado). `eav`: 503 a partir de 4.167 créditos por PA (hipótese 1). `tipado`: bom até 10 mil (frio ≤ 2,62 s, P95 ≤ 635 ms) e 504 com 50 mil. Dashboards com 6 PAs × 4.000 em 7,2–7,5 s, sem cache, expulsando o `/resumo`. SQL com 1 milhão de versões: 3,2 s, com a vigência recalculada por página. F1: exportação de 100 mil de 504 para 200 em 81,9 s, `/api/health` < 110 ms, 429 `EXPORTACAO_EM_ANDAMENTO`. Resultados: pytest 1900, web 297, `test:db` 343/343, smokes `tipado` e `eav`.
 - **2026-12-18 · 05M validada por software e no navegador.** `/dashboards` com seis abas (Visão geral, Créditos, Fornecedores, Débitos, Conciliação, Integrações) e três rotas GET (`dashboard/serie`, `/fornecedores`, `/conciliacao`) calculadas no FastAPI; filtro `estagioApropriacao`; drill por funções de estado para `/relatorios`; vínculos lidos uma vez por janela. Resultados: pytest 1895, web 295, gates aprovados, smoke `tipado` e `eav` em `cbs-smoke-05m` (derrubado), CDP 390/768/1366/1440/1920 sem rolagem horizontal nem erro de console.
 

@@ -175,6 +175,10 @@ describe("05I · rfb-snapshot", () => {
     assert.equal(scopes.statusCode, 200, scopes.body);
     const mine = scopes.json().scopes.filter((s) => [a, b].includes(s.baseCnpj));
     assert.deepEqual(mine, [{ baseCnpj: a, pas: ["2026-08", "2026-09"] }, { baseCnpj: b, pas: ["2026-08"] }]);
+    // SPEC 06H: o salto pelo índice devolve o mesmo que a varredura de todos os fatos de documento do ambiente.
+    const todos = await db(`SELECT DISTINCT "baseCnpj", "pa" FROM "RfbFactVersion" WHERE "environment" = 'demo'
+      AND "feed" IN ('DEBITOS', 'CREDITOS') AND "documentKey" IS NOT NULL ORDER BY 1, 2`);
+    assert.deepEqual(scopes.json().scopes.flatMap((s) => s.pas.map((pa) => [s.baseCnpj, pa])), todos.map((r) => [r.baseCnpj, r.pa]));
     const homolog = (await get("/internal/v1/rfb-scopes?environment=homologacao")).json().scopes;
     assert.deepEqual(homolog.filter((s) => s.baseCnpj === a), [{ baseCnpj: a, pas: ["2026-08"] }]);
   });

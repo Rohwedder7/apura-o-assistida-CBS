@@ -382,3 +382,37 @@ def test_cliente_envia_so_enums_e_recusa_campo_inesperado():
 def test_fake_do_cenario_cobre_os_dois_feeds():
     banco = BancoFake()
     assert banco.historico[("00123456", "DEBITOS")] and banco.historico[("00123456", "CREDITOS")]
+
+
+# ---- SPEC 06H · a escrita EAV trunca originAt em milissegundos (Date do JavaScript); o tipado guarda microssegundos ----
+
+def _comparar_com_atualizacao(eav: datetime, tipado: datetime) -> list[tuple[str, str]]:
+    from dataclasses import replace
+
+    store = Cenario0204()
+    lado_eav = sincrono(FonteReceitaBanco(store, cache=CacheReceita()).carregar("97000001", PA))
+    lado_tipado = sincrono(FonteReceitaTipada(store, cache=CacheReceita()).carregar("97000001", PA))
+
+    def com(carregada, instante):
+        feed = carregada.feeds["DEBITOS"]
+        return replace(carregada, feeds={**carregada.feeds, "DEBITOS": replace(
+            feed, facts=tuple(replace(fato, origin_at=instante) for fato in feed.facts))})
+
+    antes = lado_tipado.feeds["DEBITOS"].facts[0].origin_at
+    divergencias = comparar_receita("97000001", PA, com(lado_eav, eav), com(lado_tipado, tipado))
+    assert lado_tipado.feeds["DEBITOS"].facts[0].origin_at == antes, "a comparação não altera a leitura"
+    return [(d.feed, d.tipo) for d in divergencias]
+
+
+@pytest.mark.parametrize(("eav_us", "tipado_us"), [(123_000, 123_600), (123_000, 123_999), (0, 1), (999_000, 999_999)])
+def test_paridade_ignora_diferenca_abaixo_de_um_milissegundo(eav_us, tipado_us):
+    base = ATUAL.replace(microsecond=0)
+    assert _comparar_com_atualizacao(base.replace(microsecond=eav_us), base.replace(microsecond=tipado_us)) == []
+
+
+@pytest.mark.parametrize(("eav_us", "tipado_us"), [(123_000, 124_000), (122_000, 123_600), (124_000, 123_600)])
+def test_paridade_acusa_diferenca_de_um_milissegundo_ou_mais(eav_us, tipado_us):
+    # (124,000 × 123,600): a EAV trunca, nunca arredonda; um valor arredondado seria divergência de verdade.
+    base = ATUAL.replace(microsecond=0)
+    assert _comparar_com_atualizacao(base.replace(microsecond=eav_us), base.replace(microsecond=tipado_us)) == [
+        ("DEBITOS", "ATRIBUTO")]

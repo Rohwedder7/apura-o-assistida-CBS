@@ -352,6 +352,10 @@ ERROR_MESSAGES: dict[str, str] = {
     "HISTORICO_PENDENTE": (
         "Há arquivos da Receita deste período ainda sem histórico tipado. Recarregue o histórico em Receita e tente "
         "novamente."),
+    # SPEC 06H · período acima do teto da leitura dos relatórios (repetir não resolve).
+    "RELATORIO_ACIMA_DO_TETO": (
+        "Este período tem mais documentos do que a leitura atual dos relatórios comporta. Nenhum total é mostrado, "
+        "para não exibir valor parcial. Repetir a consulta não resolve: fale com o administrador."),
     # SPEC 05J · exportação dos relatórios.
     # SPEC 06A: exportação real exige vínculo, auditoria e a liberação da instalação (CBS_EXPORTACAO_REAL=true).
     "EXPORTACAO_REAL_DESLIGADA": "A exportação de dados reais está desligada nesta instalação.",

@@ -90,8 +90,14 @@ def _percentual(numerador: Decimal | None, denominador: Decimal | None) -> str |
 
 
 def _indicador(docs: Iterable[Documento], ident: str) -> Decimal | None:
-    funcao = INDICADORES[ident].valor
-    valores = [valor for doc in docs if (valor := funcao(doc)) is not None]
+    """Σ do indicador. O da Receita (`valor` = estágio da métrica na operação dele) é lido direto, sem uma chamada por
+    documento (SPEC 06H)."""
+    item = INDICADORES[ident]
+    if item.metrica is None:
+        valores = [valor for doc in docs if (valor := item.valor(doc)) is not None]
+    else:
+        valores = [estagio[0] for doc in docs
+                   if doc.operacao == item.operacao and (estagio := doc.estagios.get(item.metrica)) is not None]
     return sum(valores, ZERO) if valores else None
 
 

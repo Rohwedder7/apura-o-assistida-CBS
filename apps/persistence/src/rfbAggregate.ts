@@ -39,7 +39,8 @@ const COLUMN_OF: Record<DocumentFeed, ReadonlyMap<string, string>> = {
 const TABLE: Record<DocumentFeed, string> = { DEBITOS: "RfbDebitoVersao", CREDITOS: "RfbCreditoVersao" };
 const DIMENSIONS = ["origem", "documento"] as const;
 const BASE_ORDERS = ["itemKey", "chave", "origem", "documento", "emissao", "atualizacao"] as const;
-export const ROWS_MAX_LIMIT = 1000;
+/** SPEC 06H · F3: cada página percorre o resto do escopo para achar as próximas chaves; páginas maiores = menos voltas. */
+export const ROWS_MAX_LIMIT = 5000;
 const MAX_IDS = 100;
 
 const filtrosSchema = {
@@ -127,25 +128,66 @@ export async function resolveCut(prisma: PrismaClient, corte: string | undefined
   return row.future ? null : row.at;
 }
 
+/** Corte da página por chave (SPEC 06H · F3): só para `ordenar = chave`, `MARCAR` e sem filtros. */
+interface PageCut { direcao: "asc" | "desc"; cursor: Cursor | null; limit: number }
+
+/**
+ * SPEC 06H · F3 · as `limit + 1` identidades (chave, itemKey) seguintes ao cursor, antes de calcular a vigência. Vale
+ * porque a chave é parte do itemKey (CHECK "Rfb*Versao_item_key_check"): toda versão de um itemKey tem a mesma chave,
+ * então o par lido de qualquer versão é o da versão vigente. A vigência é calculada só para as chaves da página, com
+ * TODOS os registros delas (o conflito de um registro marca o documento inteiro). O recorte é pela faixa de chaves da
+ * página (contígua nessa ordem), não por junção: sem estatísticas de um lote recém-gravado, a junção virava laço
+ * aninhado sobre o escopo inteiro.
+ */
+function pagina(scope: Scope, at: string, { direcao, cursor, limit }: PageCut): Prisma.Sql {
+  const chave = Prisma.sql`(t."chave" COLLATE "C")`;
+  const depois = cursor === null ? Prisma.empty : direcao === "asc"
+    ? Prisma.sql`AND ${chave} >= ${cursor.value}::text
+        AND (${chave} > ${cursor.value}::text OR t."itemKey" > ${cursor.itemKey}::text)`
+    : Prisma.sql`AND ${chave} <= ${cursor.value}::text
+        AND (${chave} < ${cursor.value}::text OR t."itemKey" > ${cursor.itemKey}::text)`;
+  return Prisma.sql`pagina AS MATERIALIZED (
+      SELECT DISTINCT ${chave} AS "chave", t."itemKey"
+      FROM ${quoted(TABLE[scope.feed])} AS t
+      JOIN "SourceBatch" AS b ON b."id" = t."batchId" AND b."environment" = ${scope.environment}
+        AND b."baseCnpj" = ${scope.baseCnpj}
+      JOIN "RfbArquivo" AS a ON a."batchId" = t."batchId"
+      WHERE t."environment" = ${scope.environment} AND t."baseCnpj" = ${scope.baseCnpj} AND t."pa" = ${scope.pa}
+        AND t."knownAt" <= ${at}::timestamptz ${depois}
+      ORDER BY 1 ${direcao === "asc" ? Prisma.sql`ASC` : Prisma.sql`DESC`}, 2 ASC
+      LIMIT ${limit + 1}
+    ),`;
+}
+
+/** Colunas que só a lista mostra; a agregação não as carrega (SPEC 06H · F3). */
+const LISTA = Prisma.raw(`t."pa", t."registro", t."knownAt", t."sourcePointer", b."sha256" AS "loteSha256",
+        b."capturedAt" AS "loteCapturedAt",`);
+
 /**
  * CTE única de vigência: `vig` (versão vigente por itemKey, com conflitoVersao) e `doc` (+ documentoEmConflito).
  * Todas as colunas de valor do feed seguem junto; o chamador escolhe o que agregar ou listar.
+ *
+ * SPEC 06H · F3: uma passada só pelas versões, na ordem do índice. Juntar a maior atualizacao por itemKey (GROUP BY) com
+ * a própria tabela mediu menos com estatísticas em dia, mas sem elas (lote recém-gravado) virou laço aninhado sem fim.
  */
-function vigentes(scope: Scope, at: string): Prisma.Sql {
+function vigentes(scope: Scope, at: string, { page, lista = true }: { page?: PageCut; lista?: boolean } = {}): Prisma.Sql {
   const columns = DOCUMENT_COLUMNS[scope.feed].map(([, column]) => column);
   const values = Prisma.raw(columns.map((column) => `t."${column}"`).join(", "));
+  const candidatas = page === undefined ? Prisma.empty : pagina(scope, at, page);
+  const recorte = page === undefined ? Prisma.empty
+    : Prisma.sql`AND (t."chave" COLLATE "C") >= (SELECT min(p."chave" COLLATE "C") FROM pagina AS p)
+        AND (t."chave" COLLATE "C") <= (SELECT max(p."chave" COLLATE "C") FROM pagina AS p)`;
   return Prisma.sql`
-    WITH vig AS (
-      SELECT DISTINCT ON (t."itemKey") t."itemKey", t."pa", t."origem", t."documento", t."chave", t."emissao",
-        t."registro", t."atualizacao", t."knownAt", t."sourcePointer", t."batchId", b."version" AS "loteVersao",
-        b."sha256" AS "loteSha256", b."capturedAt" AS "loteCapturedAt", a."escritaPor", ${values},
+    WITH ${candidatas} vig AS (
+      SELECT DISTINCT ON (t."itemKey") t."itemKey", t."origem", t."documento", t."chave", t."emissao",
+        t."atualizacao", ${lista ? LISTA : Prisma.empty} t."batchId", b."version" AS "loteVersao", a."escritaPor", ${values},
         (min(t."valorHash") OVER empate <> max(t."valorHash") OVER empate) AS "conflitoVersao"
       FROM ${quoted(TABLE[scope.feed])} AS t
       JOIN "SourceBatch" AS b ON b."id" = t."batchId" AND b."environment" = ${scope.environment}
         AND b."baseCnpj" = ${scope.baseCnpj}
       JOIN "RfbArquivo" AS a ON a."batchId" = t."batchId"
       WHERE t."environment" = ${scope.environment} AND t."baseCnpj" = ${scope.baseCnpj} AND t."pa" = ${scope.pa}
-        AND t."knownAt" <= ${at}::timestamptz
+        AND t."knownAt" <= ${at}::timestamptz ${recorte}
       -- Empate = pares na mesma atualizacao (RANGE do grupo de pares): mesma janela do rfb-snapshot, numa ordem que é
       -- prefixo da ordem do DISTINCT ON (o índice já entrega itemKey, atualizacao DESC, knownAt).
       WINDOW empate AS (PARTITION BY t."itemKey" ORDER BY t."atualizacao" DESC
@@ -200,6 +242,11 @@ export function aggregateQuery(body: AggregateIn, at: string): Prisma.Sql {
   const ok = `FILTER (WHERE NOT f."documentoEmConflito")`;
   const sums = Prisma.raw(columns.map((column, i) =>
     `sum(f."${column}") ${ok}::text AS "t${i}", count(f."${column}") ${ok}::int AS "i${i}"`).join(", "));
+  // Σ por lote numa passada só; o total é a soma dos lotes (SPEC 06H · F3).
+  const por = (render: (column: string, i: number) => string) => Prisma.raw(columns.map(render).join(", "));
+  const parciais = por((column, i) => `sum(f."${column}") ${ok} AS "t${i}", count(f."${column}") ${ok} AS "i${i}"`);
+  const totais = por((_column, i) => `sum(l."t${i}")::text AS "t${i}", coalesce(sum(l."i${i}"), 0)::int AS "i${i}"`);
+  const lotes = por((_column, i) => `l."t${i}"::text, l."i${i}"::int`);
   const distinct = (group: Prisma.Sql, conflict: boolean) => Prisma.sql`
     SELECT x."g", count(*)::int AS "n" FROM (
       SELECT DISTINCT ${group} AS "g", f."chave" FROM f WHERE ${conflict ? Prisma.empty : Prisma.sql`NOT`} f."documentoEmConflito"
@@ -212,17 +259,20 @@ export function aggregateQuery(body: AggregateIn, at: string): Prisma.Sql {
     FROM f LEFT JOIN (${distinct(Prisma.sql`f.${dimension}`, false)}) AS dd ON dd."g" = f.${dimension}
     GROUP BY f.${dimension}`;
   return Prisma.sql`
-    ${vigentes(body, at)}, f AS MATERIALIZED (SELECT * FROM doc AS d WHERE ${where})
+    ${vigentes(body, at, { lista: false })}, f AS MATERIALIZED (SELECT * FROM doc AS d WHERE ${where}), por_lote AS MATERIALIZED (
+      SELECT f."batchId", f."loteVersao", f."escritaPor", count(*) ${Prisma.raw(ok)} AS "registros",
+        count(*) FILTER (WHERE f."documentoEmConflito") AS "conflitoRegistros", ${parciais}
+      FROM f GROUP BY f."batchId", f."loteVersao", f."escritaPor")
     SELECT 1 AS "gl", 1 AS "gd", NULL::text AS "loteId", NULL::int AS "loteVersao", NULL::text AS "escritaPor",
-      NULL::int AS "dim", count(*) ${Prisma.raw(ok)}::int AS "registros",
+      NULL::int AS "dim", coalesce(sum(l."registros"), 0)::int AS "registros",
       (SELECT coalesce(sum(x."n"), 0)::int FROM (${distinct(Prisma.sql`0`, false)}) AS x) AS "documentos",
-      count(*) FILTER (WHERE f."documentoEmConflito")::int AS "conflitoRegistros",
+      coalesce(sum(l."conflitoRegistros"), 0)::int AS "conflitoRegistros",
       (SELECT coalesce(sum(x."n"), 0)::int FROM (${distinct(Prisma.sql`0`, true)}) AS x) AS "conflitoDocumentos",
-      ${sums}
-    FROM f
+      ${totais}
+    FROM por_lote AS l
     UNION ALL
-    SELECT 0, 1, f."batchId"::text, f."loteVersao", f."escritaPor", NULL, count(*) ${Prisma.raw(ok)}::int, 0, 0, 0, ${sums}
-    FROM f GROUP BY f."batchId", f."loteVersao", f."escritaPor"
+    SELECT 0, 1, l."batchId"::text, l."loteVersao", l."escritaPor", NULL, l."registros"::int, 0, 0, 0, ${lotes}
+    FROM por_lote AS l
     ${byDimension}`;
 }
 
@@ -360,8 +410,10 @@ export function rowsQuery(body: RowsIn, at: string): Prisma.Sql {
   const values = Prisma.raw(columns.map((column) => `d."${column}"::text AS "${column}"`).join(", "));
   const order = direcao === "asc" ? Prisma.sql`ASC` : Prisma.sql`DESC`;
   const utc = (column: string) => Prisma.raw(`to_char(d."${column}" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
+  // Página empurrada para dentro da vigência só quando nada depende da versão vigente (ver `pagina`).
+  const empurrar = ordenar === "chave" && body.conflito === "MARCAR" && Object.keys(body.filtros ?? {}).length === 0;
   return Prisma.sql`
-    ${vigentes(body, at)}
+    ${vigentes(body, at, { page: empurrar ? { direcao, cursor, limit } : undefined })}
     SELECT d."itemKey", d."pa", d."origem", d."documento", d."chave", ${utc("emissao")} AS "emissao",
       ${utc("registro")} AS "registro", ${utc("atualizacao")} AS "atualizacao", ${utc("knownAt")} AS "knownAt",
       d."sourcePointer", d."batchId"::text AS "loteId", d."loteSha256", d."loteVersao",

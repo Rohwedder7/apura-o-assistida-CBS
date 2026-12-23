@@ -1,6 +1,8 @@
 """Cliente do serviço interno de persistência (único dono do Prisma)."""
 import os
+import ssl
 from datetime import datetime
+from functools import cache
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
@@ -143,6 +145,13 @@ def _error_body(response: httpx.Response) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
+@cache
+def _contexto_tls() -> ssl.SSLContext:
+    """O contexto padrão do httpx, criado uma vez: refazê-lo a cada chamada custa ~17 ms de CPU no event loop, e um
+    relatório grande faz centenas de chamadas (SPEC 06H · F4)."""
+    return httpx.create_ssl_context(trust_env=False)
+
+
 class Persistence:
     def __init__(
         self, origin: str | None = None, token: str | None = None,
@@ -167,6 +176,7 @@ class Persistence:
         try:
             async with httpx.AsyncClient(
                 timeout=timeout, trust_env=False, follow_redirects=False, transport=self.transport,
+                verify=_contexto_tls(),
             ) as client:
                 response = await client.request(
                     method, f"{self.origin}/internal/v1{path}", json=json, params=params, headers=headers,

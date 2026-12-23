@@ -353,6 +353,57 @@ describe("04E-S2 · lista tipada com keyset", () => {
     }
   });
 
+  test("06H-F3 · a chave é parte do itemKey nas duas tabelas: nenhuma versão pode trocar a chave de um itemKey", async () => {
+    const base = fresh();
+    for (const [feed, tabela] of [["DEBITOS", "RfbDebitoVersao"], ["CREDITOS", "RfbCreditoVersao"]]) {
+      await promote(base, feed, [registro(feed, 1, { chave: "SINT-06H-K1" })]);
+      const copia = (chave) => db(`INSERT INTO "${tabela}" SELECT (jsonb_populate_record(t, jsonb_build_object(
+        'id', gen_random_uuid(), 'ordinal', 2, 'pa', '2026-07', 'chave', $2::text))).* FROM "${tabela}" AS t
+        WHERE t."baseCnpj" = $1`, [base, chave]);
+      // Mesmo itemKey (of1:0:55:SINT-06H-K1) com outra chave: recusado pelo CHECK do banco.
+      await assert.rejects(copia("SINT-06H-K2"), (error) => error.code === "23514"
+        && error.constraint === `${tabela}_item_key_check`);
+      await copia("SINT-06H-K1");  // a mesma linha com a chave certa entra: a recusa acima é só pela chave
+    }
+  });
+
+  test("06H-F3 · página por chave empurrada para a vigência = página calculada sobre a vigência inteira", async () => {
+    const base = fresh();
+    const T = "2026-08-20T10:00:00Z";
+    const chaves = Array.from({ length: 17 }, (_, i) => `SINT-06H-${"aBcD_eZ"[i % 7]}${String(i).padStart(2, "0")}`);
+    const lote = (dia, valor, usadas) => {
+      let ordinal = 0;
+      // Origem 21 com valor igual em todos os lotes: registro sem conflito próprio num documento em conflito.
+      return usadas.flatMap((chave) => { const i = chaves.indexOf(chave);
+        return (i % 4 === 0 ? [0, 20, 21] : [0]).map((origem) => registro("DEBITOS", ordinal += 1, {
+          chave, origem, atualizacao: i % 5 === 0 ? T : `2026-08-${dia}T10:00:00Z`,
+          valores: { apurado: origem === 21 ? "7.00" : `${valor + i}.00`, saldoDevedor: "1.00",
+            extinto: i % 3 === 0 ? null : "2.00" } })); });
+    };
+    const cortes = [];
+    await promote(base, "DEBITOS", lote("21", 100, chaves.slice(0, 12)));
+    cortes.push(await clock());
+    await promote(base, "DEBITOS", lote("19", 200, chaves.slice(3)));  // atrasado, com empates divergentes em T
+    cortes.push(await clock());
+    await promote(base, "DEBITOS", lote("23", 300, chaves));
+    cortes.push(await clock());
+    // Filtro que aceita tudo: mantém a consulta antiga (vigência do escopo inteiro) e serve de referência.
+    const tudo = { origem: [0, 20, 21] };
+    let conflitos = 0;
+    for (const corteConhecimento of cortes) {
+      for (const direcao of ["asc", "desc"]) {
+        const body = { ordenar: "chave", direcao, conflito: "MARCAR", corteConhecimento };
+        const { registros: referencia } = await allRows(base, { ...body, filtros: tudo, limit: 1000 });
+        conflitos += referencia.filter((r) => r.documentoEmConflito && !r.conflitoVersao).length;
+        for (const limit of [1, 2, 5, 1000]) {
+          const { registros } = await allRows(base, { ...body, limit });
+          assert.deepEqual(registros, referencia, `${corteConhecimento} ${direcao} limit ${limit}`);
+        }
+      }
+    }
+    assert.ok(conflitos > 0, "o cenário precisa de registro sem conflito próprio num documento em conflito");
+  });
+
   test("volume acima de 50 mil documentos percorrido por keyset; Σ = total", async () => {
     const base = fresh();
     const started = Date.now();
@@ -371,6 +422,15 @@ describe("04E-S2 · lista tipada com keyset", () => {
     assert.equal(sumColumn(registros, "apurado"), total.total.DEBITO_APURADO);
     assert.equal(sumColumn(registros, "extinto"), total.total.DEBITO_EXTINTO);
     assert.equal(registros.filter((r) => r.valores.extinto === null).length, total.semValor.DEBITO_EXTINTO);
+    // SPEC 06H · F3: a página por chave (a que a leitura dos relatórios usa), ainda sem estatísticas da carga recente:
+    // mesmo conjunto, e nenhum plano que cresça com o quadrado do escopo.
+    const t2 = Date.now();
+    const porChave = await allRows(base, { ordenar: "chave", conflito: "MARCAR", limit: 1000 });
+    const chaveMs = Date.now() - t2;
+    assert.deepEqual(porChave.registros.map((r) => [r.chave, r.valores.apurado]), registros
+      .map((r) => [r.chave, r.valores.apurado]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+    assert.ok(chaveMs < rowsMs, `por chave ${chaveMs} ms; vigência inteira por página ${rowsMs} ms`);
+    console.log(`# 06H volume 60k por chave: ${porChave.pages} páginas em ${chaveMs} ms`);
     console.log(`# 04E volume 60k: inserção ${inserted} ms; agregação ${aggregateMs} ms; lista 60 páginas ${rowsMs} ms`);
   });
 });

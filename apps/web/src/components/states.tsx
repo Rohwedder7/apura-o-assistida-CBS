@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Ban, ChevronRight, CircleAlert, Info, Lock, MapPinOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { ApiError } from "@/lib/api";
+import { type ApiError, repetirResolve } from "@/lib/api";
 import { PENDING, type PendingId } from "@/lib/capabilities";
 import { NO_COMPANY_TITLE } from "@/lib/permissions";
 import { Link } from "@/lib/router";
@@ -50,7 +50,7 @@ export function ErrorState({ error, title = "Não foi possível carregar", onRet
   const message = typeof error === "string" ? error : error.message;
   const correlation = typeof error === "string" ? undefined : error.correlationId;
   return <StateFrame icon={<CircleAlert size={18} />} title={title} role="alert" tone="error" embedded={embedded} className={className}
-    action={onRetry && <Button variant="outline" size="sm" onClick={onRetry}>Tentar novamente</Button>}>
+    action={onRetry && repetirResolve(error) && <Button variant="outline" size="sm" onClick={onRetry}>Tentar novamente</Button>}>
     <span className="text-destructive">{message}</span>
     {correlation && <span className="mt-1 block text-[13px] text-tinta-2">Protocolo para suporte: <code className="font-mono">{correlation}</code></span>}
   </StateFrame>;

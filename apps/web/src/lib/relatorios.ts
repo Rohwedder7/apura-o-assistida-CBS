@@ -746,8 +746,12 @@ export function tituloErroExportacao(code: string | undefined): string {
   return "Não foi possível exportar";
 }
 
+/** SPEC 06H: a explicação vem do servidor; repetir não resolve (`repetirResolve`). */
+export const ACIMA_DO_TETO_TITULO = "Período acima do limite da leitura";
+
 /** Título e mensagem do estado de erro: o histórico pendente tem texto próprio (o protocolo de suporte é mantido). */
 export function erroRelatorio(error: ApiError, title: string): { title: string; error: ApiError } {
+  if (error.code === "RELATORIO_ACIMA_DO_TETO") return { title: ACIMA_DO_TETO_TITULO, error };
   if (!historicoPendente(error)) return { title, error };
   return { title: "Histórico da Receita pendente neste escopo",
     error: new ApiError(error.status, HISTORICO_PENDENTE_TEXTO, {}, { code: error.code, correlationId: error.correlationId, retryable: error.retryable }) };

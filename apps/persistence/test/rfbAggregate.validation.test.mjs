@@ -80,7 +80,7 @@ describe("04E-S1/S2 · agregação e lista tipadas · validação", () => {
       ["valor min", ROWS, rows({ filtros: { valor: { medida: "DEBITO_APURADO", min: hostile } } })],
       ["corte", AGG, agg({ corteConhecimento: hostile })],
       ["limite 0", ROWS, rows({ limit: 0 })],
-      ["limite acima", ROWS, rows({ limit: 1001 })],
+      ["limite acima", ROWS, rows({ limit: 5001 })],
       ["cursor fora do alfabeto", ROWS, rows({ cursor: `${MARKER}==` })],
     ]) assertInvalid(await call("POST", url, body), label);
   });

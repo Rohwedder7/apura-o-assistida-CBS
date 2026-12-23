@@ -171,8 +171,8 @@ async def test_cache_acerta_com_mesmo_cabeca_e_erra_quando_o_cabeca_muda():
 
 
 @sincrono
-async def test_cache_limitado_a_oito_entradas():
-    cache = CacheReceita()
+async def test_cache_limitado_por_entradas():
+    cache = CacheReceita(entradas=8)
     for n in range(10):
         cache.guardar(("k", n), object())
     assert len(cache) == 8 and cache.obter(("k", 0)) is None and cache.obter(("k", 9)) is not None

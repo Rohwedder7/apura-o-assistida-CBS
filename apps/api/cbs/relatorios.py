@@ -21,11 +21,13 @@ Regras (premissas NAO_APROVADA pelo Fiscal, ADR 014):
 """
 import hashlib
 import re
+from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from functools import cached_property
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -128,13 +130,32 @@ class FeedReceita:
     sha256: str
     schema_version: str
     generated_at: datetime
-    facts: tuple[OfficialFact, ...]
+    facts: Sequence[OfficialFact]
     # SPEC 05I: presentes quando a fonte é o banco; `lotes` indexado por "itemKey|métrica".
     evidencia: EvidenciaLote | None = None
     lotes: Mapping[str, LoteRef] = field(default_factory=dict)
     # SPEC 02F (ADR 008): chaves de documento com conflito de versão (empate de originAt com conteúdo divergente).
     # Os fatos desses documentos não chegam em `facts`; o documento sai AMBIGUO/CONFLITO_VERSAO, sem valor.
     conflitos: frozenset[str] = frozenset()
+
+
+class FatosDoFeed(Sequence[OfficialFact]):
+    """SPEC 06H · F4: fatos de um feed já organizados por registro na origem (leitura tipada). Os fatos continuam
+    iguais, mas só são criados quando alguém pede um deles; o relatório usa os registros direto."""
+
+    @abstractmethod
+    def registros_por_chave(self) -> "Mapping[str, tuple[Registro, ...]]":
+        """Registros de cada chave de documento, em ordem de (origem, modelo)."""
+
+
+class FatosDoRegistro(Mapping[str, OfficialFact]):
+    """Métrica -> fato de um registro, com a quantia de cada métrica sem criar o fato."""
+
+    __slots__ = ()
+
+    @abstractmethod
+    def quantia(self, metrica: str) -> tuple[Decimal, str] | None:
+        """(valor, INFORMADO | OMITIDO_ZERO) da métrica, o mesmo do fato; None sem a métrica."""
 
 
 # ---- documento ----
@@ -148,6 +169,16 @@ class Registro:
     atualizacao: datetime
     facts: Mapping[str, OfficialFact]
     lote: "LoteRef | None" = None  # SPEC 05I: lote persistido mais recente entre os fatos do registro
+
+    def quantia(self, metrica: str) -> tuple[Decimal, str] | None:
+        if isinstance(self.facts, FatosDoRegistro):
+            return self.facts.quantia(metrica)
+        fato = self.facts.get(metrica)
+        return None if fato is None else (fato.amount, fato.value_source)
+
+    def valor(self, metrica: str) -> Decimal | None:
+        quantia = self.quantia(metrica)
+        return None if quantia is None else quantia[0]
 
 
 @dataclass(frozen=True)
@@ -267,11 +298,11 @@ def _estagios(operacao: str, registros: tuple[Registro, ...]) -> dict[str, tuple
     if not registros:
         return estagios
     for _path, metric, _required in DOCUMENT_METRICS[FEED[operacao]]:
-        facts = [registro.facts[metric] for registro in registros if metric in registro.facts]
-        if not facts:
+        quantias = [quantia for registro in registros if (quantia := registro.quantia(metric)) is not None]
+        if not quantias:
             continue
-        origem = "INFORMADO" if any(f.value_source == "INFORMADO" for f in facts) else "OMITIDO_ZERO"
-        estagios[metric] = (_soma(f.amount for f in facts), origem)
+        origem = "INFORMADO" if any(fonte == "INFORMADO" for _, fonte in quantias) else "OMITIDO_ZERO"
+        estagios[metric] = (_soma(valor for valor, _ in quantias), origem)
     return estagios
 
 
@@ -348,7 +379,7 @@ def _apuracao(operacao: str, registros: tuple[Registro, ...], linhas: list[Linha
         # SPEC 02F: versão vigente indefinida na Receita; nenhum lado entra em total (sem valor, nunca zero).
         return Situacao(Status.AMBIGUO.value.lower(), "CONFLITO_VERSAO")
     metrica = METRICA_APURADO[operacao]
-    unico = registros[0].facts[metrica].amount if len(registros) == 1 and metrica in registros[0].facts else None
+    unico = registros[0].valor(metrica) if len(registros) == 1 else None
     ids = [linha.itemId for linha in linhas]
     if len(set(ids)) != len(ids):
         return Situacao(Status.AMBIGUO.value.lower(), "SAP_ITEM_REPETIDO", receita=unico)
@@ -375,9 +406,7 @@ def _apuracao(operacao: str, registros: tuple[Registro, ...], linhas: list[Linha
 
 def _apropriacao(apuracao: Situacao, registros: tuple[Registro, ...], linhas: list[LinhaSap],
                  lote: LoteSapCarregado | None, corte: datetime, cobertura: tuple[bool, bool]) -> Situacao:
-    receita = None
-    if len(registros) == 1 and "CREDITO_APROPRIADO" in registros[0].facts:
-        receita = registros[0].facts["CREDITO_APROPRIADO"].amount
+    receita = registros[0].valor("CREDITO_APROPRIADO") if len(registros) == 1 else None
     if apuracao.status == "ambiguo":
         return Situacao("ambiguo", apuracao.motivo)
     if apuracao.motivo == "ORIGEM_SEM_REGRA":
@@ -478,17 +507,20 @@ def linhas_sap(lote: LoteSapCarregado | None) -> dict[tuple[str, str], list[tupl
     return linhas_por_doc
 
 
-def agrupar_fatos(facts: Iterable[OfficialFact]) -> dict[str, dict[tuple[int, int], list[OfficialFact]]]:
-    """Fatos de documento por chave e (origem, modelo)."""
-    return _registros(facts)
+def registros_do_feed(feed: FeedReceita | None) -> Mapping[str, tuple[Registro, ...]]:
+    """Registros por chave de documento, em ordem de (origem, modelo)."""
+    if feed is None:
+        return {}
+    if isinstance(feed.facts, FatosDoFeed):
+        return feed.facts.registros_por_chave()
+    return {chave: tuple(_registro(origem, modelo, facts, feed.lotes) for (origem, modelo), facts in sorted(grupos.items()))
+            for chave, grupos in _registros(feed.facts).items()}
 
 
-def documento(relatorio: Relatorio, operacao: str, chave: str,
-              grupos: Mapping[tuple[int, int], list[OfficialFact]], lotes: Mapping[str, LoteRef], conflito: bool,
+def documento(relatorio: Relatorio, operacao: str, chave: str, registros: tuple[Registro, ...], conflito: bool,
               linhas_doc: Iterable[tuple[int, LinhaSap]]) -> Documento:
     """Um documento (matriz, PA, natureza, chave): mesma regra para o relatório inteiro e para a exportação contínua."""
-    registros = () if conflito else tuple(
-        _registro(origem, modelo, facts, lotes) for (origem, modelo), facts in sorted(grupos.items()))
+    registros = () if conflito else registros
     ordenadas = tuple(sorted(linhas_doc, key=lambda par: (par[1].itemId, par[1].valorCbs, par[0])))
     linhas = [linha for _, linha in ordenadas]
     cobertura = relatorio.completa(operacao)
@@ -516,12 +548,11 @@ def construir(*, base_cnpj: str, pa: str, corte: datetime, receita: Mapping[str,
     docs: list[Documento] = []
     for operacao in ("entrada", "saida"):
         feed = relatorio.receita.get(FEED[operacao])
-        grupos = _registros(feed.facts if feed is not None else ())
-        lotes = feed.lotes if feed is not None else {}
+        registros = registros_do_feed(feed)
         conflitos = feed.conflitos if feed is not None else frozenset()
-        chaves = set(grupos) | set(conflitos) | {k for (op, k) in linhas_por_doc if op == operacao}
+        chaves = set(registros) | set(conflitos) | {k for (op, k) in linhas_por_doc if op == operacao}
         for chave in chaves:
-            docs.append(documento(relatorio, operacao, chave, grupos.get(chave, {}), lotes, chave in conflitos,
+            docs.append(documento(relatorio, operacao, chave, registros.get(chave, ()), chave in conflitos,
                                   linhas_por_doc.get((operacao, chave), [])))
     return Relatorio(**{**relatorio.__dict__, "documentos": tuple(sorted(docs, key=_ordem))})
 
@@ -796,6 +827,11 @@ class Recorte:
     sem_atributo: dict[str, int]
     operacao: str | None
 
+    @cached_property
+    def por_operacao(self) -> dict[str, tuple[Documento, ...]]:
+        """Separados uma vez: cada indicador percorre só os documentos da sua operação (SPEC 06H)."""
+        return {op: tuple(doc for doc in self.docs if doc.operacao == op) for op in ("entrada", "saida")}
+
 
 def _validar(visao: str, filtros: Filtros) -> str | None:
     if visao not in VISOES:
@@ -935,22 +971,33 @@ def composicao(docs: Iterable[Documento], indicador: Indicador) -> list[tuple[Do
 
 
 def _indicador(relatorio: Relatorio, recorte: Recorte, indicador: Indicador) -> dict[str, Any]:
-    itens = composicao(recorte.docs, indicador)
-    da_operacao = [doc for doc in recorte.docs if doc.operacao == indicador.operacao]
+    da_operacao = recorte.por_operacao[indicador.operacao]
     receita_ok, sap_ok = relatorio.completa(indicador.operacao)
     parcial = {"RECEITA": not receita_ok, "SAP": not sap_ok, "APLICACAO": not (receita_ok and sap_ok)}[indicador.fonte]
     omitidos = 0
     ressalvas: list[str] = []
+    valores: list[Decimal] = []
+    com_ressalva = False
     if indicador.metrica is not None:
-        omitidos = sum(1 for doc, _ in itens if doc.estagios[indicador.metrica][1] == "OMITIDO_ZERO")
-        if any(doc.ressalva_receita for doc, _ in itens):
+        # Indicador da Receita: `indicador.valor` é o estágio da métrica. Lido direto e numa passada (SPEC 06H).
+        for doc in da_operacao:
+            estagio = doc.estagios.get(indicador.metrica)
+            if estagio is not None:
+                valores.append(estagio[0])
+                omitidos += estagio[1] == "OMITIDO_ZERO"
+                com_ressalva = com_ressalva or doc.ressalva_receita
+        if com_ressalva:
             ressalvas.append("INCLUI_REGISTROS_SEM_REGRA")
-    elif any(len(doc.linhas) > 1 for doc, _ in itens):
-        ressalvas.append("AGREGACAO_N1_NAO_APROVADA")
+    else:
+        for doc, valor in composicao(da_operacao, indicador):
+            valores.append(valor)
+            com_ressalva = com_ressalva or len(doc.linhas) > 1
+        if com_ressalva:
+            ressalvas.append("AGREGACAO_N1_NAO_APROVADA")
     return {
         "id": indicador.id, "rotulo": indicador.rotulo, "grupo": indicador.grupo, "operacao": indicador.operacao,
-        "fonte": indicador.fonte, "valor": _txt(_soma(v for _, v in itens)) if itens else None,
-        "documentos": len(itens), "semValor": len(da_operacao) - len(itens), "omitidosZero": omitidos,
+        "fonte": indicador.fonte, "valor": _txt(sum(valores, ZERO)) if valores else None,
+        "documentos": len(valores), "semValor": len(da_operacao) - len(valores), "omitidosZero": omitidos,
         "parcial": parcial, "origemCalculo": "CALCULADO_PELA_APLICACAO", "campo": indicador.campo,
         "formula": indicador.formula, "ressalvas": ressalvas,
     }

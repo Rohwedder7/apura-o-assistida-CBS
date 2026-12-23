@@ -7,7 +7,7 @@ import { formatPa } from "@/lib/demo";
 import { formatCnpj } from "@/lib/format";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
 import {
-  APROVACAO_LABEL, type Detalhe, motivoLabel, ORIGEM_DADO_LABEL, parceiroMotivoLabel, parceiroOrigemTexto, type RelState, shortSha, type SituacaoDoc, valueText,
+  APROVACAO_LABEL, type Detalhe, erroRelatorio, motivoLabel, ORIGEM_DADO_LABEL, parceiroMotivoLabel, parceiroOrigemTexto, type RelState, shortSha, type SituacaoDoc, valueText,
 } from "@/lib/relatorios";
 import { Drawer } from "./detail-drawer";
 import { HistoricoDocumento } from "./historico";
@@ -132,7 +132,7 @@ export function DocumentDrawer({ state, detalhe, error, loading, headingRef, hea
     body = <NotFoundState embedded title="Documento não encontrado" action={<span />}>
       Não há documento com este identificador na matriz <span className="font-mono">{state.raiz}</span> e no PA <span className="tabular">{formatPa(state.pa)}</span>. Feche o painel para voltar à lista.
     </NotFoundState>;
-  } else if (error) body = <ErrorState embedded title="Não foi possível carregar o detalhe" error={error} onRetry={onRetry} />;
+  } else if (error) body = <ErrorState embedded {...erroRelatorio(error, "Não foi possível carregar o detalhe")} onRetry={onRetry} />;
   else if (!detalhe || loading) body = <LoadingState label="Carregando o detalhe do documento" lines={6} className="p-gutter" />;
   else if (detalhe.contexto.baseCnpj !== state.raiz || detalhe.contexto.pa !== state.pa) body = <NotFoundState embedded title="Documento de outro escopo" action={<span />}>Nenhum valor é exibido fora do escopo selecionado.</NotFoundState>;
   else body = <Content data={detalhe} state={state} />;
