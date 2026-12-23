@@ -10,6 +10,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 export CBS_COFRE_DIR="${CBS_COFRE_DIR:-$HOME/.cbs-cofre}"
+# SPEC 06H F2: os relatórios leem o histórico tipado neste projeto (paridade sem divergência em 2026-12-23).
+# Para voltar ao formato antigo: CBS_RELATORIOS_LEITURA=eav scripts/cbs-real.sh up
+export CBS_RELATORIOS_LEITURA="${CBS_RELATORIOS_LEITURA:-tipado}"
 for removida in CBS_RFB_AMBIENTE CBS_RFB_DOWNLOAD_HOSTS; do
   if env | grep -q "^$removida="; then
     echo "$removida foi removida (SPEC 06F): ambiente e hosts ficam na configuração do sistema. Remova a variável." >&2

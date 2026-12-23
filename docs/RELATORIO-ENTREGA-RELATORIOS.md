@@ -101,7 +101,7 @@ Não há registro de inspeção dos dashboards com dados reais.
 | 02F | Usa sempre a versão mais recente de cada documento | Validada com dados sintéticos |
 | 02G | Formatos da Receita publicados em 11/12 | Validada; falta observar dois retornos de erro em QAS |
 | 02H | Histórico completo dos arquivos recebidos | Validada com dados sintéticos |
-| 04E | Cálculo único dos indicadores e saldo líquido | Validada; falta aposentar a leitura antiga |
+| 04E | Cálculo único dos indicadores e saldo líquido | Validada; leitura antiga ainda disponível para volta |
 | 05H e 05I | Relatórios por documento, com a Receita lida do banco | Validadas. A lista de aceite dessas SPECs não foi marcada, embora haja evidência registrada |
 | 05J | Tabela, filtros, ordenação e exportação | Validada com dados sintéticos |
 | 05K | Créditos por fornecedor, idade e evolução | Validada com dados sintéticos |
@@ -110,7 +110,7 @@ Não há registro de inspeção dos dashboards com dados reais.
 | 06A | Acesso separado por empresa | Primeira parte validada; cinco critérios abertos |
 | 06D e 06E | Cofre da credencial e ambiente QAS | Validadas com simulador; usadas em QAS |
 | 06F e 06G | Configuração, monitoramento e trilha das consultas | Validadas; faltam as telas no navegador |
-| 06H | Desempenho, backup e restauração | Validada; falta trocar a leitura no sistema local |
+| 06H | Desempenho, backup e restauração | Validada; leitura nova ativa no sistema local |
 
 Dos 21 testes de aceite gerais do produto, 9 estão como "implementado", 12 como "pendente" e nenhum como "validado". Eles cobrem o produto inteiro, não só estes dois módulos.
 
@@ -180,7 +180,7 @@ Medição de 23/12/2026 (18/12 para parte do "antes"), com volume sintético na 
 | Página da lista, com 1 milhão de versões | 3,18 s | 0,28 s | 1 s | Atendida |
 | Soma geral, com 1 milhão de versões | 3,18 s | 2,1 a 3,4 s | 2 s | **Não atendida** |
 
-**Atenção:** o sistema local ainda mostra os dados pela **leitura antiga**. Ela suporta até 4.166 créditos ou 7.142 débitos por mês; acima disso, o relatório não abre. A leitura nova suporta 100 mil por fonte e por mês.
+**Sistema local:** desde 23/12 usa a **leitura nova**, que suporta 100 mil por fonte e por mês. A antiga (até 4.166 créditos ou 7.142 débitos por mês) continua disponível para volta, e é o padrão de uma instalação nova.
 
 Não foi medido o efeito de um grande volume de recolhimentos nem o desempenho com dados reais.
 
@@ -237,8 +237,8 @@ Faltam sua conferência e aprovação para:
 
 ## 9. Limitações
 
-- **Sistema local ainda em comparação.** Ele calcula pelas duas leituras e mostra a antiga. A troca depende de resolver o aviso de histórico pendente da Demonstração.
-- **Correção de segurança pendente no sistema local.** Uma falha conhecida no componente `mysql2` já foi corrigida no projeto, mas os programas instalados no sistema local ainda não foram refeitos. O componente vem junto com uma ferramenta; o sistema usa outro banco, o PostgreSQL.
+- **Leitura nova ativa no sistema local (23/12).** Antes da troca, as duas leituras foram comparadas em todos os períodos existentes (Demonstração 11/2026 e QAS 12/2026), sem diferença. Produção não tem dados para comparar, e o QAS não tem débito algum.
+- **Correção de segurança aplicada no sistema local (23/12).** A falha conhecida no componente `mysql2` foi corrigida no projeto e nos programas instalados.
 - **Erro 503 em Produção sem causa registrada.** Não há evidência para dizer se a origem é a Receita, o acesso ou o período.
 - **Cobertura por fonte, não por mês.** O sistema ainda não consegue afirmar que um mês está completo.
 - **Limites da Receita.** São 4 consultas por dia para cada fonte e 2 autenticações por hora.
@@ -250,8 +250,8 @@ Faltam sua conferência e aprovação para:
 | Ordem | Ação | Responsável | Pronto quando |
 | --- | --- | --- | --- |
 | 1 | Decidir sobre o arquivo vazio | Fiscal | Decisão registrada |
-| 2 | Resolver o aviso de histórico da Demonstração e trocar para a leitura nova | Desenvolvimento | Comparação sem diferenças e leitura nova ativa |
-| 3 | Refazer os programas do sistema local com a correção do `mysql2`, com backup antes | Desenvolvimento | Sistema local atualizado e respondendo |
+| 2 | Concluído em 23/12: leitura nova ativa no sistema local | Desenvolvimento | Feito |
+| 3 | Concluído em 23/12: correção do `mysql2` aplicada, com backup antes | Desenvolvimento | Feito |
 | 4 | Investigar o erro 503 de Débitos em Produção pela trilha da consulta e, se preciso, acionar a Receita | Desenvolvimento, com o Fiscal | Causa registrada ou consulta concluída |
 | 5 | Autorizar e fazer a primeira consulta de Créditos em Produção | Fiscal | Consulta concluída e conferida |
 | 6 | Conferir os 15 créditos de QAS e obter um período de QAS com débitos | Fiscal | Conferência registrada |

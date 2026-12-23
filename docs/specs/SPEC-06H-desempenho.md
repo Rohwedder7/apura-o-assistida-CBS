@@ -185,7 +185,7 @@ Mesmo ambiente da F0 (`cbs-perf-06h`, porta 18106, só volume sintético, tudo p
 
 **Validação.** Vermelhos antes (teto 4 em pytest e 1 arquivo na web; paridade 4; F5 por mutação 2); pytest 1922; persistência 405; web 300; `test:db` 345/345 em `cbs-test` (derrubado); smoke `tipado` e `eav` em `cbs-perf-06h` e `tipado` do zero em `cbs-smoke-06h` (derrubados com `down -v`); `verify.py` e `gate qualidade` aprovados. **`gate seguranca` reprovado só no `npm audit`**: aviso GHSA-f763-mv98-7rv9 em `mysql2`, dependência indireta do CLI do `prisma`, sem mudança de dependência nesta rodada (o sistema usa só PostgreSQL); segredos, ruff e `uv audit` sem achados. A correção (`overrides` ou atualização do Prisma) depende de autorização.
 
-**Próximo passo.** F2, com o usuário: concluir a paridade no `cbs-local` e trocar o padrão para `tipado`. A agregação da M1 com 1 milhão de versões fica registrada como não atendida.
+**F2 no `cbs-local` (2026-12-23).** Depois de o usuário recarregar o histórico pendente da demonstração, `comparar_receita` rodou em todos os escopos (demo 2026-11, 14 fatos; homologação 2026-12, 180 fatos; produção sem escopo): 0 divergências. Backup completo antes; `scripts/cbs-real.sh` passa a usar `tipado` por padrão (volta: `CBS_RELATORIOS_LEITURA=eav`); `/api/ready` 200 e relatórios respondendo. O padrão do `compose.yaml` segue `eav` (pendente para instalação nova). A agregação da M1 com 1 milhão de versões fica registrada como não atendida.
 
 ## Evidência F6 (2026-12-23)
 
