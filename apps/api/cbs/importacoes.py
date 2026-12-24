@@ -6,7 +6,9 @@ volume privado SAP (endereçado pelo sha256) e registra o rascunho + job SAP_IMP
 é feita pelo worker (cbs.sap_worker). Mesmo bruto e mesmo contexto devolvem o mesmo importId; outro mapeamento sobre o
 mesmo bruto gera outro rascunho. GET /{id}/previa e /{id}/erros leem só o staging finalizado.
 
-GET /modelo (SPEC 03C, ADR 021) devolve a planilha modelo do layout por nota, igual para qualquer sessão.
+GET /modelo (SPEC 03C, ADR 021) devolve a planilha modelo do layout por nota, igual para qualquer sessão. O envio dessa
+planilha usa o mesmo POST com contexto {environment, baseCnpj, layoutVersion: "sap-nfe-1"}, sem mapeamento e só XLSX; o
+código SAP da raiz é copiado do cadastro para as opções do rascunho. A confirmação desse layout ainda não existe (F4).
 
 POST /{id}/confirmacoes (SPEC 03B, ADR 010) promove um rascunho VALIDADO a lote SAP versionado. Exige Idempotency-Key
 e corpo estrito {versaoPrevia, baseVersao, modo, controles, abrangencia}: a API confere estado, versão da prévia,
@@ -27,7 +29,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    ValidationError,
+    model_serializer,
+)
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
@@ -52,16 +62,17 @@ from cbs.sap_drafts import (
 )
 from cbs.sap_import import (
     DEFAULT_LIMITS,
-    ISSUE_MESSAGES,
     LAYOUT_VERSION,
     MAX_INPUT_BYTES,
     MIB,
+    NFE_ROW_FIELDS,
     ImportContext,
     Limits,
     UploadRejected,
     detect_format,
 )
 from cbs.sap_modelo import MEDIA_TYPE, NOME_ARQUIVO, gerar_modelo
+from cbs.sap_nfe import LAYOUT_NFE, NfeContext, mensagem, opcoes_nfe
 from cbs.syncs import ErroPublico, JobResumo
 
 __all__ = ["Limits", "RawStoreError", "get_sap_raw_store", "router"]
@@ -73,6 +84,10 @@ SUPPORTED_ENVIRONMENT = "demo"
 MAX_REQUEST_BYTES = MAX_INPUT_BYTES + MIB
 MAX_CONTEXT_BYTES = 16 * 1024
 LIMITS = DEFAULT_LIMITS
+CONTEXTO: TypeAdapter[ImportContext | NfeContext] = TypeAdapter(
+    Annotated[ImportContext | NfeContext, Field(discriminator="layoutVersion")])
+LAYOUTS_SINTETICOS = frozenset({LAYOUT_VERSION, LAYOUT_NFE})  # nenhum layout tem aprovação para dado real
+RAIZ_NUMERICA = re.compile(r"^[0-9]{8}$")
 BaseCnpjQuery = Annotated[str, Query(alias="baseCnpj", pattern=r"^[0-9A-Z]{8}$")]
 Situacao = Literal["PROCESSANDO", "VALIDADO", "BLOQUEADO", "FALHOU"]
 
@@ -134,6 +149,17 @@ class Normalizado(BaseModel):
     competencia: str | None
     chaveDocumento: str | None
     valor: str | None
+    # SPEC 03C F3: só no layout sap-nfe-1 e só quando a célula é válida.
+    empresaCodigo: str | None = None
+    operacao: Literal["SAIDA", "ENTRADA"] | None = None
+    cfop: str | None = None
+    numeroNf: str | None = None
+    valorTotal: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _sem_campos_de_outro_layout(self, handler: SerializerFunctionWrapHandler) -> dict[str, str | None]:
+        """A resposta do sap-sint-1 continua com os quatro campos de antes."""
+        return {nome: valor for nome, valor in handler(self).items() if valor is not None or nome not in NFE_ROW_FIELDS}
 
 
 class LinhaAmostra(BaseModel):
@@ -190,9 +216,9 @@ def situacao(view: SapDraftOut) -> Situacao:
     return "FALHOU" if view.job.state in ("FAILED", "CANCELLED") else "PROCESSANDO"
 
 
-def _issue(item: SapIssueOut) -> Inconsistencia:
+def _issue(item: SapIssueOut, layout: str) -> Inconsistencia:
     return Inconsistencia(
-        ordinal=item.ordinal, codigo=item.code, mensagem=ISSUE_MESSAGES.get(item.code, "Inconsistência no arquivo."),
+        ordinal=item.ordinal, codigo=item.code, mensagem=mensagem(item.code, layout),
         severidade=item.severity, aba=item.sheet, linha=item.line, coluna=item.column, campo=item.field,
     )
 
@@ -235,6 +261,30 @@ async def _read_parts(request: Request) -> tuple[UploadFile, str]:
     return upload, context
 
 
+async def _opcoes_nfe(store: Persistence, base_cnpj: str) -> dict[str, object]:
+    """Opções do sap-nfe-1 com o código SAP da raiz neste momento: o worker não consulta cadastro e a releitura do
+    mesmo rascunho é determinística. Código novo = opções novas = outro rascunho."""
+    if not RAIZ_NUMERICA.fullmatch(base_cnpj):
+        raise UploadRejected(422, "RAIZ_NAO_SUPORTADA_SAP")
+    codigo = next((company.get("sapCode") for company in await store.list_companies()
+                   if str(company.get("cnpj", ""))[:8] == base_cnpj), None)
+    if not codigo:
+        raise UploadRejected(422, "EMPRESA_SEM_CODIGO_SAP")
+    return opcoes_nfe(codigo)
+
+
+def _formato(filename: str | None, data: bytes, por_nota: bool) -> str:
+    try:
+        fmt = detect_format(filename, data, LIMITS)
+    except UploadRejected as rejected:
+        if por_nota and rejected.code in ("FORMATO_NAO_SUPORTADO", "CODIFICACAO_INVALIDA"):
+            raise UploadRejected(415, "PLANILHA_NAO_SUPORTADA") from rejected
+        raise
+    if por_nota and fmt != "XLSX":
+        raise UploadRejected(415, "PLANILHA_NAO_SUPORTADA")
+    return fmt
+
+
 @router.post("", status_code=202, response_model=ImportacaoCriada)
 async def importar(
     request: Request, user: CurrentUser, store: Store,
@@ -258,7 +308,7 @@ async def importar(
     finally:
         await upload.close()
     try:
-        context = ImportContext.model_validate_json(raw_context)
+        context = CONTEXTO.validate_json(raw_context)
     except ValidationError:
         return error_response(request, 422, "CONTEXTO_INVALIDO")
     if context.environment != SUPPORTED_ENVIRONMENT:
@@ -266,8 +316,9 @@ async def importar(
     # SPEC 06A: escopo do contexto conferido antes de gravar o bruto no volume privado.
     await access.exigir(request, store, user, context.baseCnpj, context.environment, escrita=True)
     try:
-        fmt = detect_format(filename, data, LIMITS)
-        options = context.options(fmt)
+        fmt = _formato(filename, data, isinstance(context, NfeContext))
+        options = (await _opcoes_nfe(store, context.baseCnpj) if isinstance(context, NfeContext)
+                   else context.options(fmt))
     except UploadRejected as rejected:
         return error_response(request, rejected.status, rejected.code)
     try:
@@ -317,7 +368,7 @@ async def _errors(store: Persistence, view: SapDraftOut, after: int, limit: int)
         return PaginaErros(itens=[], proximo=None)
     page = await store.list_sap_draft_issues(view.id, view.environment, view.baseCnpj, limit=limit,
                                              after_ordinal=after)
-    return PaginaErros(itens=[_issue(item) for item in page.items], proximo=page.nextAfter)
+    return PaginaErros(itens=[_issue(item, view.layoutVersion) for item in page.items], proximo=page.nextAfter)
 
 
 @router.get("/modelo", response_class=Response)
@@ -354,7 +405,8 @@ async def previa(
             LinhaAmostra(
                 ordinal=row.ordinal, aba=row.sheet, linha=row.line, situacao=row.status, original=row.original,
                 normalizado=Normalizado(cnpjBase=row.cnpjBase, competencia=row.pa, chaveDocumento=row.documentKey,
-                                        valor=row.amount),
+                                        valor=row.amount, empresaCodigo=row.empresaCodigo, operacao=row.operacao,
+                                        cfop=row.cfop, numeroNf=row.numeroNf, valorTotal=row.valorTotal),
                 metrica=row.metric,
             )
             for row in rows.items
@@ -364,8 +416,10 @@ async def previa(
         public = public_error(view.job.errorCode or "INTERNAL", correlation)
         erro = ErroPublico(code=public.code, message=public.message, retryable=False)
     return Previa(
-        importId=view.id, situacao=current, terminal=current != "PROCESSANDO", podeConfirmar=current == "VALIDADO",
-        layout=LayoutInfo(versao=view.layoutVersion, sintetico=view.layoutVersion == LAYOUT_VERSION,
+        importId=view.id, situacao=current, terminal=current != "PROCESSANDO",
+        # SPEC 03C: a confirmação do sap-nfe-1 é da F4 (inclui conferir se o código SAP ainda é o da raiz).
+        podeConfirmar=current == "VALIDADO" and view.layoutVersion != LAYOUT_NFE,
+        layout=LayoutInfo(versao=view.layoutVersion, sintetico=view.layoutVersion in LAYOUTS_SINTETICOS,
                           aprovacaoFiscal="PENDENTE"),
         formato=view.format, arquivoSha256=view.rawSha256, opcoesSha256=view.optionsSha256, contagens=contagens,
         totais=totais, amostra=amostra, erros=await _errors(store, view, 0, limite),
@@ -515,6 +569,8 @@ async def confirmar(
     view = await _view(request, store, import_id, environment, base_cnpj)
     if isinstance(view, JSONResponse):
         return view
+    if view.layoutVersion == LAYOUT_NFE:
+        return error_response(request, 422, "CONFIRMACAO_INDISPONIVEL")
     rejection = _precheck(view, body)
     if rejection is not None:
         return error_response(request, *rejection)

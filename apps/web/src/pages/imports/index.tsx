@@ -5,12 +5,17 @@ import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Alert, Panel } from "@/components/ui/card";
 import { ApiError, saveBlob } from "@/lib/api";
-import { baixarModeloSap, COLUNAS_MODELO, REGRAS_MODELO } from "@/lib/importacao-sap";
+import { baixarModeloSap, COLUNAS_MODELO, lerImportacaoUrl, REGRAS_MODELO } from "@/lib/importacao-sap";
+import { useSearch } from "@/lib/router";
+import { EnvioPanel } from "./envio";
+import { PreviaImportacao } from "./previa";
 
 type Status = { kind: "idle" } | { kind: "loading" } | { kind: "done"; filename: string } | { kind: "error"; error: ApiError };
 
-/** Importação SAP (SPEC 03C · F1): só o arquivo modelo. O envio entra na F3; até lá a tela diz que ele não existe. */
+/** Importação SAP (SPEC 03C · F1 e F3): arquivo modelo, envio, prévia e erros. A confirmação do lote é da F4. */
 export default function ImportsPage() {
+  const { raiz, importId } = lerImportacaoUrl(useSearch());
+  const [enviado, setEnviado] = useState<string>();
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
@@ -33,10 +38,10 @@ export default function ImportsPage() {
   };
 
   return <>
-    <PageHeader title="Importação SAP" description="Baixe a planilha modelo e preencha uma linha por nota fiscal." />
+    <PageHeader title="Importação SAP" description="Baixe a planilha modelo, preencha uma linha por nota fiscal, envie o arquivo e confira a prévia." />
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
       <Alert tone="warning">
-        O envio do arquivo por esta tela ainda não está disponível. Por enquanto, use o modelo só com dados fictícios.
+        Envie só arquivos com dados fictícios. O uso com notas reais ainda não foi liberado.
       </Alert>
       <Panel title="Arquivo modelo" headingId="modelo-heading"
         description="Planilha Excel (.xlsx) com a aba NFe para preencher e a aba Instruções com regras e exemplos fictícios.">
@@ -50,6 +55,8 @@ export default function ImportsPage() {
           {status.kind === "error" && <ErrorState className="mt-3" title="Não foi possível baixar o modelo" error={status.error} onRetry={baixar} />}
         </div>
       </Panel>
+      <EnvioPanel raiz={raiz} onEnviado={setEnviado} />
+      {raiz && importId && <PreviaImportacao key={`${raiz}|${importId}`} raiz={raiz} importId={importId} focar={enviado === importId} />}
       <Panel title="Colunas da aba NFe" headingId="colunas-heading" bodyClassName="p-0">
         <dl className="m-0">
           {COLUNAS_MODELO.map((coluna) => <div key={coluna.nome}

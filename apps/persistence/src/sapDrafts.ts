@@ -20,6 +20,12 @@ const MAX_BATCH = 500;
 const STAGING_BODY_LIMIT = 2 * 1024 * 1024;
 const SAP_MAX_ATTEMPTS = 5;
 const FIELDS = ["cnpj_base", "competencia", "chave_documento", "valor"] as const;
+// SPEC 03C F3 (ADR 021): layout por nota, sem mapeamento. Período, chave e CBS usam os campos e as colunas de sempre.
+const NFE_LAYOUT = "sap-nfe-1";
+const NFE_FIELDS = ["empresa", "numero_nf", "operacao", "cfop", "valor_total"] as const;
+const NFE_COLUMNS = ["empresaCodigo", "operacao", "cfop", "numeroNf", "valorTotal"] as const;
+const NFE_METRIC: Record<string, string> = { SAIDA: "DEBITO_APURADO", ENTRADA: "CBS_ENTRADA_INFORMADA" };
+const ALL_FIELDS = [...FIELDS, ...NFE_FIELDS] as const;
 
 const environment = { type: "string", enum: ["demo", "homologacao", "producao"] } as const;
 const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
@@ -32,7 +38,7 @@ const sheet = { type: ["string", "null"], pattern: "^[^\\u0000-\\u001f\\u007f\\\
 const nullableLine = { type: ["integer", "null"], minimum: 1, maximum: 2_147_483_647 } as const;
 
 const optionsSchema = {
-  type: "object", additionalProperties: false, required: ["formato", "localidade", "mapeamento", "linhaCabecalho"],
+  type: "object", additionalProperties: false, required: ["formato", "localidade", "linhaCabecalho"],
   properties: {
     formato: { type: "string", enum: ["CSV", "XLSX"] },
     localidade: { type: "string", enum: ["pt-BR"] },
@@ -43,6 +49,8 @@ const optionsSchema = {
     linhaCabecalho: { type: "integer", minimum: 1, maximum: 50 },
     separador: { type: "string", enum: [";", ",", "\t", "|"] },
     aba: { type: "string", pattern: "^[^\\u0000-\\u001f\\u007f\\\\/?*\\[\\]:]{1,31}$" },
+    // Só sap-nfe-1: cópia do código SAP da raiz no envio. Qual dos dois (mapeamento ou código) vai é de coherentDraft.
+    codigoEmpresa: { type: "string", pattern: "^[0-9A-Z]{4}$" },
   },
 } as const;
 
@@ -77,13 +85,18 @@ const rowItem = {
     status: { type: "string", enum: ["APTA", "REVISAO", "REJEITADA"] },
     original: {
       type: "object", additionalProperties: false,
-      properties: Object.fromEntries(FIELDS.map((name) => [name, originalText])),
+      properties: Object.fromEntries(ALL_FIELDS.map((name) => [name, originalText])),
     },
     cnpjBase: { type: ["string", "null"], pattern: "^[0-9]{8}$" },
     pa: { type: ["string", "null"], pattern: "^20[2-9][0-9]-(0[1-9]|1[0-2])$" },
     documentKey: { type: ["string", "null"], pattern: "^[0-9]{44}$" },
     amount: { type: ["string", "null"], pattern: "^-?\\d{1,16}\\.\\d{2}$" },
     metric: { type: "string", pattern: "^[A-Z_]{1,32}$" },
+    empresaCodigo: { type: "string", pattern: "^[0-9A-Z]{4}$" },
+    operacao: { type: "string", enum: ["SAIDA", "ENTRADA"] },
+    cfop: { type: "string", pattern: "^[123567][0-9]{3}$" },
+    numeroNf: { type: "string", pattern: "^[0-9]{1,9}$" },
+    valorTotal: { type: "string", pattern: "^\\d{1,16}\\.\\d{2}$" },
   },
 } as const;
 
@@ -96,7 +109,7 @@ const issueItem = {
     sheet,
     line: nullableLine,
     column: { type: ["string", "null"], pattern: "^([A-Z]{1,3}|[0-9]{1,5})$" },
-    field: { type: ["string", "null"], enum: [...FIELDS, null] },
+    field: { type: ["string", "null"], enum: [...ALL_FIELDS, null] },
   },
 } as const;
 
@@ -140,18 +153,19 @@ const pageQuery = {
   },
 } as const;
 
-type Field = typeof FIELDS[number];
+type Field = typeof ALL_FIELDS[number];
+type NfeColumn = typeof NFE_COLUMNS[number];
 interface Scope { environment: string; baseCnpj: string }
 interface Options {
-  formato: "CSV" | "XLSX"; localidade: string; mapeamento: Record<Field, string>; linhaCabecalho: number;
-  separador?: string; aba?: string;
+  formato: "CSV" | "XLSX"; localidade: string; mapeamento?: Record<string, string>; linhaCabecalho: number;
+  separador?: string; aba?: string; codigoEmpresa?: string;
 }
 interface CreateIn extends Scope {
   layoutVersion: string; rawSha256: string; format: "CSV" | "XLSX"; rawRef: string; rawBytes: number; options: Options;
   correlationId?: string;
 }
 interface LeaseIn extends Scope { leaseOwner: string; version: number }
-interface RowIn {
+interface RowIn extends Partial<Record<NfeColumn, string>> {
   ordinal: number; sheet: string | null; line: number; status: string; original: Partial<Record<Field, string>>;
   cnpjBase: string | null; pa: string | null; documentKey: string | null; amount: string | null; metric: string;
 }
@@ -169,13 +183,24 @@ interface PageQuery extends Scope { afterOrdinal: number; limit: number }
 function coherentDraft(body: CreateIn): boolean {
   const { options } = body;
   if (options.formato !== body.format) return false;
+  if (body.layoutVersion === NFE_LAYOUT) {
+    if (body.format !== "XLSX" || options.aba !== "NFe" || options.linhaCabecalho !== 1) return false;
+    if (options.codigoEmpresa === undefined || options.mapeamento !== undefined) return false;
+  } else if (options.mapeamento === undefined || options.codigoEmpresa !== undefined) return false;
   if (body.format === "CSV" && (options.separador === undefined || options.aba !== undefined)) return false;
   if (body.format === "XLSX" && (options.aba === undefined || options.separador !== undefined)) return false;
   return body.rawRef === `sap/${body.environment}/${body.baseCnpj}/${body.rawSha256}.${body.format.toLowerCase()}`;
 }
 
+/** Mesmas regras dos CHECKs da migration 202612240002: os cinco atributos ou nenhum, e operação igual à métrica. */
+function coherentNota(item: RowIn): boolean {
+  const filled = NFE_COLUMNS.filter((name) => item[name] !== undefined).length;
+  if (item.status !== "REJEITADA" && filled !== 0 && filled !== NFE_COLUMNS.length) return false;
+  return item.operacao === undefined ? item.metric !== NFE_METRIC.ENTRADA : item.metric === NFE_METRIC[item.operacao];
+}
+
 function coherentRows(items: RowIn[]): boolean {
-  if (new Set(items.map((item) => item.ordinal)).size !== items.length) return false;
+  if (new Set(items.map((item) => item.ordinal)).size !== items.length || !items.every(coherentNota)) return false;
   return items.every((item) => item.status === "REJEITADA" || (
     item.cnpjBase !== null && item.pa !== null && item.documentKey !== null && item.amount !== null
     && (item.status !== "APTA" || !item.amount.startsWith("-"))));
@@ -233,14 +258,14 @@ const draftSelect = {
 
 const rowSelect = {
   ordinal: true, sheet: true, line: true, status: true, original: true, cnpjBase: true, pa: true, documentKey: true,
-  amount: true, metric: true,
+  amount: true, metric: true, empresaCodigo: true, operacao: true, cfop: true, numeroNf: true, valorTotal: true,
 } as const;
 const issueSelect = { ordinal: true, code: true, severity: true, sheet: true, line: true, column: true, field: true } as const;
 
 type RowOut = Prisma.SapImportRowGetPayload<{ select: typeof rowSelect }>;
 
 function presentRow(row: RowOut) {
-  return { ...row, amount: amountText(row.amount) };
+  return { ...row, amount: amountText(row.amount), valorTotal: amountText(row.valorTotal) };
 }
 
 /** O que já está gravado para um ordinal precisa ser idêntico ao reenviado (retentativa do mesmo parse). */
@@ -248,7 +273,8 @@ function sameRow(stored: RowOut, item: RowIn): boolean {
   return stored.sheet === item.sheet && stored.line === item.line && stored.status === item.status
     && canonicalJson(stored.original) === canonicalJson(item.original) && stored.cnpjBase === item.cnpjBase
     && stored.pa === item.pa && stored.documentKey === item.documentKey && amountText(stored.amount) === item.amount
-    && stored.metric === item.metric;
+    && stored.metric === item.metric && amountText(stored.valorTotal) === (item.valorTotal ?? null)
+    && (["empresaCodigo", "operacao", "cfop", "numeroNf"] as const).every((name) => stored[name] === (item[name] ?? null));
 }
 
 function sameIssue(stored: IssueIn, item: IssueIn): boolean {

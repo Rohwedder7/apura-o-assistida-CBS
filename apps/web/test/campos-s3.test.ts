@@ -77,11 +77,13 @@ test("S3 token: --destructive-hover em index.css e DESIGN.md, fora da dívida, c
   assert.ok(contrast(cssVar(css, "destructive")!, folha) >= 4.5);
 });
 
+// SPEC 03C F3: o único campo de arquivo é o especificado no DESIGN.md §4 (Upload); outro exige atualizar o DESIGN antes.
+const CAMPO_DE_ARQUIVO = /[/\\]pages[/\\]imports[/\\]envio\.tsx$/;
 test("S3 escopo: sem campo de upload sem especificação e sem hover com hex literal", () => {
   const files = tsxFiles(fileURLToPath(SRC));
   for (const file of files) {
     const source = code(readFileSync(file, "utf8"));
-    assert.ok(!/type=["']file["']/.test(source), `${file} tem campo de arquivo; especifique-o pelo DESIGN.md §4 antes`);
+    assert.ok(CAMPO_DE_ARQUIVO.test(file) || !/type=["']file["']/.test(source), `${file} tem campo de arquivo; especifique-o pelo DESIGN.md antes`);
     if (/[/\\](components[/\\]ui|pages)[/\\]/.test(file)) assert.ok(!source.includes("hover:bg-[#"), `${file} com hover em hex literal`);
   }
 });

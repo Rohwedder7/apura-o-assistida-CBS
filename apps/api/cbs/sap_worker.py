@@ -30,6 +30,7 @@ from cbs.persistence import Conflict, NotFound, Persistence, PersistenceError
 from cbs.rawstore import RawStoreError, SapRawStore, build_sap_raw_store
 from cbs.sap_drafts import SapDraftOut, issue_payload, row_payload, staging_batches
 from cbs.sap_import import DEFAULT_LIMITS, Limits, ParseOptions, ParseResult, parse
+from cbs.sap_nfe import LAYOUT_NFE, NfeOptions, parse_nfe
 
 logger = logging.getLogger("cbs.sap_worker")
 
@@ -83,8 +84,9 @@ class SapWorker:
             # Rascunho já finalizado conclui o job na mesma transação; chegar aqui é inconsistência.
             await self.store.fail_job(lease, "ESTADO_INCONSISTENTE", False)
             return self._log("rascunho_fechado", job.id)
+        por_nota = draft.layoutVersion == LAYOUT_NFE  # SPEC 03C: uma linha por nota
         try:
-            options = ParseOptions.model_validate(draft.options)
+            options = (NfeOptions if por_nota else ParseOptions).model_validate(draft.options)
         except ValidationError:
             await self.store.fail_job(lease, "CONTEXTO_INVALIDO", False)
             return self._log("opcoes_invalidas", job.id)
@@ -94,7 +96,7 @@ class SapWorker:
             await self.store.fail_job(lease, "BRUTO_SAP_INDISPONIVEL", True)
             return self._log("bruto_indisponivel", job.id)
         result = await self._keeping_lease(lease, lambda: asyncio.to_thread(
-            parse, data, options, draft.baseCnpj, self.limits))
+            parse_nfe if por_nota else parse, data, options, draft.baseCnpj, self.limits))
         digest = result.staging_sha256()
         if job.stagingSha256 is not None and job.stagingSha256 != digest:
             # Mesmo bruto e opções devem gerar o mesmo staging; divergência entre tentativas não é recuperável.

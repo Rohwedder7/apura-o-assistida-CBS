@@ -480,6 +480,13 @@ model SapImportRow {
   documentKey String?        @db.VarChar(44)
   amount      Decimal?       @db.Decimal(18, 2)
   metric      String         @db.VarChar(32)
+  /// SPEC 03C F3: só no layout sap-nfe-1; numa linha não rejeitada, os cinco ou nenhum (CHECK).
+  empresaCodigo String?      @db.VarChar(4)
+  /// SAIDA | ENTRADA, coerente com metric (CHECK).
+  operacao    String?        @db.VarChar(8)
+  cfop        String?        @db.VarChar(4)
+  numeroNf    String?        @db.VarChar(9)
+  valorTotal  Decimal?       @db.Decimal(18, 2)
   fact        SapFact?
 
   @@unique([draftId, ordinal])

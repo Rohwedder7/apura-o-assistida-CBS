@@ -10,8 +10,8 @@ import pg from "pg";
 import { PrismaClient } from "../dist/generated/client.js";
 import { canonicalJson } from "../dist/canonical.js";
 import {
-  ADMIN_URL, AUTH, claim, createDatabase, expireLease, jobOp, prismaCli, sapDraftBody, sapDraftOp, sapIssue, sapOptions,
-  sapRow, server, sha, withClient,
+  ADMIN_URL, AUTH, claim, createDatabase, expireLease, jobOp, prismaCli, sapDraftBody, sapDraftOp, sapIssue,
+  sapNfeDraftBody, sapNfeOptions, sapNfeRow, sapOptions, sapRow, server, sha, withClient,
 } from "./helpers.mjs";
 
 let url;
@@ -353,5 +353,84 @@ describe("staging com lease: idempotente, append-only e com fencing", () => {
     const late = await sqlError(`INSERT INTO "SapImportRow" ("id", "draftId", "ordinal", "line", "status", "original",
         "metric") VALUES (gen_random_uuid(), $1, 2, 3, 'REJEITADA', '{}'::jsonb, 'DEBITO_APURADO')`, [draft.draftId]);
     assert.equal(late?.code, "55000");
+  });
+});
+
+describe("layout sap-nfe-1 (SPEC 03C F3): atributos da nota no staging", () => {
+  test("Saída e Entrada ficam em totais separados; retentativa é idempotente e nenhum lote é gravado", async () => {
+    const baseCnpj = freshBase();
+    const draft = await created(sapNfeDraftBody({ baseCnpj }));
+    const lease = leaseOf(await claimSap(baseCnpj), baseCnpj);
+    const entrada = { operacao: "ENTRADA", cfop: "1102", metric: "CBS_ENTRADA_INFORMADA" };
+    const rows = [sapNfeRow(1), sapNfeRow(2, entrada), sapNfeRow(3)];
+    assert.equal((await appendRows(draft.draftId, lease, rows)).statusCode, 200);
+    assert.deepEqual((await appendRows(draft.draftId, lease, rows)).json(), { inserted: 0, stored: 3 });
+    for (const change of [{ cfop: "5405" }, { valorTotal: "100.01" }, { numeroNf: "9" }, { empresaCodigo: "0002" }]) {
+      const divergent = await appendRows(draft.draftId, lease, [sapNfeRow(1, change)]);
+      assert.equal(divergent.json().code, "STAGING_CONFLICT", JSON.stringify(change));
+    }
+    const done = await finalize(draft.draftId, lease, { rowCount: 3, issueCount: 0 });
+    assert.equal(done.statusCode, 200, done.body);
+    assert.equal(done.json().state, "VALIDADO");
+    assert.deepEqual(done.json().totals, [
+      { pa: "2027-01", metric: "CBS_ENTRADA_INFORMADA", amount: "2.50", rows: 1 },
+      { pa: "2027-01", metric: "DEBITO_APURADO", amount: "5.00", rows: 2 },
+    ]);
+    const [first] = (await view(draft.draftId, baseCnpj, "/rows?limit=1")).json().items;
+    assert.deepEqual([first.empresaCodigo, first.operacao, first.cfop, first.numeroNf, first.valorTotal],
+      ["0001", "SAIDA", "5102", "1", "100.00"]);
+    const [lots] = await db(`SELECT count(*)::int AS n FROM "SapImport" WHERE "baseCnpj" = $1`, [baseCnpj]);
+    assert.equal(lots.n, 0);
+  });
+
+  test("o código SAP faz parte da identidade; linha rejeitada guarda só o que é válido; campo novo na inconsistência", async () => {
+    const baseCnpj = freshBase();
+    const draft = await created(sapNfeDraftBody({ baseCnpj }));
+    const other = await created(sapNfeDraftBody({ baseCnpj, options: sapNfeOptions({ codigoEmpresa: "0002" }) }));
+    assert.notEqual(other.draftId, draft.draftId);
+    const lease = leaseOf(await claimSap(baseCnpj), baseCnpj);
+    const held = (await view(draft.draftId, baseCnpj)).json().job.state === "RUNNING" ? draft : other;
+    const { operacao: _operacao, ...partial } = sapNfeRow(1, { status: "REJEITADA", metric: "OPERACAO_INVALIDA" });
+    const appended = await appendRows(held.draftId, lease, [partial]);
+    assert.equal(appended.statusCode, 200, appended.body);
+    assert.equal((await appendRows(held.draftId, lease, [partial])).json().inserted, 0, "ausente e nulo são iguais");
+    const issue = sapIssue(1, { code: "OPERACAO_INVALIDA", severity: "BLOQUEANTE", sheet: "NFe", column: "E", field: "operacao" });
+    assert.equal((await appendIssues(held.draftId, lease, [issue])).statusCode, 200);
+    assert.equal((await finalize(held.draftId, lease, { rowCount: 1, issueCount: 1 })).json().state, "BLOQUEADO");
+    assert.equal((await view(held.draftId, baseCnpj, "/rows")).json().items[0].operacao, null);
+  });
+
+  test("CHECKs do banco recusam domínio, atributo parcial e operação incoerente com a métrica, mesmo fora da rota", async () => {
+    const baseCnpj = freshBase();
+    const draft = await created(sapNfeDraftBody({ baseCnpj }));
+    const insert = (values) => {
+      const row = { status: "APTA", metric: "DEBITO_APURADO", empresaCodigo: "0001", operacao: "SAIDA", cfop: "5102",
+        numeroNf: "1", valorTotal: "100.00", ...values };
+      return sqlError(`INSERT INTO "SapImportRow" ("id", "draftId", "ordinal", "line", "status", "original", "cnpjBase", "pa",
+          "documentKey", "amount", "metric", "empresaCodigo", "operacao", "cfop", "numeroNf", "valorTotal")
+        VALUES (gen_random_uuid(), $1, $2, 2, $3, '{}'::jsonb, '00123456', '2027-01', repeat('1', 44), 1, $4, $5, $6, $7, $8, $9)`,
+      [draft.draftId, seq += 1, row.status, row.metric, row.empresaCodigo, row.operacao, row.cfop, row.numeroNf, row.valorTotal]);
+    };
+    const entrada = { operacao: "ENTRADA", cfop: "1102", metric: "CBS_ENTRADA_INFORMADA" };
+    const nenhum = { empresaCodigo: null, operacao: null, cfop: null, numeroNf: null, valorTotal: null };
+    for (const ok of [{}, entrada, nenhum, { ...nenhum, empresaCodigo: "0001", status: "REJEITADA", metric: "OPERACAO_INVALIDA" }]) {
+      assert.equal(await insert(ok), null, JSON.stringify(ok));
+    }
+    for (const [values, constraint] of [
+      [{ empresaCodigo: "ab01" }, "SapImportRow_empresa_codigo_check"],
+      [{ operacao: "VENDA", status: "REJEITADA" }, "SapImportRow_operacao_check"],
+      [{ cfop: "4102" }, "SapImportRow_cfop_check"],
+      [{ numeroNf: "12A" }, "SapImportRow_numero_nf_check"],
+      [{ valorTotal: "-0.01" }, "SapImportRow_valor_total_check"],
+      [{ cfop: null }, "SapImportRow_nota_completa_check"],
+      [{ ...nenhum, empresaCodigo: "0001" }, "SapImportRow_nota_completa_check"],
+      [{ operacao: "ENTRADA" }, "SapImportRow_operacao_metrica_check"],
+      [{ metric: "CBS_ENTRADA_INFORMADA" }, "SapImportRow_operacao_metrica_check"],
+      [{ ...nenhum, metric: "CBS_ENTRADA_INFORMADA" }, "SapImportRow_operacao_metrica_check"],
+      [{ operacao: null, status: "REJEITADA", metric: "CBS_ENTRADA_INFORMADA" }, "SapImportRow_operacao_metrica_check"],
+    ]) {
+      const error = await insert(values);
+      assert.deepEqual([error?.code, error?.constraint], ["23514", constraint], JSON.stringify(values));
+    }
   });
 });

@@ -75,16 +75,18 @@ export function saveBlob(blob: Blob, filename: string): void {
 
 /** Todas as chamadas usam /api na mesma origem; o cookie de sessão é HttpOnly e nunca passa pelo JavaScript. */
 /** `headers`: cabeçalhos extras do caso de uso (ex.: Idempotency-Key); nunca credencial. */
+/** `body` FormData vai como multipart (envio de arquivo); o navegador escreve o Content-Type com o delimitador. */
 export async function api<T>(
   method: string, path: string, schema: z.ZodType<T>, body?: unknown, signal?: AbortSignal, headers?: Record<string, string>,
 ): Promise<T> {
   let response: Response;
-  const merged = { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers };
+  const multipart = body instanceof FormData;
+  const merged = { ...(body === undefined || multipart ? {} : { "Content-Type": "application/json" }), ...headers };
   try {
     response = await fetch(`/api${path}`, {
       method, signal, credentials: "same-origin",
       headers: Object.keys(merged).length ? merged : undefined,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || multipart ? body : JSON.stringify(body),
     });
   } catch (error) {
     if (signal?.aborted) throw error;

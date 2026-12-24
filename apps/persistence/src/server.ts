@@ -147,6 +147,10 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
       });
       // SPEC 03C F2: código SAP por raiz (migration 202612240001).
       await prisma.sapCompanyCode.findFirst({ select: { code: true, baseCnpj: true, updatedAt: true } });
+      // SPEC 03C F3: atributos da nota no staging (migration 202612240002).
+      await prisma.sapImportRow.findFirst({
+        select: { id: true, empresaCodigo: true, operacao: true, cfop: true, numeroNf: true, valorTotal: true },
+      });
       return { status: "ready" };
     } catch {
       return reply.code(503).send({ status: "unavailable" });

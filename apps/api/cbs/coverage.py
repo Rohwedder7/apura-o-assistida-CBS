@@ -36,7 +36,11 @@ from cbs.rfb_feeds import ALL_METRICS, FEED_OF_METRIC, FEEDS, PA_PATTERN
 
 RULES_VERSION = "cobertura-02c.1"
 # Métricas que cada layout SAP sintético produz; fora disso o lado SAP não tem como cobrir a métrica consultada.
-SAP_LAYOUT_METRICS: dict[str, frozenset[str]] = {"sap-sint-1": frozenset({"DEBITO_APURADO"})}
+# A CBS de Entrada do sap-nfe-1 (CBS_ENTRADA_INFORMADA) fica fora: não é débito nem métrica da Receita (ADR 021 D7).
+SAP_LAYOUT_METRICS: dict[str, frozenset[str]] = {
+    "sap-sint-1": frozenset({"DEBITO_APURADO"}),
+    "sap-nfe-1": frozenset({"DEBITO_APURADO"}),
+}
 Situacao = Literal["COMPLETA", "PARCIAL", "INDETERMINADA"]
 SEVERITY = {"COMPLETA": 0, "PARCIAL": 1, "INDETERMINADA": 2}
 FactKey = tuple[str, str, str]

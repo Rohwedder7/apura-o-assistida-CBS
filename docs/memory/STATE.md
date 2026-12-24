@@ -568,3 +568,11 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Armadilhas: migration nova exige `rollback-00NN` antes dos anteriores em todos os testes de rollback e o nome no inventário de `migration.db.test.mjs`; `upper()` transforma "ß" em "SS", então o formato é conferido antes.
 - Pendências: autor e valor anterior da troca não são auditados (CHECK de `AccessAudit.acao` exige migration); não há como apagar um código. O `cbs-local` ainda não recebeu a migration.
 - Próxima ação: F3 (envio e prévia), decidindo o rascunho não confirmado quando o código muda.
+
+## SPEC 03C · envio e prévia do arquivo por nota, F3 (2026-12-24)
+
+- Entrega ([SPEC-03C](../specs/SPEC-03C-importacao-sap-modelo.md), [ADR 021](../decisions/021-layout-sap-nfe.md) D4 a D7): `cbs/sap_nfe.py` (leitor do `sap-nfe-1`), código SAP copiado para as opções do rascunho, migration `202612240002` (`rollback-0023.sql`), envio, prévia e erros em `/importacoes`. Entrada usa `CBS_ENTRADA_INFORMADA`, fora de débito, cobertura e motor. Nenhum lote é gravado: a confirmação responde 422 `CONFIRMACAO_INDISPONIVEL`.
+- Resultados desta execução: vermelhos antes (golden medido no HEAD; pytest 12 e coleta; validação 1; banco 3; web, módulo sem as exportações); pytest 2028; persistência 421; web 322 e build; `test:db` 360/360 em `cbs-test` (removido); `verify.py` e os dois gates aprovados; smoke em `cbs-smoke-03cf3` (removido) com o modelo preenchido validado pelo sap-worker, reenvio com o mesmo `importId` e 403/404/413/415/422; Chromium headless em 390/768/1440 sem rolagem horizontal nem erro de console além do 401 anterior ao login.
+- Armadilhas: `prisma format` reescreve o `schema.prisma` inteiro; campo de arquivo novo exige DESIGN.md §4 e a exceção em `campos-s3.test.ts`.
+- Pendências: o seletor de arquivo do navegador não foi exercitado de ponta a ponta; o `cbs-local` não recebeu as migrations da F2 e da F3.
+- Próxima ação: F4 (confirmar pela tela), recusando rascunho cujo código não seja mais o da raiz.

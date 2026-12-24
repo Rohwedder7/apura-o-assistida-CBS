@@ -1,7 +1,9 @@
 // SPEC 03A · contrato das rotas internas do rascunho SAP, sem banco (Prisma intocável). Somente dados sintéticos.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { AUTH, sapDraftBody, sapIssue, sapOptions, sapRow, server, sha, untouchablePrisma } from "./helpers.mjs";
+import {
+  AUTH, sapDraftBody, sapIssue, sapNfeDraftBody, sapNfeOptions, sapNfeRow, sapOptions, sapRow, server, sha, untouchablePrisma,
+} from "./helpers.mjs";
 
 let current;
 
@@ -80,6 +82,13 @@ describe("POST /internal/v1/sap-drafts (criação)", () => {
     ["mapeamento incompleto", sapDraftBody({ options: sapOptions({ mapeamento: { cnpj_base: "a", competencia: "b", valor: "c" } }) })],
     ["rótulo com controle", sapDraftBody({ options: sapOptions({ mapeamento: {
       cnpj_base: "a\u0001", competencia: "b", chave_documento: "c", valor: "d" } }) })],
+    ["sap-nfe-1 sem código da empresa", sapNfeDraftBody({ options: without(sapNfeOptions(), "codigoEmpresa") })],
+    ["sap-nfe-1 com código minúsculo", sapNfeDraftBody({ options: sapNfeOptions({ codigoEmpresa: "ab01" }) })],
+    ["sap-nfe-1 com mapeamento", sapNfeDraftBody({ options: sapNfeOptions({ mapeamento: sapOptions().mapeamento }) })],
+    ["sap-nfe-1 em outra aba", sapNfeDraftBody({ options: sapNfeOptions({ aba: "Plan1" }) })],
+    ["sap-nfe-1 em CSV", sapNfeDraftBody({ format: "CSV", options: without(sapNfeOptions({ formato: "CSV", separador: ";" }), "aba") })],
+    ["sap-sint-1 sem mapeamento", sapDraftBody({ options: without(sapOptions(), "mapeamento") })],
+    ["sap-sint-1 com código da empresa", sapDraftBody({ options: sapOptions({ codigoEmpresa: "0001" }) })],
     ["correlationId inválido", sapDraftBody({ correlationId: "com espaço" })],
   ]) {
     test(`${name} é 400 INVALID`, async () => assertInvalid(await create(body)));
@@ -103,6 +112,14 @@ describe("linhas, inconsistências e finalização exigem lease e formato estrit
     ["original com campo extra", { ...lease, items: [sapRow(1, { original: { outro: "x" } })] }],
     ["original longo", { ...lease, items: [sapRow(1, { original: { valor: "9".repeat(257) } })] }],
     ["apta sem campos normalizados", { ...lease, items: [sapRow(1, { amount: null })] }],
+    ["operação desconhecida", { ...lease, items: [sapNfeRow(1, { operacao: "VENDA" })] }],
+    ["CFOP iniciado por 4", { ...lease, items: [sapNfeRow(1, { cfop: "4102" })] }],
+    ["código com 3 caracteres", { ...lease, items: [sapNfeRow(1, { empresaCodigo: "001" })] }],
+    ["número com 10 dígitos", { ...lease, items: [sapNfeRow(1, { numeroNf: "1234567890" })] }],
+    ["valor total negativo", { ...lease, items: [sapNfeRow(1, { valorTotal: "-1.00" })] }],
+    ["nota sem um dos campos", { ...lease, items: [without(sapNfeRow(1), "cfop")] }],
+    ["entrada como débito", { ...lease, items: [sapNfeRow(1, { operacao: "ENTRADA", cfop: "1102" })] }],
+    ["métrica de entrada sem operação", { ...lease, items: [sapRow(1, { metric: "CBS_ENTRADA_INFORMADA" })] }],
     ["apta negativa", { ...lease, items: [sapRow(1, { amount: "-1.00" })] }],
   ]) {
     test(`linhas: ${name} é 400 INVALID`, async () => assertInvalid(await append("rows", body)));

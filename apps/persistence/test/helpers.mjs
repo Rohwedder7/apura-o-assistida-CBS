@@ -214,3 +214,22 @@ export function sapIssue(ordinal, overrides = {}) {
 export async function sapDraftOp(app, method, path, payload) {
   return app.inject({ method, url: `/internal/v1/sap-drafts${path}`, headers: AUTH, payload });
 }
+
+// ---- Layout sap-nfe-1 (SPEC 03C F3): uma linha por nota, sem mapeamento, com o código SAP da raiz nas opções ----
+
+export const sapNfeOptions = (overrides = {}) => ({
+  formato: "XLSX", localidade: "pt-BR", aba: "NFe", linhaCabecalho: 1, codigoEmpresa: "0001", ...overrides,
+});
+
+export const sapNfeDraftBody = (overrides = {}) => sapDraftBody({
+  layoutVersion: "sap-nfe-1", format: "XLSX", options: sapNfeOptions(), ...overrides,
+});
+
+export function sapNfeRow(ordinal, overrides = {}) {
+  return {
+    ...sapRow(ordinal), sheet: "NFe",
+    original: { empresa: "0001", competencia: "01/2027", numero_nf: `${ordinal}`, chave_documento: SAP_KEY,
+      operacao: "Saída", cfop: "5102", valor_total: "100,00", valor: `${ordinal},50` },
+    empresaCodigo: "0001", operacao: "SAIDA", cfop: "5102", numeroNf: `${ordinal}`, valorTotal: "100.00", ...overrides,
+  };
+}

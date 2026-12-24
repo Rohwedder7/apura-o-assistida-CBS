@@ -313,6 +313,12 @@ ERROR_MESSAGES: dict[str, str] = {
     "ARQUIVO_VAZIO": "O arquivo enviado está vazio.",
     "CODIFICACAO_INVALIDA": "O arquivo CSV não está em UTF-8.",
     "CONTEXTO_INVALIDO": "O contexto da importação (escopo, layout, mapeamento, aba ou separador) é inválido.",
+    # SPEC 03C · arquivo modelo por nota (sap-nfe-1).
+    "PLANILHA_NAO_SUPORTADA": "Envie o arquivo modelo em Excel (.xlsx). CSV, XLS e XLSM não são aceitos.",
+    "EMPRESA_SEM_CODIGO_SAP": (
+        "Esta empresa ainda não tem código SAP. Peça a um administrador para cadastrá-lo em Empresas e envie de novo."),
+    "RAIZ_NAO_SUPORTADA_SAP": "A importação por nota só aceita raiz de CNPJ com 8 dígitos numéricos.",
+    "CONFIRMACAO_INDISPONIVEL": "A confirmação do arquivo por nota ainda não está disponível.",
     "IMPORTACAO_NAO_ENCONTRADA": "Importação não encontrada neste escopo.",
     "BRUTO_SAP_INDISPONIVEL": "O arquivo recebido não está disponível para leitura. Envie-o novamente.",
     "STAGING_DIVERGENTE": "A leitura do arquivo produziu resultado divergente entre tentativas. Informe o suporte.",

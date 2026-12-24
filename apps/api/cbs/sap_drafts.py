@@ -111,6 +111,12 @@ class SapRowOut(_Out):
     documentKey: str | None
     amount: str | None
     metric: str
+    # SPEC 03C F3: só no layout sap-nfe-1.
+    empresaCodigo: str | None = None
+    operacao: Literal["SAIDA", "ENTRADA"] | None = None
+    cfop: str | None = None
+    numeroNf: str | None = None
+    valorTotal: str | None = None
 
 
 class SapIssueOut(_Out):
@@ -235,7 +241,7 @@ def row_payload(row: Row) -> dict[str, Any]:
     return {
         "ordinal": row.ordinal, "sheet": row.sheet, "line": row.line, "status": row.status,
         "original": dict(row.original), "cnpjBase": row.cnpjBase, "pa": row.pa, "documentKey": row.documentKey,
-        "amount": row.amount, "metric": row.metric,
+        "amount": row.amount, "metric": row.metric, **row.nfe_values(),
     }
 
 

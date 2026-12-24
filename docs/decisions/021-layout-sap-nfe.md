@@ -1,6 +1,6 @@
 # ADR 021 · Layout SAP por nota (`sap-nfe-1`) e arquivo modelo
 
-Status: regras decididas pelo usuário (Fiscal) em 2026-12-24. Implementado: D1 e D2 (F1) e D3 (F2). As demais valem para as fatias F3 e F4 da [SPEC 03C](../specs/SPEC-03C-importacao-sap-modelo.md). Complementa o [ADR 009](009-leitura-sap-rascunho.md) e o [ADR 010](010-promocao-sap.md).
+Status: regras decididas pelo usuário (Fiscal) em 2026-12-24. Implementado: D1 e D2 (F1), D3 (F2) e D4 a D7 (F3, sem confirmar lote). A confirmação é da F4 da [SPEC 03C](../specs/SPEC-03C-importacao-sap-modelo.md). Complementa o [ADR 009](009-leitura-sap-rascunho.md) e o [ADR 010](010-promocao-sap.md).
 
 ## Contexto
 
@@ -20,5 +20,7 @@ O layout `sap-sint-1` tem quatro colunas e exige que o operador mapeie cabeçalh
 
 - O arquivo é o mesmo para todas as empresas e não contém dado de nenhuma; por isso não há auditoria de exportação nem escopo.
 - Mudar nome ou ordem de coluna exige versão nova do layout.
+- O rascunho guarda o código usado na leitura. A F4 deve recusar a confirmação se ele não for mais o da raiz.
+- Reversão da F3: `rollback-0023.sql`, que aborta enquanto houver rascunho `sap-nfe-1`, e a volta das imagens anteriores.
 - Reversão da F2: `rollback-0022.sql`, que aborta enquanto houver código cadastrado, e a volta das imagens anteriores.
 - Reversão da F1: retirar a rota, a entrada na política, a página e o módulo. Não há migration nem dado gravado.

@@ -1,8 +1,12 @@
-// SPEC 03C · F1: rota, navegação e download do arquivo modelo da importação SAP. Dados sintéticos.
+// SPEC 03C · F1 e F3: rota, arquivo modelo, envio, prévia e erros da importação SAP. Dados sintéticos.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
-import { baixarModeloSap, COLUNAS_MODELO, MODELO_SAP_PATH } from "../src/lib/importacao-sap.ts";
+import { ApiError, type Company } from "../src/lib/api.ts";
+import {
+  baixarModeloSap, CAMPOS_MODELO, COLUNAS_MODELO, empresasDoEnvio, enviarArquivoSap, importacaoUrl, lerErros, lerImportacaoUrl, lerPrevia, localDoErro,
+  MODELO_SAP_PATH, motivoSemEnvio, problemaDoArquivo, totaisDaPrevia,
+} from "../src/lib/importacao-sap.ts";
 import { PENDING } from "../src/lib/capabilities.ts";
 import { navItems, resolveRoute } from "../src/lib/routes.ts";
 
@@ -40,13 +44,116 @@ test("a tela explica as mesmas colunas do arquivo, na mesma ordem", () => {
   assert.deepEqual(COLUNAS_MODELO.map((coluna) => coluna.nome), nomes);
 });
 
-test("a tela avisa que o envio não existe e que só dados fictícios são permitidos; não simula envio", () => {
-  const page = read("../src/pages/imports/index.tsx");
-  assert.match(page, /envio do arquivo por esta tela ainda não está disponível/i);
-  assert.match(page, /dados fictícios/i);
-  assert.match(page, /ErrorState/);
-  assert.match(page, /role="status"|tone="success"/);
-  assert.doesNotMatch(page, /type="file"|#[0-9a-fA-F]{6}\b/);
-  assert.match(PENDING.importacaoSap.text, /envio/i);
-  assert.match(PENDING.importacaoSap.text, /modelo/i);
+// ---- F3: envio, prévia e erros ----
+
+const RAIZ = "11222333";
+const ID = "00000000-0000-4000-8000-000000000001";
+const empresa = (cnpj: string, legalName: string, sapCode: string | null = "0001"): Company =>
+  ({ id: cnpj, cnpj, legalName, createdAt: "2026-12-24T10:00:00Z", activeKeys: 0, sapCode });
+const previa = (extra: Record<string, unknown> = {}) => ({
+  importId: ID, situacao: "VALIDADO", terminal: true, podeConfirmar: false,
+  layout: { versao: "sap-nfe-1", sintetico: true, aprovacaoFiscal: "PENDENTE" },
+  contagens: { linhas: 2, aptas: 2, revisao: 0, rejeitadas: 0, inconsistencias: 0, bloqueantes: 0, ignoradas: {} },
+  totais: [], amostra: [], erro: null, recebidoEm: "2026-12-24T10:00:00Z", ...extra,
+});
+
+test("o envio é multipart na mesma origem, com contexto mínimo e sem Content-Type manual", async () => {
+  let chamada: [string, RequestInit] | undefined;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    chamada = [url, init];
+    return Response.json({ importId: ID, situacao: "PROCESSANDO", reused: false }, { status: 202 });
+  }) as typeof fetch;
+  const criada = await enviarArquivoSap(RAIZ, new File(["PK"], "notas.xlsx"));
+  assert.deepEqual(criada, { importId: ID, situacao: "PROCESSANDO", reused: false });
+  const [url, init] = chamada!;
+  assert.equal(url, "/api/v1/importacoes");
+  assert.equal(init.method, "POST");
+  assert.equal(init.credentials, "same-origin");
+  assert.equal(init.headers, undefined);
+  const form = init.body as FormData;
+  assert.deepEqual([...form.keys()].sort(), ["arquivo", "contexto"]);
+  assert.deepEqual(JSON.parse(form.get("contexto") as string), { environment: "demo", baseCnpj: RAIZ, layoutVersion: "sap-nfe-1" });
+  assert.equal((form.get("arquivo") as File).name, "notas.xlsx");
+});
+
+test("a recusa do envio vira ApiError com código e protocolo", async () => {
+  globalThis.fetch = (async () => Response.json(
+    { code: "EMPRESA_SEM_CODIGO_SAP", message: "Cadastre o código.", correlationId: "c-1", retryable: false }, { status: 422 })) as typeof fetch;
+  await assert.rejects(enviarArquivoSap(RAIZ, new File(["PK"], "a.xlsx")), (error: unknown) =>
+    error instanceof ApiError && error.status === 422 && error.code === "EMPRESA_SEM_CODIGO_SAP" && error.correlationId === "c-1");
+});
+
+test("antes de enviar, só confere presença, extensão e os 25 MiB do servidor", () => {
+  assert.match(problemaDoArquivo(undefined)!, /Escolha/);
+  assert.match(problemaDoArquivo({ name: "notas.csv", size: 10 })!, /\.xlsx/);
+  assert.match(problemaDoArquivo({ name: "a.xlsx", size: 0 })!, /vazio/);
+  assert.match(problemaDoArquivo({ name: "a.xlsx", size: 25 * 1024 * 1024 + 1 })!, /25 MB/);
+  assert.equal(problemaDoArquivo({ name: "NOTAS.XLSX", size: 25 * 1024 * 1024 }), undefined);
+});
+
+test("raiz e importação ficam na URL; valor inválido é descartado e importação sem raiz não vale", () => {
+  assert.equal(importacaoUrl(RAIZ, ID), `/importacoes?raiz=${RAIZ}&importacao=${ID}`);
+  assert.equal(importacaoUrl(RAIZ), `/importacoes?raiz=${RAIZ}`);
+  assert.deepEqual(lerImportacaoUrl(`?raiz=${RAIZ}&importacao=${ID}`), { raiz: RAIZ, importId: ID });
+  assert.deepEqual(lerImportacaoUrl(`?raiz=${RAIZ}&importacao=../x`), { raiz: RAIZ, importId: undefined });
+  assert.deepEqual(lerImportacaoUrl(`?raiz=1&importacao=${ID}`), { raiz: undefined, importId: undefined });
+});
+
+test("uma opção por raiz, com a matriz no nome, e o código como texto", () => {
+  const lista = empresasDoEnvio([
+    empresa("11222333000262", "Exemplo Filial"), empresa("11222333000181", "Exemplo Matriz"), empresa("99888777000100", "Outra", null)]);
+  assert.deepEqual(lista, [
+    { raiz: "11222333", nome: "Exemplo Matriz", codigo: "0001" }, { raiz: "99888777", nome: "Outra", codigo: null }]);
+});
+
+test("só o vínculo de Leitura bloqueia na tela; Operador com Operação envia", () => {
+  const acessos = [{ baseCnpj: RAIZ, papel: "LEITURA" as const }, { baseCnpj: "99888777", papel: "OPERACAO" as const }];
+  assert.match(motivoSemEnvio(acessos, RAIZ)!, /somente leitura/);
+  assert.equal(motivoSemEnvio(acessos, "99888777"), undefined);
+  assert.equal(motivoSemEnvio([], RAIZ), undefined);
+});
+
+test("totais saem por período e operação, na mesma ordem, sem soma entre Saída e Entrada", () => {
+  const total = (competencia: string, metrica: string, valor: string) => ({ competencia, metrica, valor, linhas: 1 });
+  assert.deepEqual(totaisDaPrevia([
+    total("2027-01", "CBS_ENTRADA_INFORMADA", "5.00"), total("2027-01", "DEBITO_APURADO", "10.00"), total("2026-12", "CBS_ENTRADA_INFORMADA", "1.10"),
+  ]), [
+    { periodo: "12/2026", operacao: "Entrada", valor: "1.10", notas: 1 },
+    { periodo: "01/2027", operacao: "Saída", valor: "10.00", notas: 1 },
+    { periodo: "01/2027", operacao: "Entrada", valor: "5.00", notas: 1 },
+  ]);
+  assert.doesNotMatch(read("../src/pages/imports/previa.tsx"), /sumDecimals|parseCents/);
+});
+
+test("o local do erro diz linha e coluna, e o erro do arquivo inteiro não inventa linha", () => {
+  assert.equal(localDoErro({ aba: "NFe", linha: 5, coluna: "F", campo: "cfop" }), "Aba NFe, linha 5, coluna F (CFOP)");
+  assert.equal(localDoErro({ aba: "NFe", linha: null, coluna: "Período", campo: "competencia" }), "Aba NFe, coluna Período");
+  assert.equal(localDoErro({ aba: null, linha: null, coluna: null, campo: null }), "Arquivo");
+  // Os campos internos são os de cbs/sap_nfe.py, na ordem das colunas.
+  const campos = /^CAMPOS = \(([^)]+)\)/m.exec(read("../../api/cbs/sap_nfe.py"))![1].replace(/["\s]/g, "").split(",");
+  assert.deepEqual([...CAMPOS_MODELO], campos);
+});
+
+test("prévia e erros são lidos com o escopo da raiz; os erros paginam pelo cursor do servidor", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    urls.push(url);
+    return Response.json(url.includes("/erros") ? { itens: [], proximo: null } : previa());
+  }) as typeof fetch;
+  assert.equal((await lerPrevia(RAIZ, ID)).situacao, "VALIDADO");
+  await lerErros(RAIZ, ID, 50);
+  assert.equal(urls[0], `/api/v1/importacoes/${ID}/previa?environment=demo&baseCnpj=${RAIZ}&limite=20`);
+  assert.equal(urls[1], `/api/v1/importacoes/${ID}/erros?environment=demo&baseCnpj=${RAIZ}&apos=50&limite=50`);
+});
+
+test("a tela avisa sobre dados fictícios e diz que confirmar e conciliar ainda não existem", () => {
+  const page = ["index", "envio", "previa"].map((nome) => read(`../src/pages/imports/${nome}.tsx`)).join("\n");
+  assert.match(page, /só arquivos com dados fictícios/i);
+  assert.match(page, /confirmar .*ainda não está disponível/i);
+  assert.match(page, /não entra na conciliação/i);
+  assert.match(page, /type="file"/);
+  assert.match(page, /\/configuracoes\/empresas/);
+  assert.doesNotMatch(page, /#[0-9a-fA-F]{6}\b|border-dashed|\/confirmacoes/);
+  assert.match(PENDING.importacaoSap.text, /confirmação/i);
+  assert.doesNotMatch(PENDING.importacaoSap.text, /envio/i);
 });

@@ -277,6 +277,22 @@ class Row:
     documentKey: str | None = None
     amount: str | None = None
     metric: str = METRIC
+    # Só no layout sap-nfe-1 (SPEC 03C); nulos ficam fora do hash e do payload, que no sap-sint-1 não mudam.
+    empresaCodigo: str | None = None
+    operacao: str | None = None
+    cfop: str | None = None
+    numeroNf: str | None = None
+    valorTotal: str | None = None
+
+    def nfe_values(self) -> dict[str, str]:
+        return {name: value for name in NFE_ROW_FIELDS if (value := getattr(self, name)) is not None}
+
+    def staged(self) -> dict[str, Any]:
+        base = {name: value for name, value in asdict(self).items() if name not in NFE_ROW_FIELDS}
+        return {**base, **self.nfe_values()}
+
+
+NFE_ROW_FIELDS = ("empresaCodigo", "operacao", "cfop", "numeroNf", "valorTotal")
 
 
 @dataclass
@@ -288,7 +304,7 @@ class ParseResult:
     def staging_sha256(self) -> str:
         """Hash do conteúdo de staging (linhas, inconsistências e ignoradas): o mesmo bruto e opções dão o mesmo valor."""
         body = {
-            "rows": [asdict(row) for row in self.rows],
+            "rows": [row.staged() for row in self.rows],
             "issues": [asdict(issue) for issue in self.issues],
             "ignored": dict(sorted(self.ignored.items())),
         }
@@ -479,7 +495,8 @@ def _amount_checked(raw: str, value: Decimal, negative: bool) -> _Outcome:
     return _Outcome(raw, text)
 
 
-def _validate(name: str, cell: Cell, base_cnpj: str) -> _Outcome:
+def _refused_cell(cell: Cell) -> _Outcome | None:
+    """Recusas que não dependem do campo (fórmula, tamanho, erro da planilha, vazio, booleano). None = siga."""
     if cell.kind == "formula":
         return _Outcome(cell.raw if len(cell.raw) <= MAX_CELL_CHARS else None, None,
                         ("FORMULA_EM_CAMPO_MAPEADO", BLOCKING))
@@ -491,6 +508,21 @@ def _validate(name: str, cell: Cell, base_cnpj: str) -> _Outcome:
         return _Outcome(cell.raw or None, None, ("CAMPO_OBRIGATORIO", BLOCKING))
     if cell.kind == "bool":
         return _Outcome(cell.raw, None, ("TIPO_INVALIDO", BLOCKING))
+    return None
+
+
+def _amount_cell(cell: Cell) -> _Outcome:
+    if cell.kind == "number" and cell.number is not None:
+        return _amount_number(cell.raw, cell.number)
+    if cell.kind != "text":
+        return _Outcome(cell.raw, None, ("TIPO_INVALIDO", BLOCKING))
+    return _amount_text(cell.raw)
+
+
+def _validate(name: str, cell: Cell, base_cnpj: str) -> _Outcome:
+    refused = _refused_cell(cell)
+    if refused is not None:
+        return refused
     text = cell.raw.strip()
     if name == "cnpj_base":
         if cell.kind == "number":
@@ -512,11 +544,7 @@ def _validate(name: str, cell: Cell, base_cnpj: str) -> _Outcome:
         if cell.kind != "text" or not KEY.fullmatch(text):
             return _Outcome(cell.raw, None, ("CHAVE_INVALIDA", BLOCKING))
         return _Outcome(cell.raw, text)
-    if cell.kind == "number" and cell.number is not None:
-        return _amount_number(cell.raw, cell.number)
-    if cell.kind != "text":
-        return _Outcome(cell.raw, None, ("TIPO_INVALIDO", BLOCKING))
-    return _amount_text(cell.raw)
+    return _amount_cell(cell)
 
 
 # ---------------------------------------------------------------- leitura completa
