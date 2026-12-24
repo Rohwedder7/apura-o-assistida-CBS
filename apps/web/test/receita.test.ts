@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  ambienteReal, classifyQuery, classifyTest, type Consulta, confirmationMatches, isActive, isNumericRoot, rootOf, situacaoLabel,
+  ambienteReal, classifyQuery, classifyTest, type Consulta, consultaSchema, trouxeRegistros, confirmationMatches, isActive, isNumericRoot, rootOf, situacaoLabel,
   statusSchema, validateCredential, configuracaoSchema, trocaSchema, historicoSchema, credentialSchema, validatePaths, rfbSeal,
   REAL_FEEDS, REAL_FEED_LABEL, feedLabel, showsSeal, sealGroupLabel, refusal, isVersionConflict, pendingText, waitingText, alteracaoLabel, historyDetail, SIGLA,
 } from "../src/lib/receita.ts";
@@ -52,6 +52,43 @@ test("estados da consulta: aguardando worker, cota, incerta, aguardando host, gr
     erro: { code: "CONFIRMACAO_EXPIRADA", message: "A confirmação venceu.", retryable: false } });
   assert.equal(failed.phase, "falha");
   assert.equal(failed.description, "A confirmação venceu.");
+});
+
+const promovida = (registros?: number | null, feed = "DEBITOS"): Consulta => ({ ...base, feed, situacao: "CONCLUIDA", terminal: true,
+  ingestao: { estado: "PROMOVIDA", loteId: "l", proximaTentativaEm: null, registros } });
+
+test("SPEC 06I: arquivo com 0 registros não promete dados em Relatórios nem afirma ausência ou valor zero", () => {
+  for (const feed of REAL_FEEDS) {
+    const vazia = classifyQuery(promovida(0, feed), "homologacao");
+    assert.equal(vazia.label, "Arquivo sem registros");
+    assert.match(vazia.description, /recebido sem registros/);
+    assert.match(vazia.description, /a Receita não enviou eventos nesta consulta/);
+    assert.match(vazia.description, /não significa ausência de débitos, créditos, pagamentos ou recolhimentos/);
+    assert.match(vazia.description, /Produção Restrita \(QAS\)/);
+    assert.doesNotMatch(vazia.description, /Relatórios|0,00|valor zero/);
+    assert.equal(trouxeRegistros(promovida(0, feed)), false);
+  }
+});
+
+test("SPEC 06I: a quantidade usa a unidade do feed (documento x linha de composição de DARF)", () => {
+  assert.match(classifyQuery(promovida(1), "homologacao").description, /, com 1 registro\. Veja em Relatórios\.$/);
+  assert.match(classifyQuery(promovida(1234, "CREDITOS"), "homologacao").description, /, com 1\.234 registros\./);
+  assert.match(classifyQuery(promovida(1, "PAGAMENTOS"), "homologacao").description, /, com 1 linha de composição de DARF\./);
+  assert.match(classifyQuery(promovida(3, "RECOLHIMENTOS"), "homologacao").description, /, com 3 linhas de composição de DARF\./);
+  assert.equal(trouxeRegistros(promovida(3)), true);
+});
+
+test("SPEC 06I: quantidade ausente ou nula não vira 0 e mantém o texto anterior", () => {
+  for (const registros of [undefined, null]) {
+    const item = consultaSchema.parse(promovida(registros));
+    const estado = classifyQuery(item, "homologacao");
+    assert.equal(estado.label, "Arquivo gravado");
+    assert.equal(estado.description, "Arquivo baixado e gravado no banco (Produção Restrita (QAS)). Veja em Relatórios.");
+    assert.equal(trouxeRegistros(item), true);
+  }
+  assert.equal(consultaSchema.parse(promovida(0)).ingestao.registros, 0, "o contrato preserva o 0");
+  assert.equal(trouxeRegistros(base), false, "sem arquivo gravado não há link");
+  assert.match(read("pages/receita/index.tsx"), /\{trouxeRegistros\(item\) && ambiente && <Link/);
 });
 
 test("SOLICITADA com nova tentativa futura mostra o horário (Brasília); no passado volta a Aguardando worker", () => {

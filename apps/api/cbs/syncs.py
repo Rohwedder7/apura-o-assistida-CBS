@@ -272,6 +272,8 @@ class SyncListItem(_Out):
     jobErrorCode: str | None = None
     nextAttemptAt: datetime | None = None
     resultBatchId: str | None = None
+    # SPEC 06I: recordCount do lote de resultBatchId; None = desconhecido (nunca 0).
+    resultRecordCount: int | None = None
     # SPEC 02H-S4: lote do reprocessamento de uma solicitação cujo job terminou FAILED.
     reprocessedBatchId: str | None = None
     downloadHost: str | None = None

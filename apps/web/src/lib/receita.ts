@@ -77,7 +77,9 @@ export const consultaSchema = z.object({
   jobId: z.string(), feed: z.string(), situacao: z.string(), terminal: z.boolean(),
   tiquete: z.string().nullable().optional(), solicitadaEm: z.string().nullable().optional(), atualizadaEm: z.string(),
   concluidaEm: z.string().nullable(), tentativas: z.number().int().nullable(),
-  ingestao: z.object({ estado: z.string(), loteId: z.string().nullable(), proximaTentativaEm: z.string().nullable() }),
+  // registros: quantidade do arquivo gravado; nula ou ausente = desconhecida (nunca 0).
+  ingestao: z.object({ estado: z.string(), loteId: z.string().nullable(), proximaTentativaEm: z.string().nullable(),
+    registros: z.number().int().nonnegative().nullable().optional() }),
   aguardandoHost: z.boolean(), downloadHost: z.string().nullable(), prazoDownloadAte: z.string().nullable(),
   erro: erroSchema, simulated: z.boolean(),
 });
@@ -282,6 +284,20 @@ export type Classified = { phase: Phase; label: string; description: string };
 /** Hora e minuto no fuso de Brasília, independente do fuso da máquina. */
 const HORA = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 
+const NUMERO = new Intl.NumberFormat("pt-BR");
+/**
+ * Quantidade do arquivo com a unidade que o servidor conta: documentos em Débitos e Créditos; linhas de composição de
+ * DARF em Pagamentos e Recolhimentos (um DARF pode ter várias).
+ */
+function quantidadeTexto(feed: string, n: number): string {
+  const [um, varios] = feed === "PAGAMENTOS" || feed === "RECOLHIMENTOS"
+    ? ["linha de composição de DARF", "linhas de composição de DARF"] : ["registro", "registros"];
+  return `${NUMERO.format(n)} ${n === 1 ? um : varios}`;
+}
+
+/** Arquivo gravado que não veio vazio. Quantidade desconhecida (nula ou ausente) não é 0: mantém o link para Relatórios. */
+export const trouxeRegistros = (item: Consulta) => item.ingestao.estado === "PROMOVIDA" && item.ingestao.registros !== 0;
+
 /** `agora` é injetável só para teste (padrão: relógio do navegador). */
 export function classifyQuery(item: Consulta, ambiente?: AmbienteReal | null, agora: Date = new Date()): Classified {
   if (item.aguardandoHost) {
@@ -289,7 +305,14 @@ export function classifyQuery(item: Consulta, ambiente?: AmbienteReal | null, ag
       description: "A Receita concluiu, mas o host do arquivo não está confirmado na configuração. Nada foi baixado." };
   }
   if (item.ingestao.estado === "PROMOVIDA") {
-    return { phase: "sucesso", label: "Arquivo gravado", description: `Arquivo baixado e gravado no banco (${ambienteReal(ambiente).nome}). Veja em Relatórios.` };
+    const { nome } = ambienteReal(ambiente);
+    const { registros } = item.ingestao;
+    if (registros === 0) {
+      return { phase: "sucesso", label: "Arquivo sem registros",
+        description: `Arquivo recebido sem registros (${nome}): a Receita não enviou eventos nesta consulta. Isso não significa ausência de débitos, créditos, pagamentos ou recolhimentos.` };
+    }
+    const quantidade = registros == null ? "" : `, com ${quantidadeTexto(item.feed, registros)}`;
+    return { phase: "sucesso", label: "Arquivo gravado", description: `Arquivo baixado e gravado no banco (${nome})${quantidade}. Veja em Relatórios.` };
   }
   if (item.situacao === "ABERTURA_INCERTA") {
     return { phase: "incerta", label: "Abertura incerta",

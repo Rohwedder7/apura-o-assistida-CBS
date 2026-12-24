@@ -13,7 +13,7 @@ import { api, ApiError, type Company, companySchema } from "@/lib/api";
 import { formatCnpj } from "@/lib/format";
 import {
   type AmbienteReal, ambienteReal, classifyQuery, cofreLabel, type Consulta, createQuery, feedLabel, fetchCredential, fetchStatus, isActive, isNumericRoot,
-  isVersionConflict, listQueriesFor, newKey, queriesFor, situacaoLabel, type Phase, POLL_MS, REAL_FEED_LABEL, REAL_FEEDS, type RealFeed, refusal, type RfbStatus, rootOf, staleRefresh,
+  isVersionConflict, listQueriesFor, newKey, queriesFor, situacaoLabel, type Phase, POLL_MS, REAL_FEED_LABEL, REAL_FEEDS, type RealFeed, refusal, type RfbStatus, rootOf, staleRefresh, trouxeRegistros,
 } from "@/lib/receita";
 import { toggleLabel } from "@/lib/receita-auditoria";
 import { Link } from "@/lib/router";
@@ -214,7 +214,7 @@ function QueryItem({ item, companyId, ambiente, root, hostConfigurado, first }: 
       {item.solicitadaEm && <span className="text-[13px] text-muted-foreground tabular">solicitada {dateTime.format(new Date(item.solicitadaEm))}</span>}
     </div>
     <p className="m-0 text-sm text-muted-foreground">{state.description}{" "}
-      {item.ingestao.estado === "PROMOVIDA" && ambiente && <Link to={`/relatorios?raiz=${root}&ambiente=${ambiente}`}
+      {trouxeRegistros(item) && ambiente && <Link to={`/relatorios?raiz=${root}&ambiente=${ambiente}`}
         className="font-medium text-brand underline underline-offset-4">Abrir em Relatórios</Link>}</p>
     <dl className="m-0 grid gap-x-6 gap-y-1 text-[13px] sm:grid-cols-3">
       <Item term="Situação na Receita">{situacaoLabel(item.situacao)}</Item>

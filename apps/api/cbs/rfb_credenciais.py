@@ -204,6 +204,9 @@ class IngestaoOut(BaseModel):
     estado: IngestionState
     loteId: str | None
     proximaTentativaEm: datetime | None
+    # SPEC 06I: recordCount do lote gravado (documentos em débitos/créditos; linhas de composição de DARF em
+    # pagamentos/recolhimentos). Só a lista informa; None = desconhecido, nunca 0.
+    registros: int | None = None
 
 
 class ConsultaOut(BaseModel):
@@ -496,6 +499,7 @@ def _consulta(
     *, job_id: str, feed: Any, state: str, job_state: str, job_code: str | None, sync_code: str | None,
     updated: datetime, opened: datetime | None, concluded: datetime | None, attempts: int | None,
     batch_id: str | None, next_attempt: datetime | None, host: str | None, ticket: str | None, correlation: str,
+    records: int | None = None,
 ) -> ConsultaOut:
     estado = ingestion_state(state, job_state, batch_id)
     waiting = state == "CONCLUIDA" and job_state == "QUEUED" and job_code == HOST_NOT_CONFIRMED
@@ -507,7 +511,8 @@ def _consulta(
         jobId=job_id, feed=feed, situacao=state, terminal=state in TERMINAL_STATES, tiquete=ticket,
         solicitadaEm=opened, atualizadaEm=updated, concluidaEm=concluded, tentativas=attempts,
         ingestao=IngestaoOut(estado=estado, loteId=batch_id if estado == "PROMOVIDA" else None,
-                             proximaTentativaEm=next_attempt if job_state == "QUEUED" else None),
+                             proximaTentativaEm=next_attempt if job_state == "QUEUED" else None,
+                             registros=records if estado == "PROMOVIDA" else None),
         aguardandoHost=waiting, downloadHost=safe_match(DOWNLOAD_HOST, host),
         prazoDownloadAte=concluded + DOWNLOAD_WINDOW if concluded is not None and state == "CONCLUIDA" else None,
         erro=erro,
@@ -535,7 +540,7 @@ async def listar_consultas(
         job_id=item.jobId, feed=item.feed, state=item.state, job_state=item.jobState, job_code=item.jobErrorCode,
         sync_code=item.errorCode, updated=item.updatedAt, opened=item.openedAt, concluded=item.concludedAt,
         attempts=item.attempts, batch_id=item.resultBatchId, next_attempt=item.nextAttemptAt, host=item.downloadHost,
-        ticket=None, correlation=correlation,
+        ticket=None, correlation=correlation, records=item.resultRecordCount,
     ) for item in page.items]
     return PaginaConsultas(itens=itens, proximo=page.nextAfter, correlationId=correlation)
 

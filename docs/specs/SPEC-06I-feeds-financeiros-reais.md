@@ -27,7 +27,8 @@
 - [x] Logs de `web`, `api`, `persistence` e `rfb-worker` sem raiz, NI, chave ou tíquete. Uma chave canário pesquisada em Caixa não aparece em `docker compose logs web`.
 - [x] `/receita` oferece os quatro feeds, com rótulo próprio no seletor, no diálogo e na confirmação.
 - [ ] Inspeção da tela em 390/768/1440 com dados sintéticos.
-- [ ] Consulta de Pagamentos e de Recolhimentos concluída em QAS, com autorização do usuário.
+- [x] Consulta de Pagamentos e de Recolhimentos concluída em QAS, com autorização do usuário. *Feita pelo usuário em 2026-12-23: as duas foram abertas, baixadas e gravadas, ambas com 0 registros. O formato do conteúdo desses dois feeds, inclusive o vencimento RAD, segue sem evidência.*
+- [x] A consulta concluída em `/receita` mostra a quantidade do arquivo; com 0 registros, o texto não promete dados em Relatórios nem afirma ausência ou valor zero; quantidade desconhecida não vira 0.
 
 ## Risco residual
 
@@ -43,4 +44,5 @@ DARF, somar perspectivas, SAP, exportação de Caixa, escopos de Relatórios a p
 - **Vermelho antes.** pytest 13 falhas (4 da API com 422; 9 do worker, porque o stub não conhecia os caminhos), `test_security.py` 1, web 1. No nginx com a configuração anterior, a chave canário aparecia no log de acesso (argumentos e referer).
 - **Resultados.** pytest 1943; persistência 405; web 301; `test:db` 347/347 em `cbs-test`; `verify.py`, `gate qualidade` e `gate seguranca` aprovados; `smoke_cofre` na leitura `tipado` aprovado em `cbs-06i`. Os dois projetos foram removidos.
 - **Smoke desatualizado desde a 06A.** Operador sem vínculo lendo QAS recebe 404 de escopo (ADR 020 D3); o `smoke_cofre` ainda esperava 403 e foi corrigido.
-- **Pendências.** Inspeção da tela: o MCP `chrome-devtools` não encontrou o Google Chrome nesta máquina. Atualizar o `cbs-local` e fazer a primeira consulta de cada feed em QAS dependem do usuário.
+- **Arquivo sem registros (2026-12-23, U1).** `GET /internal/v1/syncs` devolve `resultRecordCount` (lote de `result.batchId`, no mesmo escopo e feed), `GET /api/v1/rfb/consultas` devolve `ingestao.registros` e a lista mostra a quantidade. `recordCount` conta documentos em débitos e créditos e linhas de composição de DARF em pagamentos e recolhimentos; o rótulo segue a unidade. O detalhe `GET /consultas/{jobId}`, que a tela não usa, devolve `registros` nulo. Vermelho antes: web 3, API 4, banco 2. Depois: pytest 1947; persistência 405; web 304; `test:db` 348/348 em `cbs-test` (removido); os dois gates aprovados. Sem migration, dependência, componente ou token novo.
+- **Pendências.** Evidência de QAS com conteúdo em Pagamentos e Recolhimentos (formato e vencimento RAD). Inspeção interativa da tela (teclado, foco, acessibilidade): o MCP `chrome-devtools` não encontrou o Google Chrome; há só capturas estáticas em 390/768/1440 da lista de consultas, com API simulada. Levar a mudança ao `cbs-local`.

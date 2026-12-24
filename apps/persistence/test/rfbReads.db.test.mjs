@@ -122,6 +122,22 @@ describe("02E · leituras RFB · banco", () => {
     assert.deepEqual(empty.json(), { items: [], nextAfter: null });
   });
 
+  test("SPEC 06I: lote vazio informa 0; lote inexistente, de outra raiz ou id malformado fica nulo", async () => {
+    const base = fresh();
+    const empty = await promote(base, []);
+    const foreign = await promote(fresh(), [fact(1)]);
+    const cases = [[empty.id, 0], [foreign.id, null], [randomUUID(), null], ["nao-e-uuid", null]];
+    for (const [batchId, expected] of cases) {
+      const { jobId } = await sync(base, { jobState: "SUCCEEDED", result: { batchId } });
+      const response = await get(`/internal/v1/syncs?environment=demo&baseCnpj=${base}`);
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json().items.find((row) => row.jobId === jobId).resultRecordCount, expected, batchId);
+    }
+    const { jobId } = await sync(base, { feed: "CREDITOS", jobState: "SUCCEEDED", result: { batchId: empty.id } });
+    const page = (await get(`/internal/v1/syncs?environment=demo&baseCnpj=${base}&feed=CREDITOS`)).json();
+    assert.equal(page.items.find((row) => row.jobId === jobId).resultRecordCount, null, "lote de outro feed");
+  });
+
   test("sincronização com conteúdo repetido aponta o lote original em resultBatchId", async () => {
     const base = fresh();
     const original = await promote(base, [fact(1)]);
@@ -132,10 +148,12 @@ describe("02E · leituras RFB · banco", () => {
     const item = body.items.find((row) => row.jobId === jobId);
     assert.equal(item.jobState, "SUCCEEDED");
     assert.equal(item.resultBatchId, original.id);
+    assert.equal(item.resultRecordCount, 1, "SPEC 06I: contagem do lote apontado");
     assert.equal(item.nextAttemptAt, null);
     const bad = body.items.find((row) => row.jobId === failed.jobId);
     assert.equal(bad.jobErrorCode, "ARQUIVO_SCHEMA_INCOMPATIVEL");
     assert.equal(bad.resultBatchId, null);
+    assert.equal(bad.resultRecordCount, null);
     const queued = body.items.find((row) => row.jobState === "QUEUED");
     assert.ok(queued.nextAttemptAt, "QUEUED traz próxima tentativa");
   });

@@ -73,7 +73,7 @@ Em `http://127.0.0.1:8080/receita` (o endereço antigo `/receita-producao` redir
 
 Confira se o host exibido pertence à Receita. Se sim, dentro de 48 h da conclusão, autorize-o em **Conexão com a Receita › Hosts de download** do ambiente (só um host já observado numa resposta daquele ambiente, por um Administrador; dois passos: **Autorizar** e **Confirmar autorização**). A mesma operação retoma na hora as consultas que esperavam por ele, sem reiniciar o worker. Revogar também é em dois passos. Não há variável de ambiente para isso.
 
-O worker pede um link novo, baixa (até 20 MiB), guarda o bruto privado e grava o lote com o ambiente ativo (`homologacao` no QAS). A consulta passa a "Arquivo gravado", com o link **Abrir em Relatórios**.
+O worker pede um link novo, baixa (até 20 MiB), guarda o bruto privado e grava o lote com o ambiente ativo (`homologacao` no QAS). A consulta passa a "Arquivo gravado", com a quantidade do arquivo (registros em Débitos e Créditos; linhas de composição de DARF em Pagamentos e Recolhimentos) e o link **Abrir em Relatórios**. Se o arquivo veio vazio, aparece "Arquivo sem registros", sem o link: a Receita não enviou eventos nesta consulta, o que não significa ausência de débitos, créditos, pagamentos ou recolhimentos.
 
 ## 6a. Ver os dados
 

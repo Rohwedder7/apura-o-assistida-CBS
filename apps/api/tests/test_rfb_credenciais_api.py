@@ -34,6 +34,7 @@ class ApiStore(AuthFakeStore, FakeSyncStore):
         self.credentials: list[dict] = []
         self.calls: list[str] = []
         self.enqueued: dict[str, dict] = {}
+        self.promoted: dict[str, dict] = {}  # jobId -> campos do lote na lista (resultBatchId, resultRecordCount)
 
     async def reserve_rfb_credential(self, company_id, environment, ref, last4, user_id):
         self.calls.append(f"reserve:{environment}:{last4}")
@@ -114,7 +115,7 @@ class ApiStore(AuthFakeStore, FakeSyncStore):
                 jobId=job["id"], feed=request["feed"], state=request["state"], openedAt=job["createdAt"],
                 updatedAt=request["updatedAt"], concludedAt=request["concludedAt"], errorCode=request["errorCode"],
                 jobState=job["state"], jobErrorCode=job["errorCode"], downloadHost=request.get("downloadHost"),
-                attempts=job["attempts"],
+                attempts=job["attempts"], **self.promoted.get(job["id"], {}),
             ))
         return SyncListPage(items=items[:limit], nextAfter=None)
 
@@ -418,6 +419,24 @@ def test_query_creates_qas_sync_by_default_with_derived_reference_and_fifth_is_4
     assert len(listing.json()["itens"]) == 4
     envelope(admin.call("GET", f"/api/v1/rfb/consultas/{uuid.uuid4()}?companyId={company}"), 404,
              "CONSULTA_NAO_ENCONTRADA")
+
+
+@pytest.mark.parametrize(("extra", "expected"), [
+    ({"resultRecordCount": 0}, 0), ({"resultRecordCount": 7}, 7), ({"resultRecordCount": None}, None), ({}, None),
+])
+def test_06i_list_shows_the_file_record_count_and_unknown_is_never_zero(admin, store, company, extra, expected):
+    put_credential(admin, company)
+    job_id = post_query(admin, company).json()["jobId"]
+    listed = admin.call("GET", "/api/v1/rfb/consultas", params={"companyId": company}).json()["itens"][0]
+    assert listed["ingestao"]["registros"] is None  # ainda sem arquivo
+
+    job = store.jobs[job_id]
+    job["state"] = "SUCCEEDED"
+    store.requests[job["syncRequestId"]]["state"] = "CONCLUIDA"
+    store.promoted[job_id] = {"resultBatchId": "00000000-0000-4000-8000-0000000000aa", **extra}
+    listed = admin.call("GET", "/api/v1/rfb/consultas", params={"companyId": company}).json()["itens"][0]
+    assert listed["ingestao"]["estado"] == "PROMOVIDA"
+    assert listed["ingestao"]["registros"] == expected and type(listed["ingestao"]["registros"]) is type(expected)
 
 
 def test_waiting_host_is_shown_with_deadline_and_not_as_error(admin, store, company):

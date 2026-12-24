@@ -20,6 +20,7 @@ interface SyncRow {
   jobId: string; feed: string; state: string; openedAt: Date; updatedAt: Date; concludedAt: Date | null;
   errorCode: string | null; remoteErrorCode: string | null; rejectionPath: string | null; rejectedSha256: string | null;
   jobState: string; jobErrorCode: string | null; nextAttemptAt: Date | null; resultBatchId: string | null;
+  resultRecordCount: number | null;
   downloadHost: string | null; attempts: number;
 }
 
@@ -81,6 +82,10 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
           WHEN s."errorCode" = 'RFB_TOKEN_COTA_ENCERRADA' THEN s."nextAttemptAt" END AS "nextAttemptAt",
         CASE WHEN j."state" = 'SUCCEEDED' AND jsonb_typeof(j."result" -> 'batchId') = 'string'
           THEN j."result" ->> 'batchId' END AS "resultBatchId",
+        -- SPEC 06I: registros do lote apontado, no mesmo escopo e feed. id comparado como texto (malformado = nulo).
+        CASE WHEN j."state" = 'SUCCEEDED' THEN (SELECT b."recordCount" FROM "SourceBatch" AS b
+          WHERE b."environment" = ${env} AND b."baseCnpj" = ${root} AND b."origin" = 'RFB_' || s."feed"::text
+            AND b."id"::text = j."result" ->> 'batchId') END AS "resultRecordCount",
         -- SPEC 02H-S4: solicitação recusada cujo bruto foi reprocessado depois (o job original continua FAILED).
         CASE WHEN j."state" = 'FAILED' THEN (SELECT b."id"::text FROM "SourceBatch" AS b WHERE b."requestId" = s."id")
           END AS "reprocessedBatchId"
