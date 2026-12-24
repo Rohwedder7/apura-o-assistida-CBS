@@ -16,6 +16,7 @@ import { RegisterPage } from "@/pages/register";
 const PAGES: Record<PageId, ComponentType> = {
   conciliacoes: lazy(() => import("@/pages/reconciliations")),
   sincronizacoes: lazy(() => import("@/pages/sync")),
+  importacoes: lazy(() => import("@/pages/imports")),
   execucoes: lazy(() => import("@/pages/runs")),
   relatorios: lazy(() => import("@/pages/reports")),
   dashboards: lazy(() => import("@/pages/dashboards")),

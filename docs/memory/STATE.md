@@ -552,3 +552,11 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - **Consulta em QAS (2026-12-23, feita pelo usuário).** Pagamentos e Recolhimentos abertos, baixados e gravados, ambos com 0 registros: o formato do conteúdo, inclusive o vencimento RAD, segue sem evidência.
 - **Arquivo sem registros em `/receita` (2026-12-23).** `resultRecordCount` na persistência, `ingestao.registros` na API e quantidade na lista; com 0, "Arquivo sem registros" e sem link para Relatórios; desconhecida mantém o texto anterior. Pytest 1947; persistência 405; web 304; `test:db` 348/348 em `cbs-test` (removido); os dois gates aprovados. `recordCount` = documentos (débitos/créditos) ou linhas de composição de DARF (pagamentos/recolhimentos).
 - Próxima ação: atualizar o `cbs-local` com backup; inspeção interativa de `/receita` (sem Google Chrome para o MCP); conferir o formato de Pagamentos e Recolhimentos quando a QAS devolver conteúdo.
+
+## SPEC 03C · importação SAP com arquivo modelo, F1 (2026-12-24)
+
+- Entrega ([SPEC-03C](../specs/SPEC-03C-importacao-sap-modelo.md), [ADR 021](../decisions/021-layout-sap-nfe.md)): `cbs/sap_modelo.py` (dono das 8 colunas), `GET /api/v1/importacoes/modelo` (`SESSAO`), página `/importacoes` com "Baixar modelo". O envio pela tela ainda não existe. Sem migration, dependência ou mudança no nginx.
+- Decisões do Fiscal: código de 4 dígitos por matriz; uma linha por nota (chave + operação); devolução positiva, canceladas fora, negativo e modelo ≠ 55 bloqueiam; Período MM/AAAA do SAP.
+- Resultados desta execução: vermelhos antes (coleta Python; web 2); pytest 1954; persistência 405; web 308 e build; `verify.py` e os dois gates aprovados; `cbs-smoke-03c` (porta 18110, removido) com 401/200 pelo nginx e arquivo do navegador idêntico ao do `curl`; Chromium headless em 320/390/768/1440 sem rolagem horizontal, console limpo, rede só na origem. `test:db` não executado (sem banco na fatia). Falta abrir o modelo no Excel real.
+- Armadilha: os exemplos do modelo precisam de CNPJ com DV inválido; o final 00 pode ser um DV válido (o teste confere).
+- Próxima ação: F2 (código SAP por empresa). Importar ainda não concilia (04A-2b e 04B depois).

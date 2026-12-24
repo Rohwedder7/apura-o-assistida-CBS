@@ -6,6 +6,8 @@ volume privado SAP (endereçado pelo sha256) e registra o rascunho + job SAP_IMP
 é feita pelo worker (cbs.sap_worker). Mesmo bruto e mesmo contexto devolvem o mesmo importId; outro mapeamento sobre o
 mesmo bruto gera outro rascunho. GET /{id}/previa e /{id}/erros leem só o staging finalizado.
 
+GET /modelo (SPEC 03C, ADR 021) devolve a planilha modelo do layout por nota, igual para qualquer sessão.
+
 POST /{id}/confirmacoes (SPEC 03B, ADR 010) promove um rascunho VALIDADO a lote SAP versionado. Exige Idempotency-Key
 e corpo estrito {versaoPrevia, baseVersao, modo, controles, abrangencia}: a API confere estado, versão da prévia,
 controles exatos (linhas aptas e totais por competência e métrica) e abrangência; a persistência TypeScript executa a
@@ -59,6 +61,7 @@ from cbs.sap_import import (
     UploadRejected,
     detect_format,
 )
+from cbs.sap_modelo import MEDIA_TYPE, NOME_ARQUIVO, gerar_modelo
 from cbs.syncs import ErroPublico, JobResumo
 
 __all__ = ["Limits", "RawStoreError", "get_sap_raw_store", "router"]
@@ -315,6 +318,16 @@ async def _errors(store: Persistence, view: SapDraftOut, after: int, limit: int)
     page = await store.list_sap_draft_issues(view.id, view.environment, view.baseCnpj, limit=limit,
                                              after_ordinal=after)
     return PaginaErros(itens=[_issue(item) for item in page.items], proximo=page.nextAfter)
+
+
+@router.get("/modelo", response_class=Response)
+async def modelo(request: Request, _user: CurrentUser):
+    """SPEC 03C: planilha modelo para preencher. Declarada antes das rotas /{import_id}; não lê nem grava dado."""
+    return Response(gerar_modelo(), media_type=MEDIA_TYPE, headers={
+        "Content-Disposition": f'attachment; filename="{NOME_ARQUIVO}"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "X-Correlation-Id": correlation_of(request),
+    })
 
 
 @router.get("/{import_id}/previa", response_model=Previa)

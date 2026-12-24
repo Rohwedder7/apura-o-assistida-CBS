@@ -3,7 +3,7 @@ import { Download, Lock } from "lucide-react";
 import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/card";
-import { ApiError } from "@/lib/api";
+import { ApiError, saveBlob } from "@/lib/api";
 import { erroRelatorio, describeRelFilters, EXPORT_BLOCKED_TEXT, exportRelatorio, type RelState, tituloErroExportacao, VISAO_LABEL } from "@/lib/relatorios";
 import { Modal } from "./detail-drawer";
 
@@ -28,14 +28,7 @@ export function ExportMenu({ state, permitida, motivo }: { state: RelState; perm
     setStatus({ kind: "exporting", formato });
     try {
       const { blob, filename } = await exportRelatorio(state, formato, abort.signal);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      saveBlob(blob, filename);
       setStatus({ kind: "done", filename });
     } catch (error) {
       if (abort.signal.aborted) return;

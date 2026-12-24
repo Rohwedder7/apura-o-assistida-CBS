@@ -1,12 +1,14 @@
 import { can, type Capability, type Role } from "./permissions.ts";
 
-export type PageId = "conciliacoes" | "sincronizacoes" | "execucoes" | "relatorios" | "dashboards" | "receita" | "empresas" | "chaves" | "conexao" | "usuarios" | "sistema";
+export type PageId = "conciliacoes" | "sincronizacoes" | "importacoes" | "execucoes" | "relatorios" | "dashboards" | "receita" | "empresas" | "chaves" | "conexao" | "usuarios" | "sistema";
 type PageDef = { id: PageId; path: string; title: string; capability: Capability; fiscal: boolean; section?: string };
 
 export const PAGES: readonly PageDef[] = [
   { id: "conciliacoes", path: "/conciliacoes", title: "Conciliações", capability: "fiscal.view", fiscal: true },
   // Sincronização simulada: escopo próprio (ambiente demo, raiz e fonte no formulário), sem a barra da demonstração.
   { id: "sincronizacoes", path: "/sincronizacoes", title: "Sincronização", capability: "fiscal.view", fiscal: false },
+  // SPEC 03C: modelo da planilha SAP; ainda sem envio, então sem escopo nem faixa de contexto.
+  { id: "importacoes", path: "/importacoes", title: "Importação SAP", capability: "fiscal.view", fiscal: false },
   // Execução do motor com evidência sintética injetada (ADR 012): escopo próprio da fixture A–E, sem a barra da demonstração.
   { id: "execucoes", path: "/execucoes", title: "Execução sintética", capability: "fiscal.view", fiscal: false },
   // Relatórios (05H): faixa de contexto própria com matriz, PA, corte e cobertura do escopo filtrado (RF-01).
@@ -68,7 +70,7 @@ export function navItems(role: Role): NavItem[] {
       const page = PAGES.find((item) => item.id === id)!;
       return { to: page.path, label: page.title, icon: id };
     });
-  const top = (["conciliacoes", "sincronizacoes", "execucoes", "relatorios", "dashboards", "receita"] as const).filter(visible).map((id) => {
+  const top = (["conciliacoes", "sincronizacoes", "importacoes", "execucoes", "relatorios", "dashboards", "receita"] as const).filter(visible).map((id) => {
     const page = PAGES.find((item) => item.id === id)!;
     return { to: page.path, label: page.title, icon: id };
   });

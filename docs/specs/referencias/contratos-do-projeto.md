@@ -41,6 +41,7 @@ As rotas abaixo são **da aplicação**. O starter já expõe /api/health, /api/
 | Método e rota proposta | Operação | Resultado e falhas relevantes |
 | --- | --- | --- |
 | POST /api/v1/importacoes | multipart com arquivo, layout/contexto e corte | 202 + importId. 413 por limite; 415 por tipo; relatório de validação vinculado ao lote |
+| GET /api/v1/importacoes/modelo | Planilha modelo do layout por nota (SPEC 03C), sem dado de empresa | 200 com XLSX; 401 sem sessão |
 | GET /api/v1/importacoes/{id}/previa | Resumo de campos, até N linhas saneadas, totais por métrica e erros paginados | 200 com estado; 404 para objeto fora do escopo segundo política definida |
 | POST /api/v1/importacoes/{id}/confirmacoes | Promover versão validada com Idempotency-Key | 200/201; 409 se versão ou dados conflitarem; 422 se bloqueio de qualidade |
 | POST /api/v1/sincronizacoes | Abrir job para raiz/recurso com autorização e quota | 202 + jobId; repetição idêntica reaproveita intenção; 429 com próxima abertura elegível quando conhecida |

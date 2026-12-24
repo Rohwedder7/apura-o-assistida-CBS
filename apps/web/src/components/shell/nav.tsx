@@ -1,11 +1,11 @@
-import { Activity, Building2, FileText, KeyRound, Landmark, LayoutDashboard, ListChecks, type LucideIcon, Plug, RefreshCw, Scale, Settings, Users } from "lucide-react";
+import { Activity, Building2, FileSpreadsheet, FileText, KeyRound, Landmark, LayoutDashboard, ListChecks, type LucideIcon, Plug, RefreshCw, Scale, Settings, Users } from "lucide-react";
 import type { Role } from "@/lib/permissions";
 import { Link, usePath } from "@/lib/router";
 import { isCurrent, type NavItem, navItems } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<NavItem["icon"], LucideIcon> = {
-  conciliacoes: Scale, sincronizacoes: RefreshCw, execucoes: ListChecks, relatorios: FileText, dashboards: LayoutDashboard, receita: Landmark, configuracoes: Settings,
+  conciliacoes: Scale, sincronizacoes: RefreshCw, importacoes: FileSpreadsheet, execucoes: ListChecks, relatorios: FileText, dashboards: LayoutDashboard, receita: Landmark, configuracoes: Settings,
   empresas: Building2, chaves: KeyRound, conexao: Plug, usuarios: Users, sistema: Activity,
 };
 

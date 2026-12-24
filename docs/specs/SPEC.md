@@ -24,6 +24,7 @@ Leia a coluna **Depende de** antes de iniciar. Todas as dependências listadas s
 | [04E · Motor de indicadores fiscais sobre o histórico tipado](SPEC-04E-motor-indicadores.md) | 02H, 05J | Dicionário único de métricas na FastAPI, agregação e lista tipadas somente leitura na persistência (vigência D7, keyset) e troca da leitura dos relatórios com modo de paridade (`CBS_RELATORIOS_LEITURA`); saldo líquido, posição por competência e exportação contínua tipada (S4–S6); remoção do teto e aposentadoria do EAV na S7. |
 | [03A · Ler, mapear e pré-validar CSV e Excel](SPEC-03A-leitura-sap.md) | 01B | Envio de arquivo com prévia e diagnóstico por aba, linha e coluna. |
 | [03B · Confirmar, corrigir e substituir lote SAP](SPEC-03B-promocao-sap.md) | 03A | Lote SAP confirmado com totais, abrangência e origem de cada fato. |
+| [03C · Importar as notas do SAP com arquivo modelo](SPEC-03C-importacao-sap-modelo.md) | 03A, 03B | Planilha modelo para baixar em `/importacoes` (F1); código SAP por matriz, envio com prévia e confirmação pela tela pendentes (F2–F4). |
 | [04A · Conciliar débito de saída até o documento](SPEC-04A-motor-debitos.md) | 02C, 03B | Primeiro run auditável de comparação documental. |
 | [05A · Demonstrar o percurso do analista no navegador](SPEC-05A-tela-piloto.md) | 04A | Primeira entrega utilizável de débito com dados sintéticos em Docker. |
 | [04B · Separar créditos por estágio](SPEC-04B-creditos.md) | 04A | Comparadores independentes de apuração, apropriação, utilização e saldo. |

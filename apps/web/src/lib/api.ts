@@ -61,6 +61,18 @@ export async function download(path: string, fallback: string, signal?: AbortSig
   return { blob: await response.blob(), filename };
 }
 
+/** Entrega ao navegador um arquivo já baixado, sem navegar nem abrir outra origem. */
+export function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 /** Todas as chamadas usam /api na mesma origem; o cookie de sessão é HttpOnly e nunca passa pelo JavaScript. */
 /** `headers`: cabeçalhos extras do caso de uso (ex.: Idempotency-Key); nunca credencial. */
 export async function api<T>(

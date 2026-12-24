@@ -61,6 +61,7 @@ POLICY: dict[tuple[str, str], Politica] = {
     ("GET", "/api/companies"): "SESSAO",
     ("GET", f"{V1}/relatorios/ambientes"): "SESSAO",
     ("GET", f"{V1}/relatorios/escopos"): "SESSAO",
+    ("GET", f"{V1}/importacoes/modelo"): "SESSAO",  # SPEC 03C: arquivo estático, sem dado de empresa
     # ---- leitura de escopo
     ("GET", f"{V1}/relatorios/resumo"): "ESCOPO",
     ("GET", f"{V1}/relatorios/documentos"): "ESCOPO",
