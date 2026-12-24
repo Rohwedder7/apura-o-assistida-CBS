@@ -133,3 +133,12 @@ def test_sap_section_is_required():
     del data["sap"]
     with pytest.raises(ValidationError):
         CoverageEvidence.model_validate(data)
+
+
+@pytest.mark.parametrize("branches", ["TODAS", "PARCIAIS"])
+def test_lote_so_de_entradas_nao_cobre_o_debito(branches):
+    """SPEC 03C F4: no sap-nfe-1 a Entrada usa métrica própria; sem nenhuma Saída, o débito não tem cobertura."""
+    so_entradas = lot(1, layout="sap-nfe-1", branches=branches, facts=0, amount="0.00")
+    assert outcome(evidence([so_entradas])) == ("INDETERMINADA", ["SAP_SEM_SAIDAS_NO_PERIODO"])
+    com_saida = [lot(2, layout="sap-nfe-1", mode="COMPLEMENTA", facts=0, amount="0.00"), lot(1, layout="sap-nfe-1")]
+    assert outcome(evidence(com_saida)) == ("INDETERMINADA", ["ABRANGENCIA_NAO_VERIFICADA"])

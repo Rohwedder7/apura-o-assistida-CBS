@@ -43,7 +43,7 @@ def test_modelo_preenchido_valida_e_separa_saida_de_entrada(com_codigo, store, r
     vista = previa(com_codigo, corpo["importId"]).json()
     assert vista["situacao"] == "VALIDADO"
     assert vista["layout"] == {"versao": "sap-nfe-1", "sintetico": True, "aprovacaoFiscal": "PENDENTE"}
-    assert vista["podeConfirmar"] is False, "a confirmação deste layout é da F4"
+    assert vista["podeConfirmar"] is True and vista["loteId"] is None
     assert vista["totais"] == [
         {"competencia": "2026-11", "metrica": "DEBITO_APURADO", "valor": "2.00", "linhas": 1},
         {"competencia": "2026-12", "metrica": "CBS_ENTRADA_INFORMADA", "valor": "50.00", "linhas": 1},
@@ -118,18 +118,82 @@ def test_persistencia_fora_ao_ler_o_codigo_e_503(com_codigo, store, raw_root):  
     assert list(raw_root.rglob("*")) == []
 
 
-def test_confirmar_o_layout_novo_e_recusado_sem_gravar_lote(com_codigo, store, raw_root):  # noqa: F811
-    importacao = enviar(com_codigo).json()["importId"]
-    run_worker(store, raw_root)
-    vista = previa(com_codigo, importacao).json()
-    resposta = com_codigo.call(
-        "POST", f"{URL}/{importacao}/confirmacoes", params={"environment": "demo", "baseCnpj": BASE},
-        headers={"Idempotency-Key": "chave-sintetica"},
-        json={"versaoPrevia": vista["versaoPrevia"], "baseVersao": None, "modo": "SUBSTITUI",
-              "controles": {"linhas": 1, "totais": vista["totais"]},
-              "abrangencia": {"competencias": ["2026-12"], "filiais": "TODAS"}})
-    assert_envelope(resposta, 422, "CONFIRMACAO_INDISPONIVEL")
-    assert store.lots == [] and store.promotions == []
+LOTES = "/api/v1/lotes-sap"
+ESCOPO = {"environment": "demo", "baseCnpj": BASE}
+
+
+def validado(http, store, raw_root, linhas=None):  # noqa: F811
+    importacao = enviar(http, modelo_preenchido(linhas or [nota("123")])).json()["importId"]
+    assert run_worker(store, raw_root) == "validado"
+    vista = previa(http, importacao).json()
+    assert vista["podeConfirmar"] is True and vista["loteId"] is None
+    return vista
+
+
+def confirmar(http, vista, chave="chave-sintetica", **extra):
+    corpo = {"versaoPrevia": vista["versaoPrevia"], "baseVersao": None, "modo": "SUBSTITUI",
+             "controles": {"linhas": vista["contagens"]["aptas"], "totais": vista["totais"]},
+             "abrangencia": {"competencias": sorted({t["competencia"] for t in vista["totais"]}), "filiais": "TODAS"},
+             **extra}
+    return http.call("POST", f"{URL}/{vista['importId']}/confirmacoes", params=ESCOPO, json=corpo,
+                     headers={"Idempotency-Key": chave})
+
+
+def test_confirmar_grava_o_lote_e_a_previa_passa_a_apontar_para_ele(com_codigo, store, raw_root):  # noqa: F811
+    mesma_chave = chave_nfe("1")
+    vista = validado(com_codigo, store, raw_root, [
+        nota("1", cbs="0,90"), nota("1", "Entrada", chave=mesma_chave, cbs="0,90"), nota("2", "Entrada", cbs="50,00")])
+    resposta = confirmar(com_codigo, vista)
+    assert resposta.status_code == 201, resposta.text
+    lote = resposta.json()
+    assert (lote["versao"], lote["fatos"], lote["chavesRepetidas"], lote["reused"]) == (1, 3, 0, False)
+    assert [(t["metrica"], t["valor"], t["linhas"]) for t in lote["controles"]["totais"]] == [
+        ("CBS_ENTRADA_INFORMADA", "50.90", 2), ("DEBITO_APURADO", "0.90", 1)]
+    repetida = confirmar(com_codigo, vista)
+    assert repetida.status_code == 200 and repetida.json()["reused"] is True
+    assert repetida.json()["loteId"] == lote["loteId"] and len(store.lots) == 1
+
+    depois = previa(com_codigo, vista["importId"]).json()
+    assert depois["loteId"] == lote["loteId"] and depois["podeConfirmar"] is False
+    pagina = com_codigo.call("GET", LOTES, params={**ESCOPO, "layoutVersion": "sap-nfe-1"}).json()
+    assert [item["loteId"] for item in pagina["itens"]] == [lote["loteId"]] and pagina["versaoAtual"] == 1
+
+
+def test_fatos_do_lote_trazem_os_atributos_da_nota(com_codigo, store, raw_root):  # noqa: F811
+    lote = confirmar(com_codigo, validado(com_codigo, store, raw_root)).json()["loteId"]
+    [fato] = com_codigo.call("GET", f"{LOTES}/{lote}/fatos", params=ESCOPO).json()["itens"]
+    assert {campo: fato[campo] for campo in ("empresaCodigo", "operacao", "cfop", "numeroNf", "valorTotal")} == {
+        "empresaCodigo": CODIGO, "operacao": "SAIDA", "cfop": "5102", "numeroNf": "123", "valorTotal": "1000.00"}
+    assert (fato["chaveDocumento"], fato["metrica"], fato["valor"]) == (chave_nfe("123"), "DEBITO_APURADO", "9.00")
+
+
+def test_codigo_da_empresa_trocado_depois_do_envio_pede_novo_envio(com_codigo, store, raw_root):  # noqa: F811
+    vista = validado(com_codigo, store, raw_root)
+    store.codigos_sap[BASE] = "0009"
+    corpo = assert_envelope(confirmar(com_codigo, vista), 409, "CODIGO_SAP_ALTERADO")
+    assert "envie" in corpo["message"] and "0009" not in corpo["message"] and corpo["retryable"] is False
+    assert store.lots == []
+    assert previa(com_codigo, vista["importId"]).status_code == 200
+
+
+def test_complementar_sem_lote_no_periodo_e_base_antiga_sao_recusados(com_codigo, store, raw_root):  # noqa: F811
+    vista = validado(com_codigo, store, raw_root)
+    assert_envelope(confirmar(com_codigo, vista, modo="COMPLEMENTA"), 422, "COMPLEMENTO_SEM_BASE")
+    assert_envelope(confirmar(com_codigo, vista, baseVersao=4), 409, "BASE_DESATUALIZADA")
+    assert confirmar(com_codigo, vista).status_code == 201
+    repetido = validado(com_codigo, store, raw_root, [nota("123", cbs="8,00")])
+    assert_envelope(confirmar(com_codigo, repetido, "outra-chave", modo="COMPLEMENTA", baseVersao=1), 409,
+                    "SOBREPOSICAO_COMPLEMENTO")
+    assert len(store.lots) == 1
+
+
+def test_confirmar_por_perfil_leitura_403_e_sem_vinculo_404(ambiente):  # noqa: F811
+    leitor, _ = usuario(ambiente, "leitor-confirma@exemplo.test", {RAIZ_A: "LEITURA"})
+    importacao = "00000000-0000-4000-8000-000000000001"
+    for raiz, status, codigo in ((RAIZ_A, 403, "FORBIDDEN"), (RAIZ_B, 404, "NOT_FOUND")):
+        resposta = leitor.call("POST", f"{URL}/{importacao}/confirmacoes", json={},
+                               params={"environment": "demo", "baseCnpj": raiz}, headers={"Idempotency-Key": "k"})
+        assert_envelope(resposta, status, codigo)
 
 
 def test_leitura_403_e_raiz_sem_vinculo_404_antes_do_bruto(ambiente):  # noqa: F811

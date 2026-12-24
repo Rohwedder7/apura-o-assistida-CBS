@@ -71,6 +71,7 @@ Estados: planejada · em build · validada por software · aprovada pelo Fiscal.
 
 ## Diário
 
+- **2026-12-24 · 03C completa por software (F1–F4).** O arquivo modelo do SAP vai do download ao lote gravado pela tela, com Saída e Entrada separadas. O lote ainda não concilia. Próxima ação: 04A-2b, ligar o motor de conciliação aos dados gravados.
 - **2026-12-23 · 06I, arquivo sem registros.** `/receita` mostra a quantidade do arquivo gravado e, com 0 registros, explica que a Receita não enviou eventos nesta consulta, sem afirmar ausência nem valor zero. Consulta em QAS feita pelo usuário: Pagamentos e Recolhimentos gravados, ambos com 0 registros.
 - **2026-12-23 · 06I validada por software.** `/receita` abre consulta real dos quatro feeds; contra o stub, lotes só em `homologacao`, APIs sem histórico pendente, Caixa com as duas perspectivas separadas e fornecedor do crédito pelo recolhimento. Log de acesso do nginx sem query string. Nenhuma chamada à Receita.
 - **2026-12-23 · 06H F6 validada por software.** `harness/backup_restauracao.py` (`backup` e `testar`) e guia [Backup e restauração](../BACKUP-RESTAURACAO.md). Sintético: 32 tabelas, 4.921 linhas e 10 brutos restaurados iguais, respostas dos relatórios iguais e smoke aprovado; comandos do guia aprovados em máquina nova e sobre projeto danificado; dump vazio ou truncado, bruto ausente e valor diferente reprovam. O dump mais recente do usuário restaura (546 linhas, `/api/ready` 200), mas os dumps antigos não têm os brutos. Projetos descartáveis removidos.

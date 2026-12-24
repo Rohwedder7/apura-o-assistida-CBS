@@ -2,7 +2,7 @@
 // confirmação concorrente, replay idempotente, prévia/base desatualizadas, rascunho bloqueado, controles exatos,
 // mesmo bruto com outro mapeamento, correção como versão nova (a anterior continua recuperável), SUBSTITUI/COMPLEMENTA
 // disjuntos, nenhuma mutação em recusa, guardas append-only e evidência SAP por corte. Somente dados sintéticos
-// (layout sap-sint-1); relógio = clock_timestamp() do banco, sem sleep.
+// (layouts sap-sint-1 e sap-nfe-1); relógio = clock_timestamp() do banco, sem sleep.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
@@ -10,8 +10,8 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import { PrismaClient } from "../dist/generated/client.js";
 import {
-  ADMIN_URL, AUTH, claim, createDatabase, prismaCli, sapBody, sapDraftBody, sapDraftOp, sapIssue, sapOptions, sapRow,
-  server, sha, withClient,
+  ADMIN_URL, AUTH, claim, createDatabase, prismaCli, sapBody, sapDraftBody, sapDraftOp, sapIssue, sapNfeDraftBody,
+  sapNfeOptions, sapNfeRow, sapOptions, sapRow, server, sha, withClient,
 } from "./helpers.mjs";
 
 let url;
@@ -62,8 +62,8 @@ const row = (ordinal, baseCnpj, { key = ordinal, pa = "2027-01", amount = `${ord
  * Rascunho finalizado por um lease SAP_IMPORT real (fluxo 03A): cria, reivindica, grava linhas/inconsistências e
  * finaliza. Devolve a visão interna do rascunho (totais, contagens, staging).
  */
-async function draftWith(baseCnpj, rows, { raw = "bruto", options, issues = [], finalize = true } = {}) {
-  const body = sapDraftBody({ baseCnpj, rawSha256: sha(`${baseCnpj}-${raw}`), ...(options ? { options } : {}) });
+async function draftWith(baseCnpj, rows, { raw = "bruto", options, issues = [], finalize = true, build = sapDraftBody } = {}) {
+  const body = build({ baseCnpj, rawSha256: sha(`${baseCnpj}-${raw}`), ...(options ? { options } : {}) });
   const createdResponse = await sapDraftOp(app, "POST", "", body);
   assert.equal(createdResponse.statusCode, 201, createdResponse.body);
   const draft = createdResponse.json();
@@ -513,5 +513,137 @@ describe("evidência SAP na cobertura (corte, abrangência, PA fora)", () => {
     await promote(second.id, promotion(second, { baseVersion: 1, mode: "COMPLEMENTA" }));
     const limited = await evidence(baseCnpj, { limit: "1" });
     assert.deepEqual([limited.json().sap.lots.map((item) => item.version), limited.json().sap.truncated], [[2], true]);
+  });
+});
+
+describe("lote do arquivo modelo sap-nfe-1 (SPEC 03C F4)", () => {
+  // Código próprio por raiz: a tabela tem unicidade global.
+  const codeOf = (baseCnpj) => baseCnpj.slice(-4);
+  const register = (baseCnpj, code = codeOf(baseCnpj)) => db(`INSERT INTO "SapCompanyCode" ("code", "baseCnpj", "updatedAt")
+    VALUES ($1, $2, now()) ON CONFLICT ("baseCnpj") DO UPDATE SET "code" = $1`, [code, baseCnpj]);
+  const saida = (ordinal, baseCnpj, { key = ordinal, ...extra } = {}) => sapNfeRow(ordinal, {
+    cnpjBase: baseCnpj, documentKey: docKey(key), empresaCodigo: codeOf(baseCnpj), ...extra });
+  const entrada = (ordinal, baseCnpj, extra = {}) => saida(ordinal, baseCnpj, {
+    operacao: "ENTRADA", cfop: "1102", metric: "CBS_ENTRADA_INFORMADA", ...extra });
+  const nfeDraft = (baseCnpj, rows, raw = "nfe") => draftWith(baseCnpj, rows, {
+    raw, build: sapNfeDraftBody, options: sapNfeOptions({ codigoEmpresa: codeOf(baseCnpj) }) });
+  const evidence = async (baseCnpj, metric = "DEBITO_APURADO") => {
+    const response = await app.inject({ method: "GET", headers: AUTH, url: `/internal/v1/coverage/evidence?${
+      new URLSearchParams({ environment: "demo", baseCnpj, pa: "2027-01", metric })}` });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().sap;
+  };
+  const syncRequest = (baseCnpj) => db(`INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj",
+      "feed", "idempotencyKey", "state", "updatedAt") VALUES ($1, 'demo', 'cred-sap', $2, 'DEBITOS', $3, 'DONE', now())`,
+  [randomUUID(), baseCnpj, randomUUID()]);
+
+  test("a mesma chave como Saída e Entrada vira dois fatos, sem repetição, com totais separados e atributos da nota", async () => {
+    const baseCnpj = freshBase();
+    await register(baseCnpj);
+    const draft = await nfeDraft(baseCnpj, [
+      saida(1, baseCnpj, { key: 7, amount: "0.90" }), entrada(2, baseCnpj, { key: 7, amount: "0.90", numeroNf: "7" })]);
+    const response = await promote(draft.id, promotion(draft));
+    assert.equal(response.statusCode, 201, response.body);
+    const saved = response.json();
+    assert.deepEqual([saved.layoutVersion, saved.version, saved.factCount, saved.repeatedKeys], ["sap-nfe-1", 1, 2, 0]);
+    assert.deepEqual(saved.controls.totals, [
+      { pa: "2027-01", metric: "CBS_ENTRADA_INFORMADA", amount: "0.90", rows: 1 },
+      { pa: "2027-01", metric: "DEBITO_APURADO", amount: "0.90", rows: 1 }]);
+    const { items } = (await lot(saved.id, baseCnpj, "/facts")).json();
+    assert.deepEqual(items.map((item) => [item.documentKey, item.metric, item.amount]), [
+      [docKey(7), "DEBITO_APURADO", "0.90"], [docKey(7), "CBS_ENTRADA_INFORMADA", "0.90"]]);
+    assert.deepEqual(items[1], {
+      ordinal: 2, sheet: "NFe", line: 3, cnpjBase: baseCnpj, pa: "2027-01", documentKey: docKey(7),
+      metric: "CBS_ENTRADA_INFORMADA", amount: "0.90", empresaCodigo: codeOf(baseCnpj), operacao: "ENTRADA", cfop: "1102",
+      numeroNf: "7", valorTotal: "100.00" });
+    const seen = (await view(draft.id, baseCnpj)).json();
+    assert.equal(seen.lotId, saved.id, "o rascunho informa o lote que gerou");
+  });
+
+  test("lote só de Entradas não gera débito nem fato que cubra o débito", async () => {
+    const baseCnpj = freshBase();
+    await register(baseCnpj);
+    await syncRequest(baseCnpj);
+    const draft = await nfeDraft(baseCnpj, [entrada(1, baseCnpj, { amount: "50.00" }), entrada(2, baseCnpj, { amount: "5.00" })]);
+    assert.equal((await view(draft.id, baseCnpj)).json().lotId, null);
+    assert.equal((await promote(draft.id, promotion(draft))).statusCode, 201);
+    const [{ debitos }] = await db(`SELECT count(*)::int AS "debitos" FROM "SapFact" WHERE "cnpjBase" = $1
+      AND "metric" = 'DEBITO_APURADO'`, [baseCnpj]);
+    assert.equal(debitos, 0);
+    const sap = await evidence(baseCnpj);
+    assert.deepEqual(sap.lots.map((item) => [item.layoutVersion, item.facts, item.amount]), [["sap-nfe-1", 0, "0.00"]]);
+  });
+
+  test("código SAP trocado ou ausente recusa o rascunho sem gravar; o lote já gravado continua respondendo ao replay", async () => {
+    const baseCnpj = freshBase();
+    const draft = await nfeDraft(baseCnpj, [saida(1, baseCnpj)]);
+    assertCode(await promote(draft.id, promotion(draft)), 409, "COMPANY_CODE_CHANGED");
+    await register(baseCnpj, `N${baseCnpj.slice(-3)}`);
+    assertCode(await promote(draft.id, promotion(draft)), 409, "COMPANY_CODE_CHANGED");
+    assert.deepEqual(await counts(baseCnpj), { imports: 0, facts: 0, coverages: 0 });
+
+    await register(baseCnpj);
+    const body = promotion(draft);
+    assert.equal((await promote(draft.id, body)).statusCode, 201);
+    await register(baseCnpj, `N${baseCnpj.slice(-3)}`);
+    const replay = await promote(draft.id, body);
+    assert.deepEqual([replay.statusCode, replay.json().created], [200, false]);
+    assert.deepEqual(await counts(baseCnpj), { imports: 1, facts: 1, coverages: 1 });
+  });
+
+  test("troca de código em andamento: a confirmação espera e decide pelo código que ficou", async () => {
+    const baseCnpj = freshBase();
+    await register(baseCnpj);
+    const draft = await nfeDraft(baseCnpj, [saida(1, baseCnpj)]);
+    await withClient(pg, url, async (client) => {
+      await client.query("BEGIN");
+      await client.query(`UPDATE "SapCompanyCode" SET "code" = $1 WHERE "baseCnpj" = $2`, [`N${baseCnpj.slice(-3)}`, baseCnpj]);
+      const pending = promote(draft.id, promotion(draft));
+      // Só solta a troca depois que a confirmação estiver de fato bloqueada por ela.
+      for (let waiting = 0, tries = 0; waiting === 0; tries += 1) {
+        assert.ok(tries < 500, "a confirmação não esperou a troca de código");
+        [{ waiting }] = await db(`SELECT count(*)::int AS "waiting" FROM pg_stat_activity
+          WHERE "datname" = current_database() AND "wait_event_type" = 'Lock'`);
+      }
+      await client.query("COMMIT");
+      assertCode(await pending, 409, "COMPANY_CODE_CHANGED");
+    });
+    assert.deepEqual(await counts(baseCnpj), { imports: 0, facts: 0, coverages: 0 });
+  });
+
+  test("duplo clique com Saída e Entrada grava um lote só", async () => {
+    const baseCnpj = freshBase();
+    await register(baseCnpj);
+    const draft = await nfeDraft(baseCnpj, [saida(1, baseCnpj), entrada(2, baseCnpj)]);
+    const body = promotion(draft);
+    const answers = await Promise.all([promote(draft.id, body), promote(draft.id, body)]);
+    assert.deepEqual(answers.map((item) => item.statusCode).sort(), [200, 201]);
+    assert.equal(answers[0].json().id, answers[1].json().id);
+    assert.deepEqual(await counts(baseCnpj), { imports: 1, facts: 2, coverages: 1 });
+  });
+
+  test("substituir com filiais parciais troca o período inteiro, Saídas e Entradas; outro período fica; complementar soma o que falta", async () => {
+    const baseCnpj = freshBase();
+    await register(baseCnpj);
+    await syncRequest(baseCnpj);
+    const first = await nfeDraft(baseCnpj, [
+      saida(1, baseCnpj, { amount: "10.00" }), entrada(2, baseCnpj), saida(3, baseCnpj, { pa: "2027-02" })], "v1");
+    assert.equal((await promote(first.id, promotion(first))).statusCode, 201);
+    // Entrada da chave 1, que já existe como Saída: complemento aceito, porque a operação é outra.
+    const extra = await nfeDraft(baseCnpj, [entrada(1, baseCnpj, { key: 1 })], "v2");
+    assert.equal((await promote(extra.id, promotion(extra, { baseVersion: 1, mode: "COMPLEMENTA" }))).statusCode, 201);
+    assert.deepEqual((await evidence(baseCnpj)).lots.map((item) => [item.version, item.facts]), [[2, 0], [1, 1]]);
+    const partial = await nfeDraft(baseCnpj, [entrada(1, baseCnpj, { key: 9 })], "v3");
+    assert.equal((await promote(partial.id, promotion(partial, {
+      baseVersion: 2, coverage: { competencias: ["2027-01"], branches: "PARCIAIS" } }))).statusCode, 201);
+    // A cadeia vai do mais novo até o primeiro SUBSTITUI: em 01/2027 só vale a versão 3; em 02/2027, a versão 1.
+    const covering = async (pa) => (await app.inject({ method: "GET", headers: AUTH,
+      url: `/internal/v1/sap-lots?environment=demo&baseCnpj=${baseCnpj}&layoutVersion=sap-nfe-1&pa=${pa}` })).json()
+      .items.map((item) => [item.version, item.mode]);
+    assert.deepEqual(await covering("2027-01"), [[1, "SUBSTITUI"], [2, "COMPLEMENTA"], [3, "SUBSTITUI"]]);
+    assert.deepEqual(await covering("2027-02"), [[1, "SUBSTITUI"]]);
+    const late = await nfeDraft(baseCnpj, [saida(1, baseCnpj, { key: 1 })], "v4");
+    assert.equal((await promote(late.id, promotion(late, { baseVersion: 3, mode: "COMPLEMENTA" }))).statusCode, 201,
+      "a chave 1 saiu da cadeia com a substituição parcial, então não conta como repetida");
   });
 });

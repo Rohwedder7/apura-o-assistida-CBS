@@ -12,7 +12,7 @@ import { PreviaImportacao } from "./previa";
 
 type Status = { kind: "idle" } | { kind: "loading" } | { kind: "done"; filename: string } | { kind: "error"; error: ApiError };
 
-/** Importação SAP (SPEC 03C · F1 e F3): arquivo modelo, envio, prévia e erros. A confirmação do lote é da F4. */
+/** Importação SAP (SPEC 03C): arquivo modelo, envio, prévia, erros e confirmação do lote. */
 export default function ImportsPage() {
   const { raiz, importId } = lerImportacaoUrl(useSearch());
   const [enviado, setEnviado] = useState<string>();
@@ -38,7 +38,7 @@ export default function ImportsPage() {
   };
 
   return <>
-    <PageHeader title="Importação SAP" description="Baixe a planilha modelo, preencha uma linha por nota fiscal, envie o arquivo e confira a prévia." />
+    <PageHeader title="Importação SAP" description="Baixe a planilha modelo, preencha uma linha por nota fiscal, envie o arquivo, confira a prévia e confirme o lote." />
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
       <Alert tone="warning">
         Envie só arquivos com dados fictícios. O uso com notas reais ainda não foi liberado.

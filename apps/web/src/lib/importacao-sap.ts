@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { api, type Company, download, type Papel } from "./api.ts";
+import { api, type ApiError, type Company, download, type Papel } from "./api.ts";
 import { isRaiz } from "./url-state.ts";
 
 /** SPEC 03C: planilha modelo da importação SAP por nota. O servidor é o dono do arquivo e dos nomes das colunas. */
@@ -58,6 +58,7 @@ const previaSchema = z.object({
   }).nullable(),
   totais: z.array(totalSchema), amostra: z.array(linhaSchema),
   erro: z.object({ code: z.string(), message: z.string() }).nullable(), recebidoEm: z.string(),
+  podeConfirmar: z.boolean(), versaoPrevia: z.string().nullable(), loteId: z.string().nullable(),
 });
 export type Previa = z.infer<typeof previaSchema>;
 const erroSchema = z.object({
@@ -117,7 +118,7 @@ export function empresasDoEnvio(empresas: readonly Company[]): EmpresaDoEnvio[] 
 /** Só explica antes do envio; o servidor é quem recusa. Vínculo ausente na sessão pode ser empresa recém-criada. */
 export const motivoSemEnvio = (acessos: readonly { baseCnpj: string; papel: Papel }[], raiz: string): string | undefined =>
   acessos.find((acesso) => acesso.baseCnpj === raiz)?.papel === "LEITURA"
-    ? "Seu acesso a esta empresa é somente leitura. Para enviar arquivos, peça acesso de Operação a um administrador." : undefined;
+    ? "Seu acesso a esta empresa é somente leitura. Para enviar ou confirmar arquivos, peça acesso de Operação a um administrador." : undefined;
 
 export const formatPeriodo = (competencia: string): string => competencia.replace(/^(\d{4})-(\d{2})$/, "$2/$1");
 export const OPERACAO_LABEL = { SAIDA: "Saída", ENTRADA: "Entrada" } as const;
@@ -144,4 +145,85 @@ export function localDoErro({ aba, linha, coluna, campo }: {
   const nome = COLUNAS_MODELO[(CAMPOS_MODELO as readonly string[]).indexOf(campo ?? "")]?.nome;
   const rotulo = nome && nome !== coluna ? `${coluna} (${nome})` : coluna;
   return [aba && `Aba ${aba}`, linha !== null && `linha ${linha}`, coluna && `coluna ${rotulo}`].filter(Boolean).join(", ") || "Arquivo";
+}
+
+// ---- F4: confirmação. O servidor confere tudo de novo; os totais enviados são os da prévia, sem cálculo aqui. ----
+
+export type Modo = "SUBSTITUI" | "COMPLEMENTA";
+export type Filiais = "TODAS" | "PARCIAIS";
+export const MODO_LABEL: Record<Modo, string> = { SUBSTITUI: "Substituir", COMPLEMENTA: "Complementar" };
+export const FILIAIS_LABEL: Record<Filiais, string> = { TODAS: "Todas as filiais", PARCIAIS: "Só algumas filiais" };
+/** O mesmo teto da API (Abrangencia.competencias em cbs/importacoes.py). */
+export const MAX_PERIODOS = 24;
+
+const loteSchema = z.object({
+  loteId: z.string(), versao: z.number().int(), modo: z.enum(["SUBSTITUI", "COMPLEMENTA"]), confirmadoEm: z.string(), fatos: z.number().int(),
+  abrangencia: z.object({ competencias: z.array(z.string()), filiais: z.enum(["TODAS", "PARCIAIS"]) }),
+});
+export type LoteSap = z.infer<typeof loteSchema>;
+const paginaLotesSchema = z.object({ itens: z.array(loteSchema), versaoAtual: z.number().int().nullable(), proximo: z.number().int().nullable() });
+
+export const periodosDaPrevia = (previa: Previa): string[] => [...new Set(previa.totais.map((total) => total.competencia))].sort();
+
+export type Lotes = { versaoAtual: number | null; periodos: ReadonlySet<string> };
+/** Lotes deste modelo. A versão é a da primeira página: se outro lote entrar durante a leitura, o servidor recusa a base. */
+export async function lerLotes(raiz: string, signal?: AbortSignal): Promise<Lotes> {
+  const periodos = new Set<string>();
+  let versaoAtual: number | null | undefined;
+  for (let apos: number | null = 0; apos !== null;) {
+    const query = new URLSearchParams({ environment: "demo", baseCnpj: raiz, layoutVersion: LAYOUT_NFE, apos: String(apos), limite: "100" });
+    const pagina: z.infer<typeof paginaLotesSchema> = await api("GET", `/v1/lotes-sap?${query}`, paginaLotesSchema, undefined, signal);
+    if (versaoAtual === undefined) versaoAtual = pagina.versaoAtual;
+    for (const lote of pagina.itens) for (const periodo of lote.abrangencia.competencias) periodos.add(periodo);
+    apos = pagina.proximo;
+  }
+  return { versaoAtual: versaoAtual ?? null, periodos };
+}
+
+export const lerLote = (raiz: string, loteId: string, signal?: AbortSignal): Promise<LoteSap> =>
+  api("GET", `/v1/lotes-sap/${encodeURIComponent(loteId)}?${new URLSearchParams({ environment: "demo", baseCnpj: raiz })}`, loteSchema, undefined, signal);
+
+export function situacaoDosPeriodos(periodos: readonly string[], comLote: ReadonlySet<string>) {
+  const gravados = periodos.filter((periodo) => comLote.has(periodo));
+  const novos = periodos.filter((periodo) => !comLote.has(periodo));
+  return { gravados, novos, podeComplementar: novos.length === 0 };
+}
+
+export type Pedido = {
+  versaoPrevia: string; baseVersao: number | null; modo: Modo; controles: { linhas: number; totais: Previa["totais"] };
+  abrangencia: { competencias: string[]; filiais: Filiais };
+};
+export function pedidoDeConfirmacao(previa: Previa, escolha: { modo: Modo; filiais: Filiais }, baseVersao: number | null): Pedido {
+  return {
+    versaoPrevia: previa.versaoPrevia ?? "", baseVersao, modo: escolha.modo,
+    controles: { linhas: previa.contagens?.aptas ?? 0, totais: previa.totais },
+    abrangencia: { competencias: periodosDaPrevia(previa), filiais: escolha.filiais },
+  };
+}
+
+/** O mesmo pedido repete a Idempotency-Key (nova tentativa depois de falha de rede); pedido diferente ganha outra. */
+export function criarChaves(nova: () => string = () => crypto.randomUUID()): (pedido: Pedido) => string {
+  let ultima: { corpo: string; chave: string } | undefined;
+  return (pedido) => {
+    const corpo = JSON.stringify(pedido);
+    if (ultima?.corpo !== corpo) ultima = { corpo, chave: nova() };
+    return ultima.chave;
+  };
+}
+
+export const confirmarImportacao = (raiz: string, importId: string, pedido: Pedido, chave: string, signal?: AbortSignal): Promise<LoteSap> =>
+  api("POST", recurso(raiz, importId, "confirmacoes", {}), loteSchema, pedido, signal, { "Idempotency-Key": chave });
+
+export type AcaoDoErro = { faz: "previa" | "lotes" | "escolha" | "empresas" | "repetir"; rotulo: string };
+const ACAO_DO_CODIGO: Record<string, AcaoDoErro> = {
+  PREVIA_DESATUALIZADA: { faz: "previa", rotulo: "Carregar a prévia de novo" },
+  IMPORTACAO_JA_CONFIRMADA: { faz: "previa", rotulo: "Ver o lote gravado" },
+  BASE_DESATUALIZADA: { faz: "lotes", rotulo: "Consultar os lotes e escolher de novo" },
+  COMPLEMENTO_SEM_BASE: { faz: "lotes", rotulo: "Consultar os lotes e escolher de novo" },
+  SOBREPOSICAO_COMPLEMENTO: { faz: "escolha", rotulo: "Escolher de novo" },
+  CODIGO_SAP_ALTERADO: { faz: "empresas", rotulo: "Ir para Empresas" },
+};
+/** Sem ação conhecida, só repete o que o servidor não marcou como definitivo. */
+export function acaoDoErro(error: ApiError): AcaoDoErro | undefined {
+  return ACAO_DO_CODIGO[error.code ?? ""] ?? (error.retryable === false ? undefined : { faz: "repetir", rotulo: "Tentar novamente" });
 }

@@ -41,6 +41,7 @@ SAP_LAYOUT_METRICS: dict[str, frozenset[str]] = {
     "sap-sint-1": frozenset({"DEBITO_APURADO"}),
     "sap-nfe-1": frozenset({"DEBITO_APURADO"}),
 }
+LAYOUT_COM_ENTRADAS = "sap-nfe-1"
 Situacao = Literal["COMPLETA", "PARCIAL", "INDETERMINADA"]
 SEVERITY = {"COMPLETA": 0, "PARCIAL": 1, "INDETERMINADA": 2}
 FactKey = tuple[str, str, str]
@@ -289,6 +290,9 @@ def classify_sap(evidence: CoverageEvidence) -> RfbClassification:
         return RfbClassification(situacao="INDETERMINADA", motivos=["LAYOUTS_SAP_MULTIPLOS"])
     if evidence.metric not in SAP_LAYOUT_METRICS.get(next(iter(layouts)), frozenset()):
         return RfbClassification(situacao="INDETERMINADA", motivos=["METRICA_FORA_DO_LAYOUT_SAP"])
+    if layouts == {LAYOUT_COM_ENTRADAS} and all(lot.facts == 0 for lot in chain):
+        # SPEC 03C F4: lote só de Entradas confirma o período, mas não diz nada sobre o débito.
+        return RfbClassification(situacao="INDETERMINADA", motivos=["SAP_SEM_SAIDAS_NO_PERIODO"])
     if any(lot.branches == "PARCIAIS" for lot in chain):
         return RfbClassification(situacao="PARCIAL", motivos=["FILIAIS_PARCIAIS", "ABRANGENCIA_NAO_VERIFICADA"])
     return RfbClassification(situacao="INDETERMINADA", motivos=["ABRANGENCIA_NAO_VERIFICADA"])

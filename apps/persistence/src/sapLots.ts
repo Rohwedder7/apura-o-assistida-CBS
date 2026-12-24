@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "./generated/client.js";
 import { canonicalJson, sha256Hex } from "./canonical.js";
 import { SAP_IMPORT_LOCK } from "./coverage.js";
 import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
-import { SAP_DRAFT_LOCK } from "./sapDrafts.js";
+import { NFE_LAYOUT, SAP_DRAFT_LOCK } from "./sapDrafts.js";
 
 /**
  * Promoção do rascunho SAP (SPEC 03B, ADR 010). A API Python é dona da política de confirmação (modo, controles,
@@ -172,6 +172,8 @@ function presentLot(lot: LotRow) {
 
 const factSelect = {
   ordinal: true, sheet: true, line: true, cnpjBase: true, pa: true, documentKey: true, metric: true, amount: true,
+  // SPEC 03C F4: atributos da nota ficam só na linha de origem (append-only); nulos fora do sap-nfe-1.
+  row: { select: { empresaCodigo: true, operacao: true, cfop: true, numeroNf: true, valorTotal: true } },
 } as const;
 
 interface ChainLot { id: string; version: number; mode: string; competencias: string[] }
@@ -244,12 +246,22 @@ export function registerSapLotRoutes(server: FastifyInstance, prisma: PrismaClie
 
       const current = await tx.sapImportDraft.findUniqueOrThrow({
         where: { id: draft.id },
-        select: { state: true, stagingSha256: true, acceptedCount: true, totals: true, rawRef: true, rawBytes: true },
+        select: {
+          state: true, stagingSha256: true, acceptedCount: true, totals: true, rawRef: true, rawBytes: true, options: true,
+        },
       });
       if (current.state !== "VALIDADO") throw new JobRejection(409, "DRAFT_NOT_VALIDATED");
       if (current.stagingSha256 !== body.stagingSha256) throw new JobRejection(409, "PREVIEW_STALE");
       if (!controlsMatch(body.controls, current.acceptedCount, current.totals)) {
         throw new JobRejection(409, "CONTROLS_MISMATCH");
+      }
+      if (draft.layoutVersion === NFE_LAYOUT) {
+        // SPEC 03C F4: o código copiado no envio ainda precisa ser o da raiz. FOR SHARE segura uma troca simultânea até
+        // o commit (ou espera a que já começou), então o lote nunca nasce com código que já não valia.
+        const [registered] = await tx.$queryRaw<{ code: string }[]>`
+          SELECT "code" FROM "SapCompanyCode" WHERE "baseCnpj" = ${body.baseCnpj} FOR SHARE`;
+        const { codigoEmpresa } = current.options as { codigoEmpresa?: string };
+        if (registered === undefined || registered.code !== codigoEmpresa) throw new JobRejection(409, "COMPANY_CODE_CHANGED");
       }
       const declared = new Set(body.coverage.competencias);
       if (!body.controls.totals.every((total) => declared.has(total.pa))) throw new JobRejection(409, "COVERAGE_MISMATCH");
@@ -357,7 +369,9 @@ export function registerSapLotRoutes(server: FastifyInstance, prisma: PrismaClie
     });
     const page = facts.slice(0, limit);
     return {
-      items: page.map((fact) => ({ ...fact, amount: fact.amount.toFixed(2) })),
+      items: page.map(({ row, ...fact }) => ({
+        ...fact, amount: fact.amount.toFixed(2), ...row, valorTotal: row.valorTotal?.toFixed(2) ?? null,
+      })),
       nextAfter: facts.length > limit ? page[page.length - 1].ordinal : null,
     };
   }));

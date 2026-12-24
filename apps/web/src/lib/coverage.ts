@@ -43,6 +43,11 @@ const REASONS: Record<string, string> = {
   SEM_BASELINE: "Sem baseline revisado da Receita",
   CADEIA_NAO_VERIFICADA: "Cadeia baseline → lotes ainda não verificada",
   SAP_NAO_IMPORTADO: "Lote SAP não confirmado para o escopo",
+  PA_FORA_DA_ABRANGENCIA_SAP: "O período não está em nenhum lote SAP confirmado",
+  LAYOUTS_SAP_MULTIPLOS: "Há lotes SAP de modelos de arquivo diferentes no mesmo período",
+  SAP_SEM_SAIDAS_NO_PERIODO: "Os lotes SAP do período só têm notas de Entrada",
+  FILIAIS_PARCIAIS: "O lote SAP foi declarado com só algumas filiais",
+  ABRANGENCIA_NAO_VERIFICADA: "As filiais e os períodos do lote SAP foram declarados, sem verificação",
   "03B_PENDENTE": "Confirmação do lote SAP pendente (SPEC 03B)",
   COBERTURA_COMBINADA_NAO_COMPLETA: "Cobertura combinada não está completa",
 };

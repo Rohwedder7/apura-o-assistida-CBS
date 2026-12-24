@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from cbs.auth import CurrentUser
 from cbs.batches import Environment
 from cbs.envelope import correlation_of, error_response
-from cbs.importacoes import PA_PATTERN, LoteSap, lote_sap
+from cbs.importacoes import PA_PATTERN, AtributosNota, LoteSap, lote_sap
 from cbs.persistence import NotFound, Persistence, get_persistence
 from cbs.sap_import import LAYOUT_VERSION
 
@@ -31,7 +31,7 @@ class PaginaLotes(BaseModel):
     proximo: int | None
 
 
-class FatoSap(BaseModel):
+class FatoSap(AtributosNota):
     ordinal: int
     aba: str | None
     linha: int
@@ -91,5 +91,6 @@ async def fatos(
         return error_response(request, 404, "LOTE_SAP_NAO_ENCONTRADO")
     return PaginaFatos(itens=[
         FatoSap(ordinal=item.ordinal, aba=item.sheet, linha=item.line, cnpjBase=item.cnpjBase, competencia=item.pa,
-                chaveDocumento=item.documentKey, metrica=item.metric, valor=item.amount)
+                chaveDocumento=item.documentKey, metrica=item.metric, valor=item.amount, empresaCodigo=item.empresaCodigo,
+                operacao=item.operacao, cfop=item.cfop, numeroNf=item.numeroNf, valorTotal=item.valorTotal)
         for item in page.items], proximo=page.nextAfter)

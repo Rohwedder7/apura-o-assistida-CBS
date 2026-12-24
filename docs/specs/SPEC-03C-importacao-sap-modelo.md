@@ -30,8 +30,19 @@ Aba **NFe**, cabeçalho na linha 1, nesta ordem: `Empresa | Período | Número N
 `POST /api/v1/importacoes` com `contexto` = `{"environment": "demo", "baseCnpj": "...", "layoutVersion": "sap-nfe-1"}`, sem mapeamento, só XLSX. A API copia o código SAP da raiz para as opções do rascunho; por isso o worker não consulta cadastro e a releitura dá o mesmo resultado. Reenvio idêntico devolve o mesmo `importId`; código trocado gera outro rascunho.
 
 - Recusas antes de gravar o arquivo: 403 para vínculo de Leitura, 404 sem vínculo, 413 acima de 25 MiB, 415 `PLANILHA_NAO_SUPORTADA`, 422 `EMPRESA_SEM_CODIGO_SAP` e 422 `RAIZ_NAO_SUPORTADA_SAP` (raiz com letras: os CHECKs do staging só aceitam dígitos).
-- Prévia: os campos novos (`empresaCodigo`, `operacao`, `cfop`, `numeroNf`, `valorTotal`) só aparecem neste layout. `podeConfirmar` é sempre `false` e `POST .../confirmacoes` responde 422 `CONFIRMACAO_INDISPONIVEL` até a F4.
+- Prévia: os campos novos (`empresaCodigo`, `operacao`, `cfop`, `numeroNf`, `valorTotal`) só aparecem neste layout.
 - Aceitos: Número NFe, CFOP e valores digitados como número no Excel (não perdem informação) e Saída/Entrada sem acento ou em outra caixa. O dígito verificador da chave não é conferido.
+
+## Contrato da confirmação (F4)
+
+`POST /api/v1/importacoes/{id}/confirmacoes`, o mesmo do [ADR 010](../decisions/010-promocao-sap.md), sem campo novo no pedido. `baseVersao` vem de `versaoAtual` em `GET /api/v1/lotes-sap?layoutVersion=sap-nfe-1`.
+
+- **Troca de código.** 409 `CODIGO_SAP_ALTERADO` se o código do rascunho não é mais o da raiz. A conferência é na transação da promoção, com `FOR SHARE` em `SapCompanyCode`: troca simultânea espera ou é vista. Lote já gravado continua respondendo à repetição.
+- **Controles.** Têm de ser iguais aos da prévia; a tela devolve os totais do servidor, sem calcular.
+- **Substituir** troca, no layout `sap-nfe-1`, cada período do arquivo inteiro (todas as filiais, Saídas e Entradas), mesmo com filiais `PARCIAIS`. **Complementar** exige lote em todos os períodos do arquivo e recusa nota repetida (chave, período e operação). A tela declara só os períodos do arquivo, até 24.
+- **Prévia.** `loteId` aponta o lote gerado; com ele, `podeConfirmar` é `false` (vale para os dois layouts).
+- **Fatos do lote.** `GET /api/v1/lotes-sap/{id}/fatos` traz `empresaCodigo`, `operacao`, `cfop`, `numeroNf` e `valorTotal`, lidos da linha de origem. `SapFact` não muda.
+- **Cobertura.** Período em que os lotes `sap-nfe-1` só têm Entradas fica `INDETERMINADA` com `SAP_SEM_SAIDAS_NO_PERIODO`, mesmo com filiais parciais.
 
 ## Fatias
 
@@ -40,13 +51,11 @@ Aba **NFe**, cabeçalho na linha 1, nesta ordem: `Empresa | Período | Número N
 | F1 | Rota do modelo, página `/importacoes`, item de navegação, download | Implementada |
 | F2 | `SapCompanyCode(code VARCHAR(4) PK, baseCnpj UNIQUE)`, `PUT /api/companies/{id}/sap-code`, campo na tela de empresas | Implementada |
 | F3 | Envio com layout `sap-nfe-1` (demo, sem mapeamento, aba NFe), prévia e erros na tela | Implementada |
-| F4 | Confirmação pela tela | Pendente |
+| F4 | Confirmação pela tela, com o lote gravado | Implementada |
 
 **Regras bloqueantes da F3.** Empresa em texto, 4 caracteres, conhecida e da raiz do envio (mesmo erro para código desconhecido e de outra raiz). Período MM/AAAA em texto. Número da NF com 1 a 9 dígitos, igual ao embutido na chave. Chave com 44 dígitos em texto, modelo 55. Operação Saída ou Entrada. CFOP de 4 dígitos: 1, 2 ou 3 = Entrada; 5, 6 ou 7 = Saída. Valores com 2 casas, não negativos. Coluna extra é erro.
 
 **Persistência da F3.** Atributos novos em `SapImportRow`, em colunas anuláveis; `SapFact` não muda. A Entrada usa a métrica própria `CBS_ENTRADA_INFORMADA` e nunca soma em débito. O hash de staging do `sap-sint-1` fica igual, com teste golden.
-
-**Troca de código (regra para a F4).** A confirmação deve recusar o rascunho cujo código gravado nas opções não seja mais o da raiz e pedir novo envio. Padrão seguro adotado na F3; a prévia continua legível.
 
 **F4.** Totais de Saída e Entrada separados. Modo e abrangência sem opção pré-marcada.
 
@@ -57,7 +66,8 @@ Aba **NFe**, cabeçalho na linha 1, nesta ordem: `Empresa | Período | Número N
 - [x] F1: `/importacoes` aparece na navegação dos dois perfis, baixa o arquivo pela mesma origem e avisa que o envio não existe e que só dados fictícios são permitidos. *`importacao-sap-03c.test.ts`, inspeção em 320/390/768/1440.*
 - [x] F2: um código por raiz e uma raiz por código, inclusive em concorrência; só ADMIN com vínculo de Operação altera; a listagem não traz código de raiz sem vínculo. *`sapCode.db.test.mjs`, `migration.db.test.mjs`, `test_acesso_empresa.py`, `codigo-sap-03c.test.ts`, inspeção em 320/390/768/1440.*
 - [x] F3: cada regra bloqueante tem teste com aba, linha e coluna; a mensagem não revela código de outra empresa; o golden do `sap-sint-1` não muda. *`test_sap_nfe.py`, `test_importacao_nfe_api.py`, `test_sap_golden_sint1.py`, `sap.db.test.mjs`, `migration.db.test.mjs`, `importacao-sap-03c.test.ts`, smoke com sap-worker e inspeção em 390/768/1440.*
-- [ ] F4: a confirmação exige escolha de modo e abrangência e mostra Saída e Entrada sem somá-las.
+- [x] F4: a confirmação exige escolha de modo e abrangência e mostra Saída e Entrada sem somá-las. *`importacao-sap-03c.test.ts`, inspeção em 390/768/1440.*
+- [x] F4: repetição e duplo clique geram um lote só; código trocado é recusado sem gravar; a mesma chave como Saída e Entrada vira dois fatos; lote só de Entradas não gera nem cobre débito. *`sap-promocao.db.test.mjs`, `test_importacao_nfe_api.py`, `test_coverage_sap.py`, smoke com sap-worker.*
 
 ## Fora do escopo
 
@@ -71,4 +81,6 @@ Conciliar o lote importado (04A-2b e [04B](SPEC-04B-creditos.md)), ambiente real
 - **F3 (2026-12-24).** Migration `202612240002_sap_nfe_staging` (cinco colunas anuláveis em `SapImportRow`, com CHECKs) e `rollback-0023.sql`, que aborta enquanto houver rascunho `sap-nfe-1`. `SapFact` intacta. Vermelho antes: módulo ausente e 12 falhas na API; 1 na validação e 3 contra PostgreSQL na persistência; exportações ausentes na web. Smoke em projeto Docker descartável (`cbs-smoke-03cf3`, removido): arquivo de duas filiais com Saída e Entrada validado pelo sap-worker, arquivo com erros bloqueado e nenhum `SapImport` ou `SapFact` gravado. Resultados no [STATE](../memory/STATE.md).
 - **Pendência da F3.** Escolher e enviar o arquivo pelo seletor do navegador não foi exercitado de ponta a ponta: o envio foi testado por HTTP e a tela, pela URL do resultado.
 - **Para a F4.** Lotes `sap-sint-1` e `sap-nfe-1` no mesmo PA caem em `LAYOUTS_SAP_MULTIPLOS`, e a cobertura aceita até 24 competências.
-- **Próxima ação.** F4: confirmação pela tela, com a regra de troca de código acima.
+- **F4 (2026-12-24).** Sem migration. Vermelho antes: 6 testes na API, 4 contra PostgreSQL e as exportações ausentes na web. Smoke em projeto Docker descartável (`cbs-smoke-03cf4`, removido): modelo preenchido, validado, confirmado e listado; duplo clique com um lote; 401/403/404/409. Resultados no [STATE](../memory/STATE.md).
+- **Pendências da F4.** A tela não tem lista de lotes, só o lote do arquivo aberto, sem dizer se uma versão mais nova já o substituiu. Lote `sap-sint-1` no mesmo período não é trocado e a cobertura fica em `LAYOUTS_SAP_MULTIPLOS`.
+- **Próxima ação.** 04A-2b: ligar o motor de conciliação aos dados gravados.

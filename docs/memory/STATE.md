@@ -576,3 +576,11 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Armadilhas: `prisma format` reescreve o `schema.prisma` inteiro; campo de arquivo novo exige DESIGN.md §4 e a exceção em `campos-s3.test.ts`.
 - Pendências: o seletor de arquivo do navegador não foi exercitado de ponta a ponta; o `cbs-local` não recebeu as migrations da F2 e da F3.
 - Próxima ação: F4 (confirmar pela tela), recusando rascunho cujo código não seja mais o da raiz.
+
+## SPEC 03C · confirmação do lote pela tela, F4 (2026-12-24)
+
+- Entrega ([SPEC-03C](../specs/SPEC-03C-importacao-sap-modelo.md)): painel "Confirmar o lote" em `/importacoes` (`pages/imports/confirmacao.tsx`), modo e filiais sem opção marcada, confirmação digitada ao substituir período já gravado, e "Lote gravado". Persistência recusa código SAP trocado (`COMPANY_CODE_CHANGED`, público `CODIGO_SAP_ALTERADO`) na transação da promoção. Prévia com `loteId`; fatos do lote com os atributos da nota; cobertura `SAP_SEM_SAIDAS_NO_PERIODO`. Sem migration.
+- Verificado no código: Substituir troca o período inteiro do layout mesmo com filiais `PARCIAIS`; a mesma chave em Saída e Entrada não colide em `SapFact` nem no complemento (a métrica difere).
+- Resultados desta execução: vermelhos antes (pytest 6; banco 4; web, módulo sem as exportações); pytest 2034; persistência 421; web 329 e build; `test:db` 366/366 em `cbs-test` (removido); `verify.py` e os dois gates aprovados; smoke em `cbs-smoke-03cf4` (removido): validado, confirmado, listado, duplo clique com um lote, 401/403/404/409; Chromium headless em 390/768/1440 sem rolagem horizontal, console só com o 401 anterior ao login e os 409 provocados.
+- Pendências: seletor de arquivo do navegador não exercitado; sem lista de lotes na tela nem aviso de que um lote antigo já foi substituído; lote `sap-sint-1` no mesmo período não é trocado (`LAYOUTS_SAP_MULTIPLOS`).
+- Próxima ação: 04A-2b, ligar o motor de conciliação aos dados gravados.

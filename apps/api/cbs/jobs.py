@@ -318,7 +318,9 @@ ERROR_MESSAGES: dict[str, str] = {
     "EMPRESA_SEM_CODIGO_SAP": (
         "Esta empresa ainda não tem código SAP. Peça a um administrador para cadastrá-lo em Empresas e envie de novo."),
     "RAIZ_NAO_SUPORTADA_SAP": "A importação por nota só aceita raiz de CNPJ com 8 dígitos numéricos.",
-    "CONFIRMACAO_INDISPONIVEL": "A confirmação do arquivo por nota ainda não está disponível.",
+    "CODIGO_SAP_ALTERADO": (
+        "O código SAP da empresa mudou depois deste envio. Nada foi gravado. Confira o código em Empresas, corrija a "
+        "coluna Empresa do arquivo e envie de novo."),
     "IMPORTACAO_NAO_ENCONTRADA": "Importação não encontrada neste escopo.",
     "BRUTO_SAP_INDISPONIVEL": "O arquivo recebido não está disponível para leitura. Envie-o novamente.",
     "STAGING_DIVERGENTE": "A leitura do arquivo produziu resultado divergente entre tentativas. Informe o suporte.",

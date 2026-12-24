@@ -21,7 +21,7 @@ const STAGING_BODY_LIMIT = 2 * 1024 * 1024;
 const SAP_MAX_ATTEMPTS = 5;
 const FIELDS = ["cnpj_base", "competencia", "chave_documento", "valor"] as const;
 // SPEC 03C F3 (ADR 021): layout por nota, sem mapeamento. Período, chave e CBS usam os campos e as colunas de sempre.
-const NFE_LAYOUT = "sap-nfe-1";
+export const NFE_LAYOUT = "sap-nfe-1";
 const NFE_FIELDS = ["empresa", "numero_nf", "operacao", "cfop", "valor_total"] as const;
 const NFE_COLUMNS = ["empresaCodigo", "operacao", "cfop", "numeroNf", "valorTotal"] as const;
 const NFE_METRIC: Record<string, string> = { SAIDA: "DEBITO_APURADO", ENTRADA: "CBS_ENTRADA_INFORMADA" };
@@ -254,6 +254,7 @@ const draftSelect = {
       nextAttemptAt: true, finishedAt: true,
     },
   },
+  promoted: { select: { id: true } },
 } as const;
 
 const rowSelect = {
@@ -289,7 +290,9 @@ export function registerSapDraftRoutes(server: FastifyInstance, prisma: PrismaCl
       where: { id, environment: scope.environment, baseCnpj: scope.baseCnpj }, select: draftSelect,
     });
     if (draft === null) throw new JobRejection(404, "NOT_FOUND");
-    return draft;
+    // SPEC 03C F4: lote que este rascunho gerou (no máximo um), para a prévia mostrar que já foi confirmado.
+    const { promoted, ...rest } = draft;
+    return { ...rest, lotId: promoted?.id ?? null };
   };
 
   /** Dentro da transação: rascunho do escopo, job travado (FOR UPDATE) e lease vigente do job deste rascunho. */

@@ -4,7 +4,7 @@ export const PENDING = {
   exportacao: { title: "Exportação", text: "Exportação indisponível. Depende de POST /api/v1/exportacoes (SPEC 05B)." },
   origem: { title: "Origem da linha", text: "Linha SAP, lote e tíquete da Receita: indisponíveis (SPEC 03B e 04A)." },
   tratativas: { title: "Tratativas", text: "Registrar causa e atribuir responsável: indisponível (SPEC 04D)." },
-  importacaoSap: { title: "Importação SAP", text: "Em Importação SAP já é possível baixar o modelo, mandar o arquivo e conferir a prévia. A confirmação do lote ainda não está disponível, então o arquivo não entra na conciliação (SPEC 03C)." },
+  importacaoSap: { title: "Importação SAP", text: "Em Importação SAP já é possível baixar o modelo, mandar o arquivo, conferir a prévia e gravar o lote. O lote gravado ainda não concilia com a Receita (SPEC 04A)." },
   sincronizacao: { title: "Sincronização com a Receita", text: "Sincronização real com a Receita: indisponível. A tela Sincronização acompanha apenas o modo simulado, sem consulta à Receita." },
   perfis: { title: "Perfis", text: "Perfis: Administrador e Operador; o acesso a cada empresa vem do vínculo por raiz (Leitura ou Operação). Perfis corporativos pelo login da empresa: indisponíveis (SPEC 06A)." },
   edicaoUsuario: { title: "Edição de usuário", text: "Editar, desativar e redefinir senha: indisponível (SPEC 06A)." },

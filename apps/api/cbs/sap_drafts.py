@@ -98,9 +98,20 @@ class SapDraftOut(_Out):
     createdAt: datetime
     finishedAt: datetime | None = None
     job: SapDraftJob
+    lotId: str | None = None  # lote que este rascunho gerou (SPEC 03C F4)
 
 
-class SapRowOut(_Out):
+class NotaAttributes(_Out):
+    """SPEC 03C: atributos da nota; só no layout sap-nfe-1."""
+
+    empresaCodigo: str | None = None
+    operacao: Literal["SAIDA", "ENTRADA"] | None = None
+    cfop: str | None = None
+    numeroNf: str | None = None
+    valorTotal: str | None = None
+
+
+class SapRowOut(NotaAttributes):
     ordinal: int
     sheet: str | None
     line: int
@@ -111,12 +122,6 @@ class SapRowOut(_Out):
     documentKey: str | None
     amount: str | None
     metric: str
-    # SPEC 03C F3: só no layout sap-nfe-1.
-    empresaCodigo: str | None = None
-    operacao: Literal["SAIDA", "ENTRADA"] | None = None
-    cfop: str | None = None
-    numeroNf: str | None = None
-    valorTotal: str | None = None
 
 
 class SapIssueOut(_Out):
@@ -221,7 +226,7 @@ class SapLotPage(_Out):
     nextAfterVersion: int | None
 
 
-class SapFactOut(_Out):
+class SapFactOut(NotaAttributes):
     ordinal: int
     sheet: str | None
     line: int

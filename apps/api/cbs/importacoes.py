@@ -8,7 +8,8 @@ mesmo bruto gera outro rascunho. GET /{id}/previa e /{id}/erros leem só o stagi
 
 GET /modelo (SPEC 03C, ADR 021) devolve a planilha modelo do layout por nota, igual para qualquer sessão. O envio dessa
 planilha usa o mesmo POST com contexto {environment, baseCnpj, layoutVersion: "sap-nfe-1"}, sem mapeamento e só XLSX; o
-código SAP da raiz é copiado do cadastro para as opções do rascunho. A confirmação desse layout ainda não existe (F4).
+código SAP da raiz é copiado do cadastro para as opções do rascunho. A confirmação é a mesma rota abaixo; a persistência
+recusa (409 CODIGO_SAP_ALTERADO) o rascunho cujo código não é mais o da raiz.
 
 POST /{id}/confirmacoes (SPEC 03B, ADR 010) promove um rascunho VALIDADO a lote SAP versionado. Exige Idempotency-Key
 e corpo estrito {versaoPrevia, baseVersao, modo, controles, abrangencia}: a API confere estado, versão da prévia,
@@ -24,7 +25,7 @@ import re
 from collections.abc import AsyncGenerator
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -144,12 +145,9 @@ class Total(BaseModel):
     linhas: int
 
 
-class Normalizado(BaseModel):
-    cnpjBase: str | None
-    competencia: str | None
-    chaveDocumento: str | None
-    valor: str | None
-    # SPEC 03C F3: só no layout sap-nfe-1 e só quando a célula é válida.
+class AtributosNota(BaseModel):
+    """SPEC 03C: só no layout sap-nfe-1 e só quando a célula é válida."""
+
     empresaCodigo: str | None = None
     operacao: Literal["SAIDA", "ENTRADA"] | None = None
     cfop: str | None = None
@@ -157,9 +155,16 @@ class Normalizado(BaseModel):
     valorTotal: str | None = None
 
     @model_serializer(mode="wrap")
-    def _sem_campos_de_outro_layout(self, handler: SerializerFunctionWrapHandler) -> dict[str, str | None]:
-        """A resposta do sap-sint-1 continua com os quatro campos de antes."""
+    def _sem_campos_de_outro_layout(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A resposta do sap-sint-1 continua com os campos de antes."""
         return {nome: valor for nome, valor in handler(self).items() if valor is not None or nome not in NFE_ROW_FIELDS}
+
+
+class Normalizado(AtributosNota):
+    cnpjBase: str | None
+    competencia: str | None
+    chaveDocumento: str | None
+    valor: str | None
 
 
 class LinhaAmostra(BaseModel):
@@ -207,6 +212,8 @@ class Previa(BaseModel):
     concluidoEm: datetime | None
     # SPEC 03B: impressão do staging finalizado; a confirmação deve repetir este valor (409 se a prévia mudou).
     versaoPrevia: str | None
+    # SPEC 03C F4: lote gravado a partir deste envio; enquanto existir, não há o que confirmar.
+    loteId: str | None
     correlationId: str
 
 
@@ -417,15 +424,14 @@ async def previa(
         erro = ErroPublico(code=public.code, message=public.message, retryable=False)
     return Previa(
         importId=view.id, situacao=current, terminal=current != "PROCESSANDO",
-        # SPEC 03C: a confirmação do sap-nfe-1 é da F4 (inclui conferir se o código SAP ainda é o da raiz).
-        podeConfirmar=current == "VALIDADO" and view.layoutVersion != LAYOUT_NFE,
+        podeConfirmar=current == "VALIDADO" and view.lotId is None,
         layout=LayoutInfo(versao=view.layoutVersion, sintetico=view.layoutVersion in LAYOUTS_SINTETICOS,
                           aprovacaoFiscal="PENDENTE"),
         formato=view.format, arquivoSha256=view.rawSha256, opcoesSha256=view.optionsSha256, contagens=contagens,
         totais=totais, amostra=amostra, erros=await _errors(store, view, 0, limite),
         job=JobResumo(state=view.job.state, attempts=view.job.attempts), erro=erro, recebidoEm=view.createdAt,
         concluidoEm=view.finishedAt, versaoPrevia=view.stagingSha256 if view.state != "RECEBIDO" else None,
-        correlationId=correlation,
+        loteId=view.lotId, correlationId=correlation,
     )
 
 
@@ -451,6 +457,7 @@ PROMOTION_ERRORS: dict[str, tuple[int, str]] = {
     "DRAFT_ALREADY_PROMOTED": (409, "IMPORTACAO_JA_CONFIRMADA"),
     "RAW_ALREADY_PROMOTED": (409, "BRUTO_JA_PROMOVIDO"),
     "PREVIEW_STALE": (409, "PREVIA_DESATUALIZADA"),
+    "COMPANY_CODE_CHANGED": (409, "CODIGO_SAP_ALTERADO"),
     "BASE_STALE": (409, "BASE_DESATUALIZADA"),
     "COMPLEMENT_OVERLAP": (409, "SOBREPOSICAO_COMPLEMENTO"),
     "COMPLEMENT_WITHOUT_BASE": (422, "COMPLEMENTO_SEM_BASE"),
@@ -569,8 +576,6 @@ async def confirmar(
     view = await _view(request, store, import_id, environment, base_cnpj)
     if isinstance(view, JSONResponse):
         return view
-    if view.layoutVersion == LAYOUT_NFE:
-        return error_response(request, 422, "CONFIRMACAO_INDISPONIVEL")
     rejection = _precheck(view, body)
     if rejection is not None:
         return error_response(request, *rejection)

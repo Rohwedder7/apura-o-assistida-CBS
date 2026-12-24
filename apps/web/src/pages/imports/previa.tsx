@@ -8,11 +8,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatRaiz } from "@/lib/acessos";
 import { formatDateTime } from "@/lib/format";
 import {
-  ERROS_POR_PAGINA, formatPeriodo, LAYOUT_NFE, LEITURA_POLL, lerErros, lerPrevia, type LinhaAmostra, localDoErro, OPERACAO_LABEL,
+  ERROS_POR_PAGINA, formatPeriodo, LAYOUT_NFE, LEITURA_POLL, lerErros, lerPrevia, type LinhaAmostra, localDoErro, type LoteSap, OPERACAO_LABEL,
   type Previa, totaisDaPrevia,
 } from "@/lib/importacao-sap";
 import { formatMoney } from "@/lib/money";
 import { useResource } from "@/lib/use-resource";
+import { ConfirmarLote, LoteGravado } from "./confirmacao";
 
 const SITUACAO: Record<Previa["situacao"], { label: string; tone: BadgeTone; icon: typeof CircleDot }> = {
   PROCESSANDO: { label: "Processando", tone: "info", icon: CircleDot },
@@ -26,6 +27,7 @@ const plural = (quantidade: number, um: string, varios: string) => `${quantidade
 export function PreviaImportacao({ raiz, importId, focar }: { raiz: string; importId: string; focar: boolean }) {
   const previa = useResource((signal) => lerPrevia(raiz, importId, signal), []);
   const [consultas, setConsultas] = useState(0);
+  const [gravado, setGravado] = useState<LoteSap>();
   const { data, error, loading, retry } = previa;
   const processando = data?.situacao === "PROCESSANDO";
   const pausado = processando && consultas >= LEITURA_POLL.maxAttempts;
@@ -44,6 +46,7 @@ export function PreviaImportacao({ raiz, importId, focar }: { raiz: string; impo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const loteId = gravado?.loteId ?? data?.loteId ?? undefined;
   const situacao = data && SITUACAO[data.situacao];
   const Icon = situacao?.icon;
   return <div ref={area} className="grid grid-cols-[minmax(0,1fr)] gap-5">
@@ -53,19 +56,21 @@ export function PreviaImportacao({ raiz, importId, focar }: { raiz: string; impo
       {!data && !error && <LoadingState label="Carregando a prévia" />}
       {error && <ErrorState title="Não foi possível carregar a prévia" error={error} onRetry={retry} className={data && "mb-4"} />}
       <div aria-live="polite">{data && (data.layout.versao === LAYOUT_NFE
-        ? <Desfecho previa={data} pausado={pausado} onContinuar={() => { setConsultas(0); retry(); }} />
+        ? <Desfecho previa={data} confirmado={loteId !== undefined} pausado={pausado} onContinuar={() => { setConsultas(0); retry(); }} />
         : <EmptyState live={false} title="Importação de outro modelo">Este envio não usou o arquivo modelo desta tela, por isso a prévia não aparece aqui.</EmptyState>)}</div>
       {data?.contagens && data.layout.versao === LAYOUT_NFE && <Contagens contagens={data.contagens} />}
     </Panel>
     {data?.contagens && data.layout.versao === LAYOUT_NFE && <>
       {data.contagens.inconsistencias > 0 && <Erros raiz={raiz} importId={importId} total={data.contagens.inconsistencias} />}
       {data.totais.length > 0 && <Totais previa={data} />}
+      {loteId ? <LoteGravado raiz={raiz} loteId={loteId} gravado={gravado} />
+        : data.podeConfirmar && <ConfirmarLote key={data.versaoPrevia} raiz={raiz} previa={data} onConfirmado={setGravado} onRecarregar={retry} />}
       {data.amostra.length > 0 && <Amostra linhas={data.amostra} total={data.contagens.linhas} />}
     </>}
   </div>;
 }
 
-function Desfecho({ previa, pausado, onContinuar }: { previa: Previa; pausado: boolean; onContinuar(): void }) {
+function Desfecho({ previa, confirmado, pausado, onContinuar }: { previa: Previa; confirmado: boolean; pausado: boolean; onContinuar(): void }) {
   if (previa.situacao === "PROCESSANDO") return pausado
     ? <Alert tone="warning">
       <p className="m-0">A leitura está demorando mais que o normal e a tela parou de consultar. O arquivo continua na fila.</p>
@@ -78,7 +83,7 @@ function Desfecho({ previa, pausado, onContinuar }: { previa: Previa; pausado: b
   </Alert>;
   return <Alert tone="success">
     <p className="m-0">O arquivo não tem erros.</p>
-    <p className="mt-1 mb-0 font-normal">Confirmar o lote por esta tela ainda não está disponível. Por isso o arquivo não entra na conciliação.</p>
+    <p className="mt-1 mb-0 font-normal">{confirmado ? "Ele já foi confirmado e gravado." : "Nada foi gravado ainda. Confira os totais e confirme o lote abaixo."}</p>
   </Alert>;
 }
 

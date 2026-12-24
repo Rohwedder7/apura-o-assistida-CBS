@@ -30,6 +30,7 @@ from cbs.sap_drafts import (
     SapRowPage,
     StagingAck,
 )
+from cbs.sap_import import NFE_ROW_FIELDS
 
 # Mesmo bodyLimit das rotas de staging no Fastify (apps/persistence/src/sapDrafts.ts): acima disso a resposta é 413.
 STAGING_BODY_LIMIT = 2 * 1024 * 1024
@@ -106,7 +107,8 @@ class FakeSapStore(Persistence):
     def _view(self, draft: dict[str, Any]) -> SapDraftOut:
         job = self.sap_jobs[draft["jobId"]]
         data = {key: value for key, value in draft.items() if key != "identity"}
-        return SapDraftOut.model_validate({**data, "job": job})
+        lot_id = next((lot["id"] for lot in self.lots if lot["draftId"] == draft["id"]), None)
+        return SapDraftOut.model_validate({**data, "job": job, "lotId": lot_id})
 
     async def get_sap_draft(self, draft_id, environment, base_cnpj, correlation_id=None) -> SapDraftOut:
         self._maybe_fail("get")
@@ -287,6 +289,10 @@ class FakeSapStore(Persistence):
             raise Conflict("DRAFT_NOT_VALIDATED")
         if draft["stagingSha256"] != body.stagingSha256:
             raise Conflict("PREVIEW_STALE")
+        # SPEC 03C F4: o código copiado no envio ainda precisa ser o da raiz (sapLots.ts confere sob FOR SHARE).
+        if draft["layoutVersion"] == "sap-nfe-1" and (
+                self.codigos_sap.get(body.baseCnpj) != draft["options"]["codigoEmpresa"]):
+            raise Conflict("COMPANY_CODE_CHANGED")
         declared = {(t.pa, t.metric): (f"{Decimal(t.amount):.2f}", t.rows) for t in body.controls.totals}
         stored = {(t["pa"], t["metric"]): (f"{Decimal(t['amount']):.2f}", t["rows"]) for t in draft["totals"]}
         if body.controls.rows != draft["acceptedCount"] or declared != stored:
@@ -330,8 +336,9 @@ class FakeSapStore(Persistence):
                          "verified": False},
         }
         self.lots.append(lot)
-        self.lot_facts[lot_id] = [{key: row[key] for key in (
-            "ordinal", "sheet", "line", "cnpjBase", "pa", "documentKey", "metric", "amount")} for row in apt]
+        self.lot_facts[lot_id] = [{key: row.get(key) for key in (
+            "ordinal", "sheet", "line", "cnpjBase", "pa", "documentKey", "metric", "amount", *NFE_ROW_FIELDS)}
+            for row in apt]
         return SapLotRegistration.model_validate({**self._lot_out(lot).model_dump(), "created": True})
 
     def register_legacy_sap(self, environment: str, base_cnpj: str, layout: str, sha256: str) -> dict[str, Any]:
