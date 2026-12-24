@@ -18,6 +18,7 @@ import { registerRfbReadRoutes } from "./rfbReads.js";
 import { registerRfbSnapshotRoutes } from "./rfbSnapshot.js";
 import { registerRfbSupplierLinkRoutes } from "./rfbSupplierLinks.js";
 import { registerRfbTokenRoutes } from "./rfbToken.js";
+import { registerSapCompanyCodeRoutes, sapCodesByRoot } from "./sapCompanyCodes.js";
 import { registerSapDraftRoutes } from "./sapDrafts.js";
 import { registerSapLotRoutes } from "./sapLots.js";
 import { DEFAULT_QUOTA, type QuotaOptions, registerSyncRoutes } from "./syncs.js";
@@ -138,12 +139,17 @@ export function registerRoutes(
   );
 
   server.get(`${base}/companies`, async () => {
-    const companies = await prisma.company.findMany({
-      orderBy: { legalName: "asc" },
-      select: { id: true, cnpj: true, legalName: true, createdAt: true, _count: { select: { apiKeys: { where: { revokedAt: null } } } } },
-    });
+    const [companies, sapCodes] = await Promise.all([
+      prisma.company.findMany({
+        orderBy: { legalName: "asc" },
+        select: { id: true, cnpj: true, legalName: true, createdAt: true, _count: { select: { apiKeys: { where: { revokedAt: null } } } } },
+      }),
+      sapCodesByRoot(prisma),
+    ]);
     return {
-      companies: companies.map(({ _count, ...company }) => ({ ...company, activeKeys: _count.apiKeys })),
+      companies: companies.map(({ _count, ...company }) => ({
+        ...company, activeKeys: _count.apiKeys, sapCode: sapCodes.get(company.cnpj.slice(0, 8)) ?? null,
+      })),
     };
   });
 
@@ -169,7 +175,9 @@ export function registerRoutes(
         const company = await prisma.$transaction(async (tx) => {
           const created = await tx.company.create({ data, select: { id: true, cnpj: true, legalName: true, createdAt: true } });
           if (grantToUserId) await grantOnCreate(tx, grantToUserId, created.cnpj, correlationId);
-          return created;
+          // SPEC 03C F2: filial nova de raiz com código SAP já nasce com ele.
+          const sap = await tx.sapCompanyCode.findUnique({ where: { baseCnpj: created.cnpj.slice(0, 8) }, select: { code: true } });
+          return { ...created, sapCode: sap?.code ?? null };
         });
         return reply.code(201).send({ ...company, activeKeys: 0 });
       } catch (error) {
@@ -208,6 +216,7 @@ export function registerRoutes(
   );
 
   registerAccessRoutes(server, prisma);
+  registerSapCompanyCodeRoutes(server, prisma);
   registerBatchRoutes(server, prisma);
   registerCoverageRoutes(server, prisma);
   registerJobRoutes(server, prisma);

@@ -478,3 +478,68 @@ def test_cookie_secure_por_variavel_e_host(ambiente, monkeypatch, valor, host, s
     assert resposta.status_code == 200, resposta.text
     cookie = resposta.headers["set-cookie"].lower()
     assert ("; secure" in cookie) is secure, cookie
+
+
+# ---- SPEC 03C F2: código SAP por raiz (ADMIN com OPERACAO; vale para matriz e filiais) ----
+
+def _codigo(http, company_id, code):
+    return http.call("PUT", f"/api/companies/{company_id}/sap-code", json={"code": code})
+
+
+def _filial_de_a(ambiente) -> str:
+    company_id = str(uuid.uuid4())
+    ambiente["store"].companies[company_id] = {"id": company_id, "cnpj": RAIZ_A + "000200", "legalName": "Filial A",
+                                               "createdAt": "2026-12-24T00:00:00Z"}
+    return company_id
+
+
+def test_codigo_sap_preserva_zeros_normaliza_e_vale_para_a_filial(ambiente):
+    admin, matriz, filial = ambiente["admin"], ambiente["empresas"][RAIZ_A], _filial_de_a(ambiente)
+    assert {e["sapCode"] for e in admin.call("GET", "/api/companies").json()} == {None}
+    gravado = _codigo(admin, matriz, "0001")
+    assert gravado.status_code == 200, gravado.text
+    assert gravado.json() == {"baseCnpj": RAIZ_A, "sapCode": "0001"}
+    assert {e["id"]: e["sapCode"] for e in admin.call("GET", "/api/companies").json()} == {matriz: "0001", filial: "0001"}
+    # Alterar pela filial muda a raiz inteira; minúsculas e espaços nas pontas são normalizados.
+    assert _codigo(admin, filial, " 0a1b ").json()["sapCode"] == "0A1B"
+    assert {e["sapCode"] for e in admin.call("GET", "/api/companies").json()} == {"0A1B"}
+
+
+@pytest.mark.parametrize("code", ["", "1", "001", "00001", "00 1", "00-1", "ßab", "١٢٣٤", "0001\n0", 1, 1000, None])
+def test_codigo_sap_invalido_e_422_sem_gravar_nem_ecoar(ambiente, code):
+    resposta = _codigo(ambiente["admin"], ambiente["empresas"][RAIZ_A], code)
+    assert resposta.status_code == 422, resposta.text
+    assert set(resposta.json()["fields"]) == {"code"}
+    assert ambiente["store"].codigos_sap == {}
+
+
+def test_codigo_sap_de_outra_raiz_e_409_sem_dizer_de_quem(ambiente):
+    store, admin = ambiente["store"], ambiente["admin"]
+    store.codigos_sap = {RAIZ_B: "0002", RAIZ_A: "0001"}
+    resposta = _codigo(admin, ambiente["empresas"][RAIZ_A], "0002")
+    assert resposta.status_code == 409
+    assert set(resposta.json()) == {"detail"}
+    for segredo in (RAIZ_B, "22.333.444", "Sintética B", ambiente["empresas"][RAIZ_B]):
+        assert segredo not in resposta.text
+    assert store.codigos_sap == {RAIZ_B: "0002", RAIZ_A: "0001"}
+    # A listagem não traz a raiz sem vínculo nem o código dela.
+    assert "0002" not in admin.call("GET", "/api/companies").text
+
+
+def test_codigo_sap_perfis_e_escopo(ambiente):
+    store, empresas = ambiente["store"], ambiente["empresas"]
+    anonimo, admin = Client(), ambiente["admin"]
+    operador, _ = usuario(ambiente, "op-sap@exemplo.test", {RAIZ_A: "OPERACAO"})
+    leitora, _ = usuario(ambiente, "adm-leitura@exemplo.test", {RAIZ_A: "LEITURA"}, role="ADMIN")
+    store.espiando = True
+    assert _codigo(anonimo, empresas[RAIZ_A], "0001").status_code == 401
+    assert _codigo(operador, empresas[RAIZ_A], "0001").status_code == 403, "OPERADOR não altera nem com OPERACAO"
+    somente = _codigo(leitora, empresas[RAIZ_A], "0001")
+    assert (somente.status_code, somente.json()) == (403, {"detail": "Seu acesso a esta empresa é somente leitura"})
+    fora, fantasma = _codigo(admin, empresas[RAIZ_B], "0001"), _codigo(admin, uuid.uuid4(), "0001")
+    assert (fora.status_code, fora.json()) == (404, {"detail": "Empresa não encontrada"})
+    assert (fantasma.status_code, fantasma.json()) == (404, fora.json())
+    assert store.dados == [] and store.codigos_sap == {}
+    # Quem só lê continua vendo o código da empresa vinculada.
+    store.codigos_sap[RAIZ_A] = "0001"
+    assert [e["sapCode"] for e in operador.call("GET", "/api/companies").json()] == ["0001"]

@@ -560,3 +560,11 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Resultados desta execução: vermelhos antes (coleta Python; web 2); pytest 1954; persistência 405; web 308 e build; `verify.py` e os dois gates aprovados; `cbs-smoke-03c` (porta 18110, removido) com 401/200 pelo nginx e arquivo do navegador idêntico ao do `curl`; Chromium headless em 320/390/768/1440 sem rolagem horizontal, console limpo, rede só na origem. `test:db` não executado (sem banco na fatia). Falta abrir o modelo no Excel real.
 - Armadilha: os exemplos do modelo precisam de CNPJ com DV inválido; o final 00 pode ser um DV válido (o teste confere).
 - Próxima ação: F2 (código SAP por empresa). Importar ainda não concilia (04A-2b e 04B depois).
+
+## SPEC 03C · código SAP por empresa, F2 (2026-12-24)
+
+- Entrega ([SPEC-03C](../specs/SPEC-03C-importacao-sap-modelo.md), [ADR 021](../decisions/021-layout-sap-nfe.md) D3): tabela `SapCompanyCode` (migration `202612240001`, `rollback-0022.sql`), `PUT /api/companies/{company_id}/sap-code` (`ADMIN_ESCOPO`), `sapCode` na listagem e na tela Empresas. O código é da raiz: matriz e filiais mudam juntas. Trocar vale só para importações futuras.
+- Resultados desta execução: vermelhos antes (pytest 15, validação 1, banco 5, módulo ausente na web); pytest 1969; persistência 406; web 313 e build; `test:db` 355/355 em `cbs-test` (removido); `verify.py` e os dois gates aprovados; smoke em `cbs-smoke-03cf2` (removido) com 200/401/403/409/422; tela em 320/390/768/1440 com Chromium headless e três perfis.
+- Armadilhas: migration nova exige `rollback-00NN` antes dos anteriores em todos os testes de rollback e o nome no inventário de `migration.db.test.mjs`; `upper()` transforma "ß" em "SS", então o formato é conferido antes.
+- Pendências: autor e valor anterior da troca não são auditados (CHECK de `AccessAudit.acao` exige migration); não há como apagar um código. O `cbs-local` ainda não recebeu a migration.
+- Próxima ação: F3 (envio e prévia), decidindo o rascunho não confirmado quando o código muda.

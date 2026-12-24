@@ -249,6 +249,10 @@ class Persistence:
             body["grantToUserId"] = grant_to_user_id
         return await self._call("POST", "/companies", body)
 
+    async def set_sap_code(self, company_id: str, code: str) -> dict[str, Any]:
+        """SPEC 03C F2: código SAP da RAIZ da empresa. Conflict("SAP_CODE_EXISTS") = código de outra raiz."""
+        return await self._call("PUT", f"/companies/{UUID(company_id)}/sap-code", {"code": code})
+
     # ---- Acesso por empresa (SPEC 06A, ADR 020) ----
 
     async def list_access(self) -> dict[str, Any]:

@@ -725,6 +725,15 @@ model Company {
   rfbCredentials RfbCredential[]
 }
 
+/// SPEC 03C F2 (ADR 021 D3): código SAP de 4 caracteres por raiz do CNPJ (matriz), válido para as filiais. Texto: zeros à
+/// esquerda contam. CHECKs de formato na migration 202612240001. Lotes já gravados não guardam nem relêem este código.
+model SapCompanyCode {
+  code      String   @id @db.VarChar(4)
+  baseCnpj  String   @unique @db.VarChar(8)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+}
+
 model CompanyApiKey {
   id               String    @id @default(uuid()) @db.Uuid
   companyId        String    @db.Uuid

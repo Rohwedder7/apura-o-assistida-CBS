@@ -99,6 +99,7 @@ POLICY: dict[tuple[str, str], Politica] = {
     # ---- ADMIN + escopo
     ("GET", "/api/companies/{company_id}/api-keys"): "ADMIN_ESCOPO",
     ("DELETE", "/api/companies/{company_id}/api-keys/{key_id}"): "ADMIN_ESCOPO",
+    ("PUT", "/api/companies/{company_id}/sap-code"): "ADMIN_ESCOPO",  # SPEC 03C F2: exige OPERACAO na raiz
     ("GET", f"{V1}/rfb/empresas/{{company_id}}/credenciais/{{ambiente}}"): "ADMIN_ESCOPO",
     ("PUT", f"{V1}/rfb/empresas/{{company_id}}/credenciais/{{ambiente}}"): "ADMIN_ESCOPO",
     ("DELETE", f"{V1}/rfb/empresas/{{company_id}}/credenciais/{{ambiente}}"): "ADMIN_ESCOPO",

@@ -1,4 +1,5 @@
-"""Cadastro de empresas e consulta/revogação das chaves de API legadas (SPEC 06D: sem cadastro novo)."""
+"""Cadastro de empresas, código SAP por raiz (SPEC 03C F2) e chaves de API legadas (só consulta e revogação, SPEC 06D)."""
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -42,6 +43,25 @@ class CompanyOut(BaseModel):
     legalName: str
     createdAt: datetime
     activeKeys: int
+    sapCode: str | None = None  # SPEC 03C F2: da raiz; igual na matriz e nas filiais
+
+
+class SapCodeIn(BaseModel):
+    code: str
+
+    @field_validator("code")
+    @classmethod
+    def check_code(cls, value: str) -> str:
+        # O formato é conferido antes de `upper()`: "ß" viraria "SS".
+        value = value.strip()
+        if not re.fullmatch(r"[0-9A-Za-z]{4}", value):
+            raise ValueError("Informe os 4 caracteres do código, só letras e números")
+        return value.upper()
+
+
+class SapCodeOut(BaseModel):
+    baseCnpj: str
+    sapCode: str
 
 
 class ApiKeyOut(BaseModel):
@@ -69,6 +89,17 @@ async def create_company(body: CompanyIn, admin: AdminUser, store: Store):
         return await store.create_company(body.cnpj, body.legalName, grant_to_user_id=admin.id)
     except Conflict as error:
         raise HTTPException(409, "Já existe uma empresa com este CNPJ") from error
+
+
+@router.put("/{company_id}/sap-code", response_model=SapCodeOut)
+async def set_sap_code(company_id: UUID, body: SapCodeIn, _admin: AdminUser, store: Store):
+    """SPEC 03C F2: um código por raiz, válido para matriz e filiais. A política central já exigiu ADMIN com OPERACAO."""
+    try:
+        return await store.set_sap_code(str(company_id), body.code)
+    except Conflict as error:
+        raise HTTPException(409, "Este código SAP já está em uso. Confira o código da empresa no SAP") from error
+    except NotFound as error:
+        raise HTTPException(404, "Empresa não encontrada") from error
 
 
 @router.get("/{company_id}/api-keys", response_model=list[ApiKeyOut])

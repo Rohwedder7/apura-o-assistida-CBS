@@ -120,6 +120,8 @@ export type Acessos = z.infer<typeof acessosSchema>;
 
 export const companySchema = z.object({
   id: z.string(), cnpj: z.string(), legalName: z.string(), createdAt: z.string(), activeKeys: z.number().int(),
+  /** SPEC 03C F2: código SAP da raiz (texto, zeros à esquerda contam); igual na matriz e nas filiais. */
+  sapCode: z.string().nullable().default(null),
 });
 export type Company = z.infer<typeof companySchema>;
 

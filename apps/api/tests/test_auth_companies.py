@@ -35,6 +35,7 @@ class FakeStore(Persistence):
         self.companies: dict[str, dict[str, Any]] = {}
         self.keys: dict[str, dict[str, Any]] = {}
         self.secrets: dict[str, str] = {}
+        self.codigos_sap: dict[str, str] = {}  # raiz -> código (SPEC 03C F2)
         self.down = False
 
     def _check(self) -> None:
@@ -84,8 +85,18 @@ class FakeStore(Persistence):
         self.sessions.pop(token_hash, None)
 
     async def list_companies(self):
-        return [{**c, "activeKeys": sum(1 for k in self.keys.values() if k["companyId"] == c["id"] and not k["revokedAt"])}
+        return [{**c, "activeKeys": sum(1 for k in self.keys.values() if k["companyId"] == c["id"] and not k["revokedAt"]),
+                 "sapCode": self.codigos_sap.get(c["cnpj"][:8])}
                 for c in self.companies.values()]
+
+    async def set_sap_code(self, company_id, code):
+        if company_id not in self.companies:
+            raise NotFound()
+        raiz = self.companies[company_id]["cnpj"][:8]
+        if any(valor == code and outra != raiz for outra, valor in self.codigos_sap.items()):
+            raise Conflict("SAP_CODE_EXISTS")
+        self.codigos_sap[raiz] = code
+        return {"baseCnpj": raiz, "sapCode": code}
 
     async def create_company(self, cnpj, legal_name, grant_to_user_id=None):
         if any(c["cnpj"] == cnpj for c in self.companies.values()):
@@ -94,7 +105,7 @@ class FakeStore(Persistence):
         self.companies[company["id"]] = company
         if grant_to_user_id is not None:
             self.vinculos.setdefault(grant_to_user_id, {}).setdefault(cnpj[:8], "OPERACAO")
-        return {**company, "activeKeys": 0}
+        return {**company, "activeKeys": 0, "sapCode": self.codigos_sap.get(cnpj[:8])}
 
     # ---- SPEC 06A: vínculos e trilha (mesma semântica do serviço: raiz sem empresa = 422, usuário inexistente = 404)
 

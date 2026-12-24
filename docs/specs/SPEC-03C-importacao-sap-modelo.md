@@ -21,12 +21,16 @@ Aba **NFe**, cabeçalho na linha 1, nesta ordem: `Empresa | Período | Número N
 
 `GET /api/v1/importacoes/modelo` devolve o XLSX (política `SESSAO`, `no-store`, igual para todos), com a aba NFe só com o cabeçalho e a aba **Instruções** com formatos, regras e exemplos fictícios.
 
+## Contrato do código SAP (F2)
+
+`PUT /api/companies/{company_id}/sap-code` com `{"code": "0001"}` grava o código da **raiz** da empresa e responde `{baseCnpj, sapCode}`. Texto de 4 letras ou números, normalizado para maiúsculas; zeros à esquerda contam e número em JSON é recusado. Política `ADMIN_ESCOPO`: 401 sem sessão; 403 para OPERADOR (mesmo com Operação) e para ADMIN com vínculo de Leitura; 404 "Empresa não encontrada" para ADMIN sem vínculo, igual ao inexistente; 422 de formato; 409 se o código já é de outra raiz, sem dizer qual. `GET /api/companies` traz `sapCode` (ou `null`), igual na matriz e nas filiais, só das raízes vinculadas.
+
 ## Fatias
 
 | Fatia | Conteúdo | Situação |
 | --- | --- | --- |
 | F1 | Rota do modelo, página `/importacoes`, item de navegação, download | Implementada |
-| F2 | `SapCompanyCode(code VARCHAR(4) PK, baseCnpj UNIQUE)`, `PUT /api/companies/{id}/sap-code`, campo na tela de empresas | Pendente |
+| F2 | `SapCompanyCode(code VARCHAR(4) PK, baseCnpj UNIQUE)`, `PUT /api/companies/{id}/sap-code`, campo na tela de empresas | Implementada |
 | F3 | Envio com layout `sap-nfe-1` (demo, sem mapeamento, aba NFe), prévia e erros na tela | Pendente |
 | F4 | Confirmação pela tela | Pendente |
 
@@ -41,7 +45,7 @@ Aba **NFe**, cabeçalho na linha 1, nesta ordem: `Empresa | Período | Número N
 - [x] F1: o modelo reaberto tem as 8 colunas em ordem, em formato texto e sem linha de dados, e passa no `detect_format` e no leitor do worker. *`test_sap_modelo.py`.*
 - [x] F1: sem sessão = 401; qualquer sessão baixa; a rota está na política central. *`test_sap_modelo.py`, `test_acesso_empresa.py`.*
 - [x] F1: `/importacoes` aparece na navegação dos dois perfis, baixa o arquivo pela mesma origem e avisa que o envio não existe e que só dados fictícios são permitidos. *`importacao-sap-03c.test.ts`, inspeção em 320/390/768/1440.*
-- [ ] F2: um código por raiz e uma raiz por código; só ADMIN altera.
+- [x] F2: um código por raiz e uma raiz por código, inclusive em concorrência; só ADMIN com vínculo de Operação altera; a listagem não traz código de raiz sem vínculo. *`sapCode.db.test.mjs`, `migration.db.test.mjs`, `test_acesso_empresa.py`, `codigo-sap-03c.test.ts`, inspeção em 320/390/768/1440.*
 - [ ] F3: cada regra bloqueante tem teste com aba, linha e coluna; a mensagem não revela código de outra empresa; o golden do `sap-sint-1` não muda.
 - [ ] F4: a confirmação exige escolha de modo e abrangência e mostra Saída e Entrada sem somá-las.
 
@@ -52,4 +56,6 @@ Conciliar o lote importado (04A-2b e [04B](SPEC-04B-creditos.md)), ambiente real
 ## Andamento (para retomada)
 
 - **F1 (2026-12-24).** Vermelho antes: coleta de `test_sap_modelo.py` (módulo ausente) e 2 falhas na web (módulo ausente e lista de navegação). Resultados no [STATE](../memory/STATE.md). Smoke em projeto Docker descartável (`cbs-smoke-03c`, removido): 401 sem sessão, 200 pelo nginx e arquivo baixado pelo navegador com o mesmo sha256 do obtido por `curl`.
-- **Próxima ação.** F2.
+- **F2 (2026-12-24).** Migration `202612240001_codigo_sap_empresa` (aditiva, `Company` intacta) e `rollback-0022.sql`, que aborta se houver código cadastrado. Vermelho antes: 15 testes na API, 1 na validação da persistência, 5 contra PostgreSQL e o módulo ausente na web. Smoke em projeto Docker descartável (`cbs-smoke-03cf2`, removido). Resultados no [STATE](../memory/STATE.md).
+- **Pendências da F2.** Quem alterou o código e o valor anterior não ficam registrados: o CHECK de `AccessAudit.acao` não admite ação nova sem outra migration. Não há como apagar um código pela tela, só trocar.
+- **Próxima ação.** F3. Decidir nela o que acontece com um rascunho ainda não confirmado quando o código da empresa muda entre o envio e a confirmação.
