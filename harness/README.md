@@ -6,7 +6,7 @@
 | Regras do projeto | [Instruções Copilot](../.github/copilot-instructions.md), [regras gerais](../AGENTS.md), [regras por caminho](../.github/instructions) |
 | Skills compartilhadas | [Memória e coordenação](../.github/skills/megabrain-cbs/SKILL.md), [implementação](../.github/skills/superpoder-entrega/SKILL.md), [UI/UX](../.github/skills/figma-ui/SKILL.md), [Receita](../.github/skills/receita-cbs/SKILL.md), [conciliação](../.github/skills/conciliacao-cbs/SKILL.md), [Prisma](../.github/skills/prisma-postgres/SKILL.md), [revisão](../.github/skills/revisao-segura/SKILL.md) |
 | Hooks | [Registro JSON do Copilot](../.github/hooks/cbs.json), [implementação Node](hook.mjs), [política compartilhada](policy.mjs), [testes da política](test_policy.mjs), [testes Copilot](test_hooks.mjs), [testes Claude](test_claude_hooks.mjs) |
-| Gates | [Executor](gate.py), [preflight](verify.py) e [testes do preflight](test_verify.py), [links locais](check_docs.py) e [testes](test_check_docs.py), [registro de aceite](check_acceptance.py) e [testes](test_check_acceptance.py), [estado atual](check_state.py) e [testes](test_check_state.py), [varredura de segredos](scan_secrets.py), [testes de segurança](test_security.py), [contrato dos gates](test_gate.py), [modelo de ameaças](../THREAT-MODEL.md) com [verificador](check_threat_model.py) e [testes](test_check_threat_model.py) |
+| Gates | [Executor](gate.py), [preflight](verify.py) e [testes do preflight](test_verify.py), [links locais](check_docs.py) e [testes](test_check_docs.py), [registro de aceite](check_acceptance.py) e [testes](test_check_acceptance.py), [estado atual](check_state.py) e [testes](test_check_state.py), fronteiras da [API](check_boundaries.py) e da [web e persistência](check_boundaries.mjs) com testes em [Python](test_check_boundaries.py) e [Node](test_check_boundaries.mjs), [varredura de segredos](scan_secrets.py), [testes de segurança](test_security.py), [contrato dos gates](test_gate.py), [modelo de ameaças](../THREAT-MODEL.md) com [verificador](check_threat_model.py) e [testes](test_check_threat_model.py) |
 | Backup e restauração | [Script](backup_restauracao.py) e [testes](test_backup_restauracao.py), [guia](../docs/BACKUP-RESTAURACAO.md) |
 | Especificações | [Índice docs/specs](../docs/specs/README.md), [ordem de implementação](../docs/specs/SPEC.md), [registro dos 21 ATs](../docs/specs/referencias/aceite-registro.json) |
 | Integração | [GitHub Actions](../.github/workflows/ci.yml), [tarefas VS Code](../.vscode/tasks.json), [MCP Context7 no VS Code](../.vscode/mcp.json), [MCP Figma no Claude Code](../.mcp.json) |
@@ -25,7 +25,7 @@
 - **design** (`check_design.py`) exige as 10 seções do DESIGN.md, tokens iguais aos de `index.css` nos dois sentidos (toda cor do CSS documentada; todo token documentado existente e com o mesmo valor), MCPs `shadcn`, `chrome-devtools` e `21st` presentes nos dois arquivos de configuração com pacote `npx` em versão exata (sem `@latest`), cabeçalhos só por variável ou input, `chrome-devtools` com `--isolated` e `--no-usage-statistics`, agentes ligados à skill `frontend-ux-cbs` e Build sem `evaluate_script`, `upload_file` ou `set_logpoints`. Não substitui revisão visual nem inspeção no navegador.
 - **links locais** (`check_docs.py`) resolve links Markdown relativos e caminhos do repositório citados em Markdown da raiz, `docs/`, `harness/`, `contracts/`, perfis e instruções Copilot/Claude, skills locais, wrapper Figma e skills exclusivas do Claude. URLs externas não são consultadas e o conteúdo upstream das skills vendorizadas fica fora, pois é fixado por hash.
 - **registro de aceite** (`check_acceptance.py`) exige os 21 ATs da [matriz](../docs/specs/referencias/aceite-e-operacao.md) no [registro](../docs/specs/referencias/aceite-registro.json), com título e RF iguais. Um AT `implementado` ou `validado` precisa apontar para arquivo de teste existente que cite o ID. Com todos `pendente`, o resultado é informativo e não indica cobertura de aceite.
-- **qualidade** executa o preflight e os testes da harness (preflight, links, aceite, skills, contrato dos gates, política e hooks), aplica Ruff, executa os testes FastAPI (`apps/api/tests`), valida schema e geração Prisma, compila o serviço TypeScript e faz typecheck e build web. Não há testes end-to-end de navegador nem testes contra PostgreSQL real nesse gate.
+- **qualidade** executa o preflight e os testes da harness (preflight, links, aceite, skills, contrato dos gates, política e hooks), aplica Ruff, executa os testes FastAPI (`apps/api/tests`), valida schema e geração Prisma, confere [fronteiras e ciclos de importação](#fronteiras-e-ciclos-de-importação), compila o serviço TypeScript e faz typecheck e build web. Não há testes end-to-end de navegador nem testes contra PostgreSQL real nesse gate.
 - **seguranca** testa o scanner, detecta nomes de arquivos reservados e alguns formatos conhecidos de segredos em código, confere o modelo de ameaças, aplica regras de segurança Ruff ao backend, executa os testes de API dos controles obrigatórios e audita dependências com uv e npm. O npm reprova achados altos/críticos. Em repositório Git, o scanner considera os arquivos rastreados e os arquivos novos visíveis ao Git. Em uma pasta extraída, percorre os arquivos locais exceto saídas de build e dependências. Nesse modo, um `.env` local é apontado pelo nome.
 - **modelo de ameaças** (`check_threat_model.py`) confere o [THREAT-MODEL.md](../THREAT-MODEL.md): oito seções, IDs, estados, se cada SPEC, ADR e decisão citada existe e se cada evidência aponta para um teste existente e ativo. Com `--run-tests`, executa os testes de API fixados em `REQUIRED_CONTROLS` e exige ao menos um caso aprovado e nenhum pulado por teste. Detalhes [abaixo](#modelo-de-ameaças-no-gate-de-segurança).
 - **docker** roda no GitHub Actions após os dois gates. Aplica a migration e exercita a página e endpoints via Compose. O workflow tem permissão de leitura de conteúdo. Para impedir merge quando algum gate falhar, configure um ruleset na branch e exija os checks **CBS / qualidade**, **CBS / seguranca** e **CBS / docker** depois da primeira execução.
@@ -80,7 +80,31 @@ Etapas de `seguranca`, na ordem: `test_security.py`, `scan_secrets.py`, `test_ch
 
 **Orientação e gate.** Nos dois clientes, `state.mjs` lê o bloco no início da sessão e após cada escrita e devolve só IDs e frases fixas, sem escopo nem motivo. É orientação: não nega ferramenta nem impede encerrar. Bloco inválido gera aviso no hook; quem reprova é o preflight, em `qualidade`. Falha em `state.mjs` não afeta o `PreToolUse`.
 
-**Limites.** Bloco desatualizado orienta errado. Mudança sem tarefa registrada só gera aviso; o controle fica para H1.4. No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
+**Limites.** Bloco desatualizado orienta errado. Mudança sem tarefa registrada só gera aviso; o controle fica para H1.4C. No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
+
+## Fronteiras e ciclos de importação
+
+`check_boundaries.py` analisa `apps/api/cbs` com `ast`; `check_boundaries.mjs` analisa `apps/web/src` e `apps/persistence/src` com o TypeScript instalado e o `tsconfig.json` de cada um. Rodam em `qualidade`, depois de `check:persistence`.
+
+| Onde | Regra | Fonte |
+| --- | --- | --- |
+| API | Sem driver de banco ou ORM | ADR 001 e ADR 009 |
+| API | `cbs.rfb` e `cbs.rfb_download` só em `worker`, `rfb_simulator` e `rfb`; `rfb_credenciais` usa só `OAUTH_ERRORS` | SPEC 06D |
+| Web | Sem Prisma, `pg` ou import de fora de `src` | AGENTS.md |
+| Web | `fetch` só com texto ou template que comece em `/api`; sem XMLHttpRequest, WebSocket, EventSource ou sendBeacon | AGENTS.md e SPEC 06D |
+| Persistência | Sem cliente HTTP, `fetch` ou import de fora de `src` | SPEC 06D e ADR 016 |
+| Todas | Sem ciclo novo, import interno sem destino, import dinâmico sem alvo literal, extensão não analisada, app sem regra ou stack vazia | Esta seção |
+
+Contam para ciclo os imports tardios, de tipo, dinâmicos literais e as reexportações. A dívida atual está em `DEBT`, por aresta: 6 na API e 4 na persistência.
+
+| Código | Mensagem | O que fazer |
+| --- | --- | --- |
+| 1 | `Fronteira: ...` | Mover a chamada para o serviço dono |
+| 1 | `Ciclo novo: a -> b` | Extrair o que é comum; não acrescentar em `DEBT` |
+| 1 | `Dívida resolvida: retire a -> b` | Retirar a aresta de `DEBT` |
+| 2 | `Bloqueio técnico: ...` | Rodar `npm ci` ou corrigir o arquivo; não houve verificação |
+
+**Limites.** Só imports diretos são vistos: `import cbs` seguido de `cbs.rfb`, `createRequire` e `import.meta.glob` escapam. HTTP novo na API não é barrado. Na web, `fetch` chamado por alias escapa.
 
 ## Uso na primeira fase
 

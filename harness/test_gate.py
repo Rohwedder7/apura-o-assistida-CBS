@@ -70,6 +70,15 @@ class StageListTests(unittest.TestCase):
     def test_state_tests_are_a_quality_stage(self):
         self.assertIn([PY, "harness/test_check_state.py"], gate.QUALITY)
 
+    def test_boundary_stages_follow_the_prisma_client_generation(self):
+        start = gate.QUALITY.index(["npm", "run", "check:persistence"]) + 1
+        self.assertEqual(gate.QUALITY[start:start + 4], [
+            [PY, "harness/test_check_boundaries.py"],
+            [PY, "harness/check_boundaries.py"],
+            ["node", "--test", "harness/test_check_boundaries.mjs"],
+            ["node", "harness/check_boundaries.mjs"],
+        ])
+
 
 class MainTests(unittest.TestCase):
     """main() em memória: nenhuma etapa real é executada."""

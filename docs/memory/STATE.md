@@ -46,8 +46,26 @@
         "arquivos": ["harness/state.mjs", "harness/claude-hook.mjs", "harness/hook.mjs", "harness/test_claude_hooks.mjs", "harness/test_hooks.mjs", "harness/check_state.py", "harness/test_check_state.py", "harness/README.md"]}
     },
     {
-      "id": "H1.4", "spec": null, "estado": "pendente", "depende_de": ["H1.3", "H1.2B"],
-      "escopo": "Arquitetura, cobertura e checagem de mudança sem tarefa registrada.",
+      "id": "H1.4A", "spec": null, "estado": "concluida", "depende_de": ["H1.3", "H1.2B"],
+      "escopo": "Fronteiras e ciclos de importação.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.4 · Fatia A · fronteiras e ciclos (2026-12-26)"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "a37d29f",
+        "arquivos": ["harness/check_boundaries.py", "harness/test_check_boundaries.py", "harness/check_boundaries.mjs", "harness/test_check_boundaries.mjs", "harness/gate.py", "harness/test_gate.py", "harness/README.md"]}
+    },
+    {
+      "id": "H1.4C", "spec": null, "estado": "pendente", "depende_de": ["H1.4A"],
+      "escopo": "Mudança sem tarefa registrada.",
+      "autorizacao": null,
+      "evidencia": null,
+      "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
+      "pre_requisitos": {}, "referencia": null
+    },
+    {
+      "id": "H1.4B", "spec": null, "estado": "pendente", "depende_de": ["H1.4C"],
+      "escopo": "Cobertura de testes.",
       "autorizacao": null,
       "evidencia": null,
       "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
@@ -686,3 +704,12 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Segurança: com `state.mjs` quebrado e sem STATE.md, o `PreToolUse` dos dois clientes mantém recusas, liberações e códigos de saída.
 - Limites: bloco desatualizado orienta errado; mudança sem tarefa só gera aviso; no `claude` 2.1.81 do terminal os hooks não protegem nem orientam; o hook do Copilot foi testado como processo, não em sessão real.
 - Próxima ação: plano de H1.4, aguardando aprovação do usuário. Próximo teste: módulo da aplicação que importe por fronteira proibida (por exemplo, a API acessando PostgreSQL diretamente) precisa reprovar, e hoje passa.
+
+## Harness H1.4 · Fatia A · fronteiras e ciclos (2026-12-26)
+
+- Entrega: `harness/check_boundaries.py` (API, com `ast`) e `harness/check_boundaries.mjs` (web e persistência, com o TypeScript já instalado), quatro etapas em `qualidade` depois de `check:persistence`. [Regras, fontes e correção](../../harness/README.md). Sem mudança em aplicação, CI ou dependências.
+- Medido no código: API com 58 módulos e 249 arestas; web, 118 e 669; persistência, 31 e 89 (sem `generated`). Nenhuma violação de fronteira.
+- Dívida fechada por aresta: na API, rfb com rfb_simulator, access com sincronizacoes e relatorios com relatorios_saldo (6 arestas); na persistência, jobs com batches e com rfbConfig (4 arestas); web sem ciclo. Aresta nova ou dívida já resolvida reprova.
+- Resultados desta execução: vermelhos antes, com verificadores vazios (Python, 13 testes com 88 falhas contando subtestes; Node, 62 de 64; `test_gate.py`, 1); depois, 13, 64 e 14 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Em cópia do código real, um import de psycopg na API e um `fetch` absoluto na web reprovam. As quatro etapas somam cerca de 2,2 s. `test:db` e `smoke_cofre` não executados.
+- Limites: só import direto; HTTP novo na API não é barrado; `fetch` por alias escapa.
+- Próxima ação: plano de H1.4C, aguardando aprovação do usuário. Próximo teste: mudança em arquivo depois da evidência, sem tarefa em execução, precisa reprovar, e hoje passa.

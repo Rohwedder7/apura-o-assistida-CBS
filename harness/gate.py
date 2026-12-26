@@ -25,6 +25,10 @@ QUALITY = [
     [*UV, "ruff", "check", "apps/api"],
     [*UV, "pytest", "-q", "apps/api/tests"],
     ["npm", "run", "check:persistence"],
+    [PYTHON, "harness/test_check_boundaries.py"],
+    [PYTHON, "harness/check_boundaries.py"],
+    ["node", "--test", "harness/test_check_boundaries.mjs"],
+    ["node", "harness/check_boundaries.mjs"],
     ["npm", "run", "build", "-w", "@cbs/persistence"],
     # Contrato das rotas sem banco (Prisma stub). Os testes com PostgreSQL real ficam em `test:db`.
     ["npm", "run", "test", "-w", "@cbs/persistence"],
