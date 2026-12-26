@@ -43,3 +43,13 @@ O upstream Figma não declara licença no commit fixado. Por isso o repositório
 ## Frontend e UI/UX (2026-12-05)
 
 A camada de design foi adicionada sem criar agentes novos: ver [FRONTEND-HARNESS.md](FRONTEND-HARNESS.md) e [DESIGN.md](../../DESIGN.md).
+
+## Modelo de ameaças (2026-12-25)
+
+O [THREAT-MODEL.md](../../THREAT-MODEL.md) segue o formato publicado pela Cloudflare em [security-audit-skill](https://github.com/cloudflare/security-audit-skill/tree/ff8913ca900023b4b50b7d0db54fb9c321d7d29f), revisão `ff8913ca900023b4b50b7d0db54fb9c321d7d29f`, licença MIT (`Copyright (c) 2025-2026 Cloudflare, Inc.`).
+
+- **Adotado:** nomes e ordem das oito seções, IDs estáveis, marcador de formato e teto de 250 linhas.
+- **Local:** todo o texto, os estados (`vigente`, `proposto`, `lacuna`, `retirado`), a tabela de controles, a lista de obrigatórios e o verificador `harness/check_threat_model.py`.
+- **Conferido em 2026-12-25:** a árvore dessa revisão não tem arquivo NOTICE e o README remete à LICENSE (MIT).
+- **Não verificado:** se a Cloudflare aplica outro termo à documentação; nada nessa revisão indica isso.
+- Nenhum texto, skill, script ou agente externo foi copiado, instalado ou executado. O resultado não é auditoria da Cloudflare nem certificação. O manifesto de `third-party` cobre só skills, por isso a origem fica registrada aqui.

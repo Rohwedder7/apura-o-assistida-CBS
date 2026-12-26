@@ -4,11 +4,21 @@
 
 1. **Delimite o pedido.** Para análise ou planejamento, trabalhe em leitura e pare na etapa solicitada. Confira branch, HEAD, estado do diretório e diff antes de editar. Preserve alterações do usuário.
 2. **Scout.** Localize a fase em `docs/specs/README.md` e os comandos no `README.md`. Leia o contrato, aceite e andamento da SPEC pertinente. Busque em `docs/memory/STATE.md` pela fase ou símbolo e abra apenas os trechos necessários. Confira o código, testes e ADRs afetados. Se houver divergência, diferencie comportamento observado, decisão aprovada e lacuna.
-3. **Planner.** Antes de desenvolver, apresente na conversa o objetivo, escopo, arquivos, sequência, riscos, recuperação e testes para cada critério de aceite. Para ajustes locais, basta um plano curto. Se o usuário pediu aprovação, aguarde-a antes de editar. Para retomar um plano aprovado, confira o que mudou desde a última evidência e planeje apenas o próximo passo pendente.
+3. **Planner.** Antes de desenvolver, apresente na conversa o objetivo, escopo, arquivos, sequência, riscos, recuperação e testes para cada critério de aceite. Para ajustes locais, basta um plano curto. Se o usuário pediu aprovação, aguarde-a antes de editar. A aprovação vale só para a fatia citada; a seguinte precisa de nova. Para retomar um plano aprovado, confira o que mudou desde a última evidência e planeje apenas o próximo passo pendente.
 4. **Build.** Execute uma fatia vertical por vez. Reproduza o defeito ou escreva a regressão aplicável, implemente a menor mudança coerente e rode testes focados a cada iteração. Revise o diff e valide a fatia antes de avançar. Se mudar o contrato aprovado, explique o impacto e reveja o plano.
-5. **Entrega.** Relacione cada aceite à evidência, informe falhas, testes ignorados e pendências. Proponha uma atualização curta de `docs/memory/STATE.md` com a próxima ação. Não atribua resultados históricos à execução atual.
+5. **Entrega.** Relacione cada aceite à evidência, informe falhas, testes ignorados e pendências. Proponha uma atualização curta de `docs/memory/STATE.md` com a próxima ação. O bloco `estado-atual` de `docs/memory/STATE.md` diz a tarefa corrente; o histórico abaixo não a substitui. Proponha a atualização dele; não registre autorização que o usuário não deu. Não atribua resultados históricos à execução atual.
 
 Passe entre agentes apenas objetivo, SPEC e etapa, arquivos e símbolos relevantes, decisões, riscos, aceite e evidências. Reutilize o levantamento da sessão enquanto os arquivos não mudarem. Se faltar um agente, declare a limitação e entregue o contexto para o próximo perfil. Em UI, siga a classificação U0–U3 abaixo. Quando U0 for direto ao Build, ele próprio resume o plano antes de editar.
+
+## Contrato de entrega por agente
+
+| Papel | Entrega obrigatória |
+| --- | --- |
+| Scout | fase e objetivo; fatos com caminho e símbolo; hipóteses; riscos; lacunas; dados necessários; aceite observável |
+| Planner | uma fatia; critérios de aceite; dependências; arquivos e sequência; testes por critério; recuperação; condição de aprovação |
+| Build | regressão que falha antes, ou o motivo de não haver; menor diff; comandos com resultados reais; gates; pendências; recuperação; proposta para o STATE.md |
+
+Declare "nenhum" quando um item não tiver conteúdo. Informe só os agentes efetivamente acionados e não atribua a um agente o trabalho feito pela sessão principal.
 
 ## Arquitetura e segurança
 

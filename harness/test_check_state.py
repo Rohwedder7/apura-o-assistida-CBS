@@ -1,0 +1,241 @@
+"""Regressões do bloco `estado-atual` do STATE.md e da tabela de ordem das SPECs."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+import check_state
+import verify
+
+ROOT = Path(__file__).resolve().parents[1]
+START, END = "<!-- estado-atual:inicio -->", "<!-- estado-atual:fim -->"
+MARK = "valor-sintetico-7731"
+SECTION = "Entrega sintética (2026-12-25)"
+HISTORY = f"## {SECTION}\n\n- Próxima ação: uma.\n\n## Outra entrega (2026-12-24)\n\n- Próxima ação: outra.\n"
+TABLE = {"00": "Início", "01A": "00", "01B": "01A", "02A": "01A, 01B"}
+GAPS = ("05H", "05I")
+
+
+def task(identifier="H1.1", estado="pendente", **changes):
+    return {
+        "id": identifier, "spec": None, "estado": estado, "depende_de": [], "escopo": "Escopo sintético.",
+        "autorizacao": None if estado == "pendente" else "decisão sintética",
+        "evidencia": {"data": "2026-12-25", "secao": SECTION} if estado == "concluida" else None,
+        "bloqueio": {"tipo": "externo", "motivo": "espera sintética"} if estado == "bloqueada" else None,
+        "proxima_acao": None if estado == "concluida" else "seguir", "pre_requisitos": {}, "referencia": None,
+        **changes,
+    }
+
+
+def block(tasks):
+    body = tasks if isinstance(tasks, str) else json.dumps({"formato": 1, "tarefas": tasks}, ensure_ascii=False, indent=2)
+    return f"{START}\n```json\n{body}\n```\n{END}\n"
+
+
+def order(table):
+    rows = "".join(f"| [{spec} · Título](SPEC-{spec}-exemplo.md) | {deps} | Entrega. |\n" for spec, deps in table)
+    return f"# Índice\n\n## Ordem de implementação\n\n| SPEC | Depende de | Entrega |\n| --- | --- | --- |\n{rows}\n## Marcos\n\n| a | b |\n"
+
+
+class StateCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.specs = self.root / "docs/specs"
+        self.specs.mkdir(parents=True)
+        (self.root / "docs/memory").mkdir()
+        for spec in (*TABLE, *GAPS):
+            (self.specs / f"SPEC-{spec}-exemplo.md").write_text("# SPEC\n", encoding="utf8")
+        self.write_order(TABLE.items())
+
+    def write_order(self, table):
+        (self.specs / "SPEC.md").write_text(order(table), encoding="utf8")
+
+    def check(self, tasks=(), history=HISTORY, text=None):
+        content = text if text is not None else f"# Estado\n\n{block(tasks if isinstance(tasks, str) else list(tasks))}\n{history}"
+        (self.root / "docs/memory/STATE.md").write_text(content, encoding="utf8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            check_state.verify(self.root)
+        return output.getvalue()
+
+    def rejects(self, message, *args, **kwargs):
+        with self.assertRaisesRegex(ValueError, message) as caught:
+            self.check(*args, **kwargs)
+        self.assertTrue(str(caught.exception).startswith("Estado: "))
+        self.assertNotIn(MARK, str(caught.exception))
+
+
+class AcceptedTests(StateCase):
+    def test_empty_list_and_debt_are_reported(self):
+        output = self.check()
+        self.assertIn("nenhuma tarefa em execução", output)
+        self.assertIn("Dívida para C01: 05H, 05I", output)
+
+    def test_one_running_task_without_spec(self):
+        self.assertIn("H1.3 em execução", self.check([task("H1.1", "concluida"), task("H1.3", "em_execucao", depende_de=["H1.1"])]))
+
+    def test_external_block_then_resume_then_close(self):
+        self.assertIn("nenhuma tarefa em execução", self.check([task(estado="bloqueada")]))
+        self.assertIn("H1.1 em execução", self.check([task(estado="em_execucao")]))
+        self.assertIn("nenhuma tarefa em execução", self.check([task(estado="concluida")]))
+
+    def test_running_spec_with_prerequisites(self):
+        self.check([task("C01", "em_execucao", spec="02A", pre_requisitos={"01A": SECTION, "01B": SECTION})])
+        self.check([task("C01", "em_execucao", spec="00")])
+
+    def test_reference(self):
+        self.check([task(referencia={"branch": "feat/x", "head": "7239265", "arquivos": ["harness/verify.py"]})])
+
+
+class BlockTests(StateCase):
+    def test_two_running_tasks(self):
+        self.rejects("mais de uma tarefa em execução: H1.1, H1.2A", [task("H1.1", "em_execucao"), task("H1.2A", "em_execucao")])
+
+    def test_markers_and_json(self):
+        good = block([])
+        for name, text in {
+            "sem bloco": "", "sem fim": good.replace(END, ""), "sem início": good.replace(START, ""),
+            "dois blocos": good * 2, "invertido": f"{END}\n{START}\n", "sem cerca": f"{START}\n{{}}\n{END}\n",
+            "duas cercas": good.replace(END, "```json\n{}\n```\n" + END),
+        }.items():
+            with self.subTest(name):
+                self.rejects("bloco", text=f"# Estado\n\n{text}\n{HISTORY}")
+        self.rejects("JSON inválido", f'{{"formato": {MARK}}}')
+        self.rejects("chave repetida", f'{{"formato": 1, "formato": 1, "tarefas": ["{MARK}"]}}')
+
+    def test_root_and_task_fields(self):
+        for body in ("[]", '{"formato": 1}', '{"formato": true, "tarefas": []}', '{"formato": 2, "tarefas": []}',
+                     '{"formato": 1, "tarefas": {}}', f'{{"formato": 1, "tarefas": [], "{MARK}": 1}}'):
+            with self.subTest(body):
+                self.rejects("formato", body)
+        missing = task()
+        del missing["escopo"]
+        for item in (missing, task(**{MARK: 1}), MARK):
+            with self.subTest(item=item):
+                self.rejects("tarefa 1 com campos", [item])
+
+    def test_field_types(self):
+        for field, values in {
+            "spec": (1, MARK, "99"), "estado": (MARK, None, []), "depende_de": ("H1.1", None, [1], [MARK]),
+            "escopo": ("", " ", None, 1), "autorizacao": (1, ""), "proxima_acao": (1, "", None),
+            "evidencia": (MARK, {}, {"data": "2026-12-25"}, {"data": "2026-02-30", "secao": SECTION},
+                          {"data": "20261225", "secao": SECTION}, {"data": "2026-12-25", "secao": MARK}),
+            "bloqueio": (MARK, {}, {"tipo": "externo", "motivo": MARK}), "pre_requisitos": ([], None, {MARK: SECTION}, {"01A": MARK}, {"01A": 1}),
+            "referencia": (MARK, {}),
+        }.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.rejects(f"H1.1: .*{field}", [task(**{field: value})])
+
+    def test_identifiers(self):
+        for identifier in (MARK, "h1", "H1.2a", "H", "1", "H1.", "H1.1\n", 1, None):
+            with self.subTest(identifier=identifier):
+                self.rejects("tarefa 1 com id inválido", [task(identifier)])
+        self.rejects("H1.1 repetida", [task(), task()])
+
+    def test_dependencies(self):
+        self.rejects("H1.1: .*H9", [task(depende_de=["H9"])])
+        self.rejects("ciclo", [task(depende_de=["H1.1"])])
+        self.rejects("ciclo", [task("H1", depende_de=["H2"]), task("H2", depende_de=["H3"]), task("H3", depende_de=["H1"])])
+        for estado in ("em_execucao", "concluida"):
+            for previous in ("pendente", "bloqueada"):
+                with self.subTest(estado=estado, previous=previous):
+                    self.rejects("H2: .*H1", [task("H1", previous), task("H2", estado, depende_de=["H1"])])
+
+    def test_state_requirements(self):
+        for estado in ("em_execucao", "concluida"):
+            self.rejects("H1.1: .*autorizacao", [task(estado=estado, autorizacao=None)])
+        self.rejects("H1.1: .*evidencia", [task(estado="concluida", evidencia=None)])
+        self.rejects("H1.1: .*bloqueio", [task(estado="bloqueada", bloqueio=None)])
+        self.rejects("H1.1: .*bloqueio", [task(estado="bloqueada", bloqueio={"tipo": MARK, "motivo": "x"})])
+        for estado in ("em_execucao", "bloqueada"):
+            self.rejects("H1.1: .*proxima_acao", [task(estado=estado, proxima_acao=None)])
+
+    def test_evidence_section_is_unique_and_visible(self):
+        done = [task(estado="concluida")]
+        for history in ("", HISTORY * 2, f"### {SECTION}\n", f"<!--\n## {SECTION}\n-->\n"):
+            with self.subTest(history=history):
+                self.rejects("H1.1: .*evidencia", done, history)
+
+    def test_reference_paths(self):
+        good = {"branch": "feat/x", "head": "7239265", "arquivos": ["a.py"]}
+        for changes in (
+            {"branch": ""}, {"head": MARK}, {"head": "72"}, {"arquivos": MARK}, {"arquivos": [1]}, {"extra": MARK},
+            *({"arquivos": [path]} for path in (
+                "", ".", f"/{MARK}", f"~/{MARK}", f"a/../{MARK}", f"a\\{MARK}", f"C:/{MARK}", f"pri{'vate'}/{MARK}", f"{MARK}.p{'em'}",
+                "docs/memory/STATE.md", "./docs/memory/state.md")),
+        ):
+            with self.subTest(changes=changes):
+                self.rejects("H1.1: .*referencia", [task(referencia={**good, **changes})])
+
+
+class OrderTests(StateCase):
+    def test_running_spec_requires_prerequisites(self):
+        for given in ({}, {"01A": SECTION}):
+            self.rejects("C01: .*01B", [task("C01", "em_execucao", spec="02A", pre_requisitos=given)])
+        ready = {"01A": SECTION, "01B": SECTION}
+        for estado in ("pendente", "bloqueada"):
+            self.rejects("C02: .*01B", [task("C01", estado, spec="01B"), task("C02", "em_execucao", spec="02A", pre_requisitos=ready)])
+        self.rejects("C01: .*05H", [task("C01", "em_execucao", spec="05H")])
+
+    def test_table_problems(self):
+        rows = list(TABLE.items())
+        for name, table, message in (
+            ("duplicada", [*rows, ("00", "Início")], "00 repetida"),
+            ("dependência sem arquivo", [*rows[:-1], ("02A", "07")], "02A: .*07"),
+            ("dependência inválida", [*rows[:-1], ("02A", MARK)], "linha 4"),
+            ("dependência vazia", [*rows[:-1], ("02A", " ")], "linha 4"),
+            ("sem arquivo", [*rows, ("07", "00")], "07 sem arquivo"),
+            ("ciclo direto", [*rows[:-1], ("02A", "02A")], "ciclo"),
+            ("ciclo indireto", [("00", "02A"), *rows[1:]], "ciclo"),
+            ("fora da tabela", rows[:-1], "fora da tabela: 02A"),
+            ("dívida resolvida", [*rows, ("05I", "00")], "05I"),
+            ("vazia", [], "tabela"),
+        ):
+            with self.subTest(name):
+                self.write_order(table)
+                self.rejects(message)
+
+    def test_missing_section(self):
+        (self.specs / "SPEC.md").write_text("# Índice\n", encoding="utf8")
+        self.rejects("tabela")
+
+
+class RepositoryTests(StateCase):
+    def test_real_state_and_order(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            check_state.verify(ROOT)
+        self.assertIn("Dívida para C01: 05H, 05I", output.getvalue())
+
+    def test_mutated_copy_of_the_real_state(self):
+        for path in self.specs.iterdir():
+            path.unlink()
+        for path in (ROOT / "docs/specs").glob("SPEC*.md"):
+            (self.specs / path.name).write_bytes(path.read_bytes())
+        text = (ROOT / "docs/memory/STATE.md").read_text(encoding="utf8")
+        body = re.search(rf"{START}\n```json\n(.*?)\n```\n{END}\n", text, re.DOTALL)
+        self.assertIsNotNone(body, "STATE.md sem bloco")
+        tasks = json.loads(body[1])["tarefas"]
+
+        def changed(*extra):
+            return text.replace(body[0], block([*tasks, *extra]))
+
+        self.check(text=changed())
+        self.rejects("mais de uma tarefa em execução", text=changed(task("Z98", "em_execucao"), task("Z99", "em_execucao")))
+        self.rejects("Z98: .*evidencia", text=changed(task("Z98", "concluida", evidencia={"data": "2026-12-25", "secao": MARK})))
+
+    def test_preflight_propagates_the_failure(self):
+        with mock.patch.object(verify, "verify_state", side_effect=ValueError("Estado: x")) as check:
+            with self.assertRaisesRegex(ValueError, "Estado: x"), contextlib.redirect_stdout(io.StringIO()):
+                verify.verify()
+        check.assert_called_once_with(verify.ROOT)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -89,14 +89,49 @@ test("PostToolUse diferencia edição e leitura", () => {
   deepEqual(output("PostToolUse", { tool_name: "Read" }), {});
 });
 
-test("evento corrompido falha e é tratado como bloqueio pela configuração", () => {
-  const result = spawnSync(process.execPath, ["harness/claude-hook.mjs", "PreToolUse"], {
-    cwd: root,
-    input: "{",
-    encoding: "utf8",
+for (const [toolName, toolInput] of [
+  ["Glob", { pattern: `${privateDir}/**` }],
+  ["Grep", { pattern: "x", glob: `**/${envName}` }],
+  ["NotebookEdit", { notebook_path: `${secretDir}/a.ipynb`, new_source: "x" }],
+]) {
+  test(`nega ${toolName} em ${Object.keys(toolInput).find((key) => key !== "new_source" && toolInput[key] !== "x")}`, () => {
+    equal(output("PreToolUse", { tool_name: toolName, tool_input: toolInput }).permissionDecision, "deny");
   });
-  equal(result.status, 2);
-  equal(result.stdout, "");
+}
+
+test("glob comum, Grep textual, git e pasta temporária do sistema", () => {
+  for (const [tool_name, tool_input] of [
+    ["Glob", { pattern: "apps/**/*.ts" }], ["Grep", { pattern: `${privateDir}/` }],
+    ["Bash", { command: "git status" }], ["Bash", { command: 'git commit -m "x"' }],
+    ["Read", undefined],
+  ]) {
+    deepEqual(output("PreToolUse", { tool_name, tool_input }), {}, tool_name);
+  }
+});
+
+test("pasta temporária do macOS é aceita em comando", () => {
+  deepEqual(output("PreToolUse", { tool_name: "Bash", tool_input: { command: `ls /${privateDir}/tmp/x` } }), {});
+});
+
+test("PostToolUse reconhece MultiEdit e NotebookEdit", () => {
+  for (const tool_name of ["MultiEdit", "NotebookEdit"]) {
+    match(output("PostToolUse", { tool_name }).additionalContext ?? "", /gates/, tool_name);
+  }
+});
+
+test("evento corrompido, vazio ou sem ferramenta bloqueia sem revelar conteúdo", () => {
+  for (const input of ["{", "", `{"tool_input":"${syntheticCnpj}"`, JSON.stringify({ tool_input: { query: syntheticCnpj } })]) {
+    const result = spawnSync(process.execPath, ["harness/claude-hook.mjs", "PreToolUse"], { cwd: root, input, encoding: "utf8" });
+    equal(result.status, 2);
+    equal(result.stdout, "");
+    ok(!result.stderr.includes(syntheticCnpj));
+  }
+});
+
+test("recusa não repete o valor recebido", () => {
+  const result = run("PreToolUse", { tool_name: "WebSearch", tool_input: { query: `situação ${syntheticCnpj}` } });
+  ok(result.stdout.includes("deny"));
+  ok(!(result.stdout + result.stderr).includes(syntheticCnpj));
 });
 
 test("prompt de UI injeta o roteador uma vez por sessão e agente", () => {
@@ -114,6 +149,35 @@ test("prompt de UI injeta o roteador uma vez por sessão e agente", () => {
 
 test("prompt sem UI não injeta nada", () => {
   deepEqual(output("UserPromptSubmit", { session_id: "x", prompt: "Corrija o cálculo de juros do motor de débitos" }), {});
+});
+
+const uiText = "Ajuste a tela de conciliações";
+function routed(prompt) {
+  const { additionalContext = "" } = output("UserPromptSubmit", { session_id: `r-${Date.now()}-${Math.random()}`, prompt });
+  return /Roteamento automático/.test(additionalContext);
+}
+
+for (const marker of ["<task-notification>", '<agent-message from="build">', "[SYSTEM NOTIFICATION - x]"]) {
+  test(`aviso interno ${marker} não aciona o roteador`, () => {
+    for (const prefix of ["", "\n  ", "Another Claude session sent a message:\n"]) {
+      equal(routed(`${prefix}${marker}\n${uiText}`), false, prefix);
+    }
+  });
+}
+
+for (const word of ["design", "interface", "tabela", "visual"]) {
+  test(`palavra solta "${word}" não aciona o roteador`, () => {
+    equal(routed(`Revise a ${word} do contrato de importação`), false);
+  });
+}
+
+test("pedido de UI continua roteado, mesmo citando um marcador no meio", () => {
+  for (const prompt of [
+    uiText, "Crie um componente de filtro", "Corrija apps/web/src/index.css",
+    `${uiText} quando chegar <task-notification>`, `Another Claude session sent a message:\n${uiText}`,
+  ]) {
+    equal(routed(prompt), true, prompt);
+  }
 });
 
 test("edição em apps/web injeta o roteador; fora dele não", () => {

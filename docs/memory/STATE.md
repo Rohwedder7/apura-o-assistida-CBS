@@ -1,5 +1,53 @@
 # Estado do projeto
 
+<!-- estado-atual:inicio -->
+```json
+{
+  "formato": 1,
+  "tarefas": [
+    {
+      "id": "H1.1", "spec": null, "estado": "concluida", "depende_de": [],
+      "escopo": "Contrato de entrega dos agentes.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-25)",
+      "evidencia": {"data": "2026-12-25", "secao": "Harness H1.1 · contrato de entrega dos agentes (2026-12-25)"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "7239265",
+        "arquivos": ["AGENTS.md", ".claude/agents/scout.md", ".claude/agents/planner.md", ".claude/agents/build.md", ".github/agents/Scout.agent.md", ".github/agents/Planner.agent.md", ".github/agents/Build.agent.md", "harness/verify.py", "harness/test_verify.py"]}
+    },
+    {
+      "id": "H1.2A", "spec": null, "estado": "concluida", "depende_de": ["H1.1"],
+      "escopo": "Hooks e lista deny, Parte A.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-25)",
+      "evidencia": {"data": "2026-12-25", "secao": "Harness H1.2 · Parte A · hooks e deny (2026-12-25)"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "7239265",
+        "arquivos": ["harness/policy.mjs", "harness/hook.mjs", "harness/claude-hook.mjs", "harness/skill-router.mjs", "harness/verify.py"]}
+    },
+    {
+      "id": "H1.3", "spec": null, "estado": "concluida", "depende_de": ["H1.1", "H1.2A"],
+      "escopo": "Estado e dependências verificados no preflight.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-25)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.3 · estado e dependências (2026-12-26)"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "7239265",
+        "arquivos": ["harness/check_state.py", "harness/test_check_state.py", "harness/verify.py", "harness/gate.py", "AGENTS.md"]}
+    },
+    {
+      "id": "H1.2B", "spec": null, "estado": "pendente", "depende_de": ["H1.2A", "H1.3"],
+      "escopo": "Hooks, Parte B: ID ativo e bloqueio de encerramento.",
+      "autorizacao": null,
+      "evidencia": null,
+      "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
+      "pre_requisitos": {}, "referencia": null
+    }
+  ]
+}
+```
+<!-- estado-atual:fim -->
+
 ## Escolhas confirmadas
 
 - FastAPI + serviço interno TypeScript para Prisma oficial e PostgreSQL.
@@ -584,3 +632,38 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Resultados desta execução: vermelhos antes (pytest 6; banco 4; web, módulo sem as exportações); pytest 2034; persistência 421; web 329 e build; `test:db` 366/366 em `cbs-test` (removido); `verify.py` e os dois gates aprovados; smoke em `cbs-smoke-03cf4` (removido): validado, confirmado, listado, duplo clique com um lote, 401/403/404/409; Chromium headless em 390/768/1440 sem rolagem horizontal, console só com o 401 anterior ao login e os 409 provocados.
 - Pendências: seletor de arquivo do navegador não exercitado; sem lista de lotes na tela nem aviso de que um lote antigo já foi substituído; lote `sap-sint-1` no mesmo período não é trocado (`LAYOUTS_SAP_MULTIPLOS`).
 - Próxima ação: 04A-2b, ligar o motor de conciliação aos dados gravados.
+
+## Harness G0 · modelo de ameaças no gate de segurança (2026-12-25)
+
+- Entrega: [THREAT-MODEL.md](../../THREAT-MODEL.md) (G1 a G28; G1 a G24 obrigatórios), `harness/check_threat_model.py` com `--run-tests`, três etapas novas em `seguranca` e `harness/test_gate.py` em `qualidade` ([uso e códigos](../../harness/README.md), [origem e licença](../research/HARNESS.md)). As cinco etapas anteriores seguem na mesma ordem. Sem mudança em aplicação, banco, Docker ou regra fiscal; em `apps/`, só testes e o script `test` da persistência.
+- Testes novos de proteções que não tinham prova: cookie reapresentado após logout, sessão vencida ou de usuário inativo, token interno errado e política real do cofre. São de caracterização: passaram sem mudar produção e reprovam com a proteção retirada em memória.
+- Resultados desta execução: vermelhos antes (gate 3; verificador, módulo ausente); pytest 2036; persistência 425; web 329; `verify.py` e os dois gates aprovados. `test:db` e `smoke_cofre` não executados: G23, G24 e a parte real de G21 seguem manuais.
+- Lacunas registradas: SSO (G26), segregação entre organizações (G27) e exigência dos gates antes do merge (G28). Login, logout, expiração e origem cruzada não têm SPEC localizada.
+- Armadilhas: renomear teste obrigatório reprova `seguranca` até mudar documento e constante juntos; no macOS os temporários ficam sob uma pasta de nome reservado, então `scan_secrets.reserved()` só recebe caminho relativo.
+- Pendência para H1.2: o roteador de skills de UI (`skill-router.mjs`) dá falso positivo com palavras soltas do texto, inclusive em pedido sem tela e em notificação interna.
+- Próxima ação: plano de H1, aguardando aprovação do usuário.
+
+## Harness H1.1 · contrato de entrega dos agentes (2026-12-25)
+
+- Entrega: tabela "Contrato de entrega por agente" em [AGENTS.md](../../AGENTS.md), com as regras de aprovação por fatia e de informar só os agentes acionados; a mesma linha nos seis perfis de Scout, Planner e Build; `verify_contracts` no preflight (`harness/verify.py`). Sem mudança em aplicação, modelos, ferramentas, hooks ou etapas dos gates.
+- Resultados desta execução: baseline aprovada; vermelho antes (15 testes, 1 erro: o do repositório real); depois, 15 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Cópias dos documentos reais sem um item na tabela, no perfil Claude ou no perfil Copilot são recusadas. `test:db` e `smoke_cofre` não executados.
+- Limites: o verificador não prova que o agente rodou ou cumpriu o contrato, nem detecta outro trecho do perfil que o contradiga. Mudar o contrato exige editar a tabela e os perfis juntos; retirar um item mínimo, também o verificador e o teste.
+- Lacunas para H1.2: o `claude` do terminal (2.1.81) não tem `args` nem `onFailure` no esquema de hooks; o gate protege só 5 dos 17 itens de `deny`; a política não examina `notebook_path` nem `glob` (pela leitura do código); o roteador de UI dá falso positivo; a política nega comandos que citam a pasta temporária do macOS, pelo nome reservado no caminho.
+- Próxima ação: plano de H1.2, aguardando aprovação do usuário. Próximo teste: evento sintético do hook com `notebook_path` e `glob` apontando para material reservado precisa ser negado; hoje passa, pela leitura do código.
+
+## Harness H1.2 · Parte A · hooks e deny (2026-12-25)
+
+- Entrega: a política examina `notebook_path`, `glob` e o `pattern` do Glob; o hook do Copilot nega push e abertura de PR como comando; o preflight exige os 17 itens de `deny` do Claude (`verify_deny`); o roteador de UI ignora avisos internos e quatro palavras genéricas; os temporários do macOS deixam de ser negados, com exceção só para o prefixo absoluto do sistema. [Uso e limites](../../harness/README.md). Sem mudança em aplicação, configuração dos clientes ou etapas dos gates.
+- Correção de registro: no Copilot, saída diferente de zero do `preToolUse` nega a chamada; só o timeout libera (documentação oficial conferida em 2026-12-25).
+- Resultados desta execução: vermelhos antes (hooks, 31 de 81; preflight, 19 erros por falta de `verify_deny`); depois, 81 e 18 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. `test:db` e `smoke_cofre` não executados. O hook do Copilot foi testado como processo, não em uma sessão real do Copilot.
+- Limites: alias, `sh -c` e outras opções do git antes de `push` escapam; mensagem de commit com linha ou trecho após `;` começando por `git push` é negada; padrões de glob que não escrevem o nome reservado por inteiro escapam; o roteador é heurístico; no `claude` 2.1.81 do terminal os hooks não protegem e resta o `deny`.
+- H1.2 ainda não está concluída: a Parte B (ID ativo e bloqueio de encerramento) depende do bloco de estado de H1.3.
+- Próxima ação: plano de H1.3, aguardando aprovação do usuário. Próximo teste: um bloco de estado com duas tarefas em execução precisa ser recusado.
+
+## Harness H1.3 · estado e dependências (2026-12-26)
+
+- Entrega: bloco `estado-atual` no topo deste arquivo, com a tarefa corrente, dependências, autorização e evidência; `harness/check_state.py` no preflight, que também confere a tabela de ordem do [SPEC.md](../specs/SPEC.md); testes em `qualidade`; regra no passo 5 de [AGENTS.md](../../AGENTS.md). [Formato e correção](../../harness/README.md). Sem mudança em aplicação, hooks, perfis ou SPECs.
+- Resultados desta execução: vermelhos antes (com o verificador vazio, 20 testes com 103 falhas e 1 erro, contando subtestes; `test_gate.py`, 1 falha); depois, 20 e 13 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. `test:db` e `smoke_cofre` não executados.
+- Dívida para C01: 05H e 05I têm arquivo e não têm linha na tabela de ordem; a exceção é fechada e aparece em toda execução do preflight.
+- Limites: o verificador confere forma e coerência. Não prova que o usuário autorizou nem que a evidência é verdadeira, e não compara `referencia` com o Git. Nenhum hook lê o bloco ainda.
+- Próxima ação: plano de H1.2B, aguardando aprovação do usuário. Próximo teste: a mensagem de início de sessão precisa citar o ID ativo do bloco, e hoje não cita.

@@ -73,8 +73,55 @@ test("postToolUse diferencia edição e leitura", () => {
   match(output("postToolUse", { toolName: "edit" }).additionalContext, /qualidade/);
   deepEqual(output("postToolUse", { toolName: "view" }), {});
 });
-test("entrada corrompida falha sem revelar conteúdo", () => {
-  const result = run("preToolUse", "{");
-  equal(result.status, 1);
-  equal(result.stdout, "");
+const reservedGlob = ["pri", "vate/**"].join("");
+for (const [toolName, toolArgs] of [
+  ["glob", { pattern: reservedGlob }], ["Glob", { pattern: reservedGlob }],
+  ["grep", { pattern: "x", glob: reservedGlob }], ["NotebookEdit", { notebook_path: reservedGlob }],
+]) {
+  test(`nega caminho reservado em ${toolName} ${Object.keys(toolArgs).at(-1)}`, () => {
+    equal(output("preToolUse", { toolName, toolArgs }).permissionDecision, "deny");
+  });
+}
+for (const command of [
+  "git push", "git push origin main", "npm test && git push", "git add .; git push", "git status\ngit push",
+  "(git push)", "git -C apps/web push", 'git -C "pasta com espaço" push', "git -c a.b=c push",
+  "gh pr create --fill", "git status | gh pr create",
+]) {
+  test(`nega publicação: ${JSON.stringify(command)}`, () => {
+    for (const toolArgs of [{ command }, { cmd: command }, JSON.stringify({ command })]) {
+      const result = output("preToolUse", { toolName: "bash", toolArgs });
+      equal(result.permissionDecision, "deny");
+      match(result.permissionDecisionReason, /[Pp]ush/);
+    }
+  });
+}
+test("comandos git comuns, glob comum e texto de busca seguem", () => {
+  for (const command of [
+    "git status", 'git commit -m "documenta o git push"', "git stash push", "git log --grep push",
+    "git push-info", "gh pr view 1", "echo git push",
+  ]) {
+    deepEqual(output("preToolUse", { toolName: "bash", toolArgs: { command } }), {}, command);
+  }
+  deepEqual(output("preToolUse", { toolName: "glob", toolArgs: { pattern: "apps/**/*.ts" } }), {});
+  deepEqual(output("preToolUse", { toolName: "grep", toolArgs: { pattern: reservedGlob } }), {});
+});
+test("postToolUse reconhece MultiEdit e NotebookEdit", () => {
+  for (const toolName of ["MultiEdit", "NotebookEdit"]) {
+    match(output("postToolUse", { toolName }).additionalContext ?? "", /qualidade/, toolName);
+  }
+});
+test("entrada corrompida, vazia ou sem ferramenta falha; sem argumentos segue", () => {
+  for (const input of ["{", "", `{"toolArgs":"${syntheticCnpj}"`, JSON.stringify({ toolArgs: { q: syntheticCnpj } })]) {
+    const result = run("preToolUse", input);
+    equal(result.status, 1);
+    equal(result.stdout, "");
+    ok(!result.stderr.includes(syntheticCnpj));
+  }
+  deepEqual(output("preToolUse", { toolName: "view" }), {});
+});
+test("recusa não repete o valor recebido", () => {
+  for (const toolArgs of [{ query: syntheticCnpj }, { command: "git push origin ramo-sintetico" }, { path: `${reservedGlob}/ramo-sintetico` }]) {
+    const result = run("preToolUse", JSON.stringify({ toolName: "bash", toolArgs }));
+    for (const value of [syntheticCnpj, "ramo-sintetico"]) ok(!(result.stdout + result.stderr).includes(value));
+  }
 });

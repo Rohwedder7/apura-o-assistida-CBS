@@ -61,6 +61,36 @@ test("escrita local no workspace não é inspecionada por identificador fiscal",
   equal(hasProtectedArgument({ filePath: envName, content: "x" }, "", { localWrite: true }), true);
 });
 
+for (const field of ["notebook_path", "glob"]) {
+  test(`campo ${field} é tratado como caminho`, () => {
+    for (const value of [`${privateDir}/a.ipynb`, `sub/${envName}`, `**/${privateDir}/**`]) {
+      equal(hasProtectedArgument({ [field]: value }), true, value);
+    }
+    equal(hasProtectedArgument({ [field]: "apps/**/*.ts" }), false);
+  });
+}
+
+const systemRoot = `/${privateDir}/`;
+test("pasta temporária do macOS segue o fluxo normal", () => {
+  for (const command of [
+    `${systemRoot}tmp/saida.log`, `ls ${systemRoot}var/folders/ab/x`, `cat "${systemRoot}tmp/a.txt"`,
+    `cat '${systemRoot}tmp/a.txt'`, `x --out=${systemRoot}tmp/a.txt`, `echo \`${systemRoot}tmp/a.sh\``,
+  ]) {
+    equal(hasProtectedArgument({ command }), false, command);
+  }
+});
+
+test("exceção da pasta temporária não libera material reservado", () => {
+  for (const path of [
+    `${privateDir}/a`, `./${privateDir}/a`, `sub/${privateDir}/a`, `${privateDir}/tmp/a`, `sub${systemRoot}tmp/a`,
+    `${systemRoot}tmp/${privateDir}/a`, `${systemRoot}tmp/../${privateDir}/a`, `${systemRoot}tmp/../a`,
+    `${systemRoot}etc/a`, `${systemRoot}tmpx/a`, `${systemRoot}tmp/${envName}`, `${systemRoot}tmp/a.p${"em"}`,
+  ]) {
+    equal(hasProtectedArgument({ path }), true, path);
+    equal(hasProtectedArgument({ command: `cat ${systemRoot}tmp/ok ${path}` }), true, path);
+  }
+});
+
 test("caminhos e comandos mantêm a regra anterior", () => {
   equal(hasProtectedArgument({ path: `${envName}.local` }), true);
   equal(hasProtectedArgument({ path: `${envName}.example` }), false);

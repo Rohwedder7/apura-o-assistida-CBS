@@ -7,6 +7,7 @@ from check_acceptance import verify as verify_acceptance
 from check_design import verify as verify_design
 from check_docs import verify as verify_docs
 from check_skills import verify as verify_skills
+from check_state import verify as verify_state
 
 ROOT = Path(__file__).resolve().parents[1]
 PHASES = [f"{number:02d}" for number in range(8)]
@@ -15,6 +16,76 @@ ACCEPTANCE_HEADER = "## Critérios de aceite"
 INDEX_DOCS = ("PRD.md", "SPEC.md", "BND.md")
 MODELS = {"Scout": "haiku", "Planner": "sonnet", "Build": "opus", "Orquestrador": "sonnet"}
 CLAUDE_MODELS = {"scout": "haiku", "planner": "sonnet", "build": "opus", "orquestrador": "sonnet"}
+AGENT_FILES = {
+    "Scout": (".claude/agents/scout.md", ".github/agents/Scout.agent.md"),
+    "Planner": (".claude/agents/planner.md", ".github/agents/Planner.agent.md"),
+    "Build": (".claude/agents/build.md", ".github/agents/Build.agent.md"),
+}
+CONTRACT_HEADER = "## Contrato de entrega por agente"
+DELIVERY = "Entrega obrigatória: "
+# Itens mínimos: retirar um deles exige mudar também a lista repetida em test_verify.py.
+CONTRACT_ITEMS = {
+    "Scout": "fase e objetivo; fatos com caminho e símbolo; hipóteses; riscos; lacunas; dados necessários; aceite observável",
+    "Planner": "uma fatia; critérios de aceite; dependências; arquivos e sequência; testes por critério; recuperação; condição de aprovação",
+    "Build": "regressão que falha antes, ou o motivo de não haver; menor diff; comandos com resultados reais; gates; pendências; recuperação; proposta para o STATE.md",
+}
+CONTRACT_RULES = (
+    "A aprovação vale só para a fatia citada; a seguinte precisa de nova.",
+    "Informe só os agentes efetivamente acionados e não atribua a um agente o trabalho feito pela sessão principal.",
+)
+# Piso de permissions.deny do Claude; itens extras são aceitos. Literais partidos por causa da própria política.
+REQUIRED_DENY = (
+    "Read(./." + "env)", "Read(./." + "env.local)", "Read(./pri" + "vate/**)", "Read(./se" + "crets/**)",
+    "Read(./**/*." + "pfx)", "Read(./**/*." + "p12)", "Read(./**/*." + "pem)", "Read(./**/*." + "key)",
+    "mcp__chrome-devtools__evaluate_script", "mcp__chrome-devtools__upload_file",
+    "mcp__chrome-devtools__set_logpoints", "mcp__chrome-devtools__take_heapsnapshot",
+    "mcp__chrome-devtools__screencast_start", "mcp__21st__generate", "mcp__21st__iterate_generation",
+    "Bash(git push *)", "Bash(gh pr create *)",
+)
+
+
+def visible(text: str) -> str:
+    return re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
+
+
+def read_contract(text: str) -> dict[str, str]:
+    """Lê a tabela de entrega de AGENTS.md e exige papéis, itens mínimos e regras."""
+    text = visible(text)
+    for rule in CONTRACT_RULES:
+        if rule not in text:
+            raise ValueError(f"AGENTS.md sem a regra: {rule}")
+    if text.splitlines().count(CONTRACT_HEADER) != 1:
+        raise ValueError(f"AGENTS.md precisa de uma seção '{CONTRACT_HEADER}'")
+    section = text.split(CONTRACT_HEADER + "\n", 1)[1].split("\n## ", 1)[0]
+    rows = re.findall(r"^\| ([^|\n]+) \| ([^|\n]+) \|$", section, re.MULTILINE)
+    if rows[:2] != [("Papel", "Entrega obrigatória"), ("---", "---")]:
+        raise ValueError("AGENTS.md sem a tabela do contrato de entrega")
+    if sorted(role for role, _ in rows[2:]) != sorted(CONTRACT_ITEMS):
+        raise ValueError("Contrato de entrega precisa de uma linha para cada papel: Scout, Planner e Build")
+    contract = dict(rows[2:])
+    for role, items in CONTRACT_ITEMS.items():
+        missing = [item for item in items.split("; ") if item not in contract[role].split("; ")]
+        if missing:
+            raise ValueError(f"Contrato de {role} sem: {'; '.join(missing)}")
+    return contract
+
+
+def verify_contracts(root: Path) -> None:
+    """Cada perfil, nos dois clientes, repete no corpo a linha do seu papel."""
+    contract = read_contract((root / "AGENTS.md").read_text(encoding="utf8"))
+    for role, paths in AGENT_FILES.items():
+        for path in paths:
+            body = visible((root / path).read_text(encoding="utf8").split("---", 2)[2])
+            found = [line for line in body.splitlines() if DELIVERY.strip() in line]
+            if found != [DELIVERY + contract[role]]:
+                raise ValueError(f"{path}: 'Entrega obrigatória' precisa aparecer uma vez, igual a AGENTS.md")
+
+
+def verify_deny(root: Path) -> None:
+    settings = json.loads((root / ".claude/settings.json").read_text(encoding="utf8"))
+    missing = [item for item in REQUIRED_DENY if item not in settings["permissions"]["deny"]]
+    if missing:
+        raise ValueError(f".claude/settings.json sem deny para: {', '.join(missing)}")
 
 
 def verify_claude():
@@ -139,6 +210,9 @@ def verify():
     if len(list((ROOT / ".github/skills").glob("*/SKILL.md"))) < 7:
         raise ValueError("Skills faltantes")
     verify_claude()
+    verify_contracts(ROOT)
+    verify_deny(ROOT)
+    verify_state(ROOT)
     verify_skills()
     verify_design()
     verify_docs()

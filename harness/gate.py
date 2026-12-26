@@ -15,7 +15,10 @@ QUALITY = [
     [PYTHON, "harness/test_check_acceptance.py"],
     [PYTHON, "harness/test_check_skills.py"],
     [PYTHON, "harness/test_check_design.py"],
+    [PYTHON, "harness/test_check_state.py"],
     [PYTHON, "harness/test_backup_restauracao.py"],
+    # Em `qualidade` de propósito: confere que `seguranca` não perdeu etapas (e vice-versa).
+    [PYTHON, "harness/test_gate.py"],
     ["node", "--test", "harness/test_policy.mjs"],
     ["node", "--test", "harness/test_hooks.mjs"],
     ["node", "--test", "harness/test_claude_hooks.mjs"],
@@ -31,7 +34,11 @@ QUALITY = [
 SECURITY = [
     [PYTHON, "harness/test_security.py"],
     [PYTHON, "harness/scan_secrets.py"],
+    [PYTHON, "harness/test_check_threat_model.py"],
+    [PYTHON, "harness/check_threat_model.py"],
     [*UV, "ruff", "check", "--select", "S", "apps/api/cbs"],
+    # Testes de API dos controles obrigatórios; os da persistência e da web ficam em `qualidade`.
+    [PYTHON, "harness/check_threat_model.py", "--run-tests"],
     ["uv", "audit", "--locked", "--project", "apps/api"],
     ["npm", "audit", "--audit-level=high"],
 ]

@@ -237,6 +237,16 @@ def test_login_logout_and_uniform_failures(client):
     assert other.call("GET", "/api/auth/me").status_code == 401
 
 
+def test_logout_invalidates_the_session_for_a_replayed_cookie(client, store):
+    """O cliente descarta o cookie no logout; aqui o mesmo valor é reapresentado para provar a invalidação no servidor."""
+    register(client)
+    replayed = {"Cookie": f"{auth.COOKIE}={client.http.cookies[auth.COOKIE]}"}
+    assert Client().call("GET", "/api/auth/me", headers=replayed).status_code == 200
+    assert client.call("POST", "/api/auth/logout").status_code == 204
+    assert store.sessions == {}
+    assert Client().call("GET", "/api/auth/me", headers=replayed).status_code == 401
+
+
 def test_login_is_rate_limited_per_email(client):
     register(client)
     for _ in range(auth.MAX_FAILURES):

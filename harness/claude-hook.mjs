@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { isUiPrompt, isWebEdit, routerContext } from "./skill-router.mjs";
-import { forbiddenReason, hasProtectedArgument, sensitive, writeTools } from "./policy.mjs";
+import { callContext, forbiddenReason, hasProtectedArgument, sensitive, writeTools } from "./policy.mjs";
 
 function output(event, body) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...body } }));
@@ -39,7 +39,7 @@ function handle(event, input) {
   const toolInput = input.tool_input;
   const protectedCall = typeof toolInput === "string"
     ? sensitive(toolInput)
-    : hasProtectedArgument(toolInput, "", { localWrite: writeTools.has(input.tool_name.toLowerCase()) });
+    : hasProtectedArgument(toolInput, "", callContext(input.tool_name));
   if (protectedCall) {
     output(event, { permissionDecision: "deny", permissionDecisionReason: forbiddenReason });
     return;

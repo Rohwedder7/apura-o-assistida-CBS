@@ -6,6 +6,7 @@ os contratos do cliente: caminhos, cabeçalhos, mapeamento de erros, cache do to
 import asyncio
 import json
 import logging
+import re
 import stat
 
 import httpx
@@ -22,7 +23,7 @@ from cbs.cofre import (
     cofre_config,
     secret_path,
 )
-from cbs.cofre_init import RECOVERY_FILE, Inicializador, InitError
+from cbs.cofre_init import POLICIES, RECOVERY_FILE, Inicializador, InitError
 
 REF = "rfb-" + "a" * 32
 SECRET = "segredo-sintetico-canario-cofre"
@@ -234,6 +235,26 @@ def test_init_writes_recovery_first_then_approles_0400_and_revokes_root(tmp_path
     printed = capsys.readouterr().out
     assert "root-sint" not in printed and "sid-sintetico" not in printed and "cmVjdXBlcmFjYW8=" not in printed
     assert run(Inicializador(init_env(tmp_path), transport=bao.transport(), sleep=no_sleep).run()) == "ja_configurado"
+
+
+def test_vault_policies_give_api_no_read_and_worker_only_read(tmp_path):
+    """Lê a política real enviada ao cofre (o FakeBao decide a negação por conta própria e não a interpreta)."""
+    granted = {
+        role: {path: set(re.findall(r'"([^"]+)"', capabilities))
+               for path, capabilities in re.findall(r'path "([^"]+)" \{\s*capabilities = \[([^\]]*)\]\s*\}', policy)}
+        for role, policy in POLICIES.items()
+    }
+    assert granted == {
+        "cbs-api": {"cbs-kv/data/rfb/producao/*": {"create", "update"}, "cbs-kv/metadata/rfb/producao/*": {"delete"}},
+        "cbs-rfb-worker": {"cbs-kv/data/rfb/producao/*": {"read"}},
+    }
+    assert all(policy.count("path ") == len(granted[role]) for role, policy in POLICIES.items()), "regra não interpretada"
+    bao = FakeBao()
+    run(Inicializador(init_env(tmp_path), transport=bao.transport(), sleep=no_sleep).run())
+    sent = {r.url.path.removeprefix("/v1/"): json.loads(r.content) for r in bao.requests if r.content}
+    for role, policy in POLICIES.items():
+        assert sent[f"sys/policies/acl/{role}"] == {"policy": policy}
+        assert sent[f"auth/approle/role/{role}"]["token_policies"] == [role]
 
 
 def test_init_without_approles_on_initialized_vault_fails_closed(tmp_path):

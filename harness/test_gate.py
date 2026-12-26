@@ -1,0 +1,182 @@
+"""Contrato de harness/gate.py: etapas, ordem, códigos de saída, linha de comando e uso pela CI.
+
+Fica no gate `qualidade` de propósito: aqui se confere que `seguranca` não perdeu etapas, e
+test_check_threat_model.py (em `seguranca`) confere que este arquivo continua em `qualidade`.
+"""
+import contextlib
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+import gate
+
+PY = sys.executable
+UV = ["uv", "run", "--locked", "--project", "apps/api"]
+BASELINE_SECURITY = [
+    [PY, "harness/test_security.py"],
+    [PY, "harness/scan_secrets.py"],
+    [*UV, "ruff", "check", "--select", "S", "apps/api/cbs"],
+    ["uv", "audit", "--locked", "--project", "apps/api"],
+    ["npm", "audit", "--audit-level=high"],
+]
+THREAT_MODEL_STAGES = [
+    [PY, "harness/test_check_threat_model.py"],
+    [PY, "harness/check_threat_model.py"],
+    [PY, "harness/check_threat_model.py", "--run-tests"],
+]
+BASELINE_QUALITY = [
+    [PY, "harness/verify.py"],
+    [PY, "harness/test_verify.py"],
+    [PY, "harness/test_check_docs.py"],
+    [PY, "harness/test_check_acceptance.py"],
+    [PY, "harness/test_check_skills.py"],
+    [PY, "harness/test_check_design.py"],
+    [PY, "harness/test_backup_restauracao.py"],
+    ["node", "--test", "harness/test_policy.mjs"],
+    ["node", "--test", "harness/test_hooks.mjs"],
+    ["node", "--test", "harness/test_claude_hooks.mjs"],
+    [*UV, "ruff", "check", "apps/api"],
+    [*UV, "pytest", "-q", "apps/api/tests"],
+    ["npm", "run", "check:persistence"],
+    ["npm", "run", "build", "-w", "@cbs/persistence"],
+    ["npm", "run", "test", "-w", "@cbs/persistence"],
+    ["npm", "run", "test", "-w", "@cbs/web"],
+    ["npm", "run", "build:web"],
+]
+
+
+class StageListTests(unittest.TestCase):
+    def test_five_original_security_stages_keep_their_order(self):
+        self.assertEqual([stage for stage in gate.SECURITY if stage in BASELINE_SECURITY], BASELINE_SECURITY)
+
+    def test_original_quality_stages_keep_their_order(self):
+        self.assertEqual([stage for stage in gate.QUALITY if stage in BASELINE_QUALITY], BASELINE_QUALITY)
+
+    def test_threat_model_stages_run_before_ruff_and_audits(self):
+        tests, scan, ruff, uv_audit, npm_audit = BASELINE_SECURITY
+        unit, static, run = THREAT_MODEL_STAGES
+        self.assertEqual(gate.SECURITY, [tests, scan, unit, static, ruff, run, uv_audit, npm_audit])
+
+    def test_this_file_is_a_quality_stage(self):
+        self.assertIn([PY, "harness/test_gate.py"], gate.QUALITY)
+
+    def test_state_tests_are_a_quality_stage(self):
+        self.assertIn([PY, "harness/test_check_state.py"], gate.QUALITY)
+
+
+class MainTests(unittest.TestCase):
+    """main() em memória: nenhuma etapa real é executada."""
+
+    def call(self, name, codes=(), missing=()):
+        calls = []
+
+        def run(command, cwd):
+            self.assertEqual(cwd, gate.ROOT)
+            calls.append(command)
+            return subprocess.CompletedProcess(command, codes[len(calls) - 1] if len(calls) <= len(codes) else 0)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (mock.patch.object(gate.subprocess, "run", run),
+              mock.patch.object(gate.shutil, "which", lambda program: None if program in missing else program),
+              mock.patch.object(sys, "argv", ["gate.py", name]),
+              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+            code = gate.main()
+        return code, calls, out.getvalue(), err.getvalue()
+
+    def test_every_stage_runs_in_order_and_success_is_zero(self):
+        for name, stages in (("qualidade", gate.QUALITY), ("seguranca", gate.SECURITY)):
+            code, calls, out, _ = self.call(name)
+            self.assertEqual((code, calls), (0, stages))
+            self.assertIn(f"Gate {name} aprovado.", out)
+
+    def test_stops_at_first_failure_and_returns_its_code(self):
+        for failing in (1, 2, 101):
+            code, calls, out, _ = self.call("seguranca", codes=(0, 0, failing))
+            self.assertEqual((code, calls), (failing, gate.SECURITY[:3]))
+            self.assertNotIn("aprovado", out)
+
+    def test_missing_program_is_code_two_with_its_name(self):
+        code, calls, out, err = self.call("seguranca", missing=("uv",))
+        self.assertEqual(code, 2)
+        self.assertEqual(err, "Dependência ausente: uv\n")
+        self.assertTrue(all(call[0] == PY for call in calls))
+        self.assertNotIn("aprovado", out)
+
+
+class ProcessTests(unittest.TestCase):
+    """O gate.py real, copiado para uma raiz temporária com etapas de mentira: prova o código que a CI recebe."""
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.log = self.root / "etapas.log"
+        (self.root / "harness").mkdir()
+        shutil.copy(gate.__file__, self.root / "harness/gate.py")
+        for command in [*gate.QUALITY, *gate.SECURITY]:
+            if command[0] == PY:
+                self.stage(command[1], 0)
+
+    def stage(self, relative, code):
+        (self.root / relative).write_text(
+            "import os, sys\n"
+            f"open(os.environ['ETAPAS'], 'a').write({relative!r} + '\\n')\n"
+            f"sys.exit({code})\n", encoding="utf8")
+
+    def run_gate(self, *args):
+        # PATH vazio: `uv` e `npm` ficam ausentes, então nada da máquina é executado.
+        env = {**os.environ, "PATH": str(self.root / "sem-programas"), "ETAPAS": str(self.log)}
+        return subprocess.run([PY, str(self.root / "harness/gate.py"), *args], env=env, capture_output=True, text=True,
+                              timeout=60)
+
+    def test_stage_code_reaches_the_process_and_stops_the_gate(self):
+        for code in (1, 2, 7):
+            self.log.unlink(missing_ok=True)
+            self.stage("harness/scan_secrets.py", code)
+            result = self.run_gate("seguranca")
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(self.log.read_text().split(), ["harness/test_security.py", "harness/scan_secrets.py"])
+            self.assertNotIn("aprovado", result.stdout)
+
+    def test_failing_threat_model_fails_the_process(self):
+        self.stage("harness/check_threat_model.py", 1)
+        result = self.run_gate("seguranca")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.log.read_text().split()[-1], "harness/check_threat_model.py")
+
+    def test_missing_program_is_code_two(self):
+        result = self.run_gate("seguranca")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Dependência ausente: uv", result.stderr)
+
+    def test_command_line_accepts_only_the_two_gates(self):
+        for args in ((), ("outro",), ("qualidade", "seguranca")):
+            result = self.run_gate(*args)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertIn("usage:", result.stderr)
+        self.assertFalse(self.log.exists())
+
+
+class WorkflowTests(unittest.TestCase):
+    """A CI precisa chamar os dois gates reais. Leitura textual: a harness não depende de biblioteca YAML."""
+
+    def test_ci_runs_both_gates_and_docker_waits_for_them(self):
+        text = (gate.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+        gates, smoke = re.search(r"(?ms)^  gates:\n(.*?)^  smoke:\n(.*)\Z", text).groups()
+        self.assertRegex(gates, r"(?m)^        gate: \[qualidade, seguranca\]$")
+        self.assertRegex(gates, r"(?m)^      - run: python harness/gate\.py \$\{\{ matrix\.gate \}\}$")
+        self.assertRegex(gates, r"(?m)^          python-version: '3\.12'$")
+        self.assertRegex(smoke, r"(?m)^    needs: gates$")
+        self.assertNotIn("continue-on-error", text)
+        self.assertNotRegex(gates, r"(?m)^\s+(- )?if:")
+
+
+if __name__ == "__main__":
+    unittest.main()

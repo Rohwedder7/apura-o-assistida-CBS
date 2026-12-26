@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const ROUTER = join(root, ".github/skills/frontend-ux-cbs/SKILL.md");
-const WORDS = "front-?end|ui|ux|ui\\/ux|design|layout|css|tailwind|shadcn|a11y|react|tsx|dashboard|tela|telas|página|páginas|componentes?|botão|botões|tabela|formul[aá]rio|modal|menu|sidebar|navega[cç][aã]o|acessibilidade|anima[cç][aãõo]\\p{L}*|transi[cç][aãõo]\\p{L}*|microintera\\p{L}*|responsiv\\p{L}*|visual|interface|estilo|cores?|tipografia|tema";
+const WORDS = "front-?end|ui|ux|ui\\/ux|layout|css|tailwind|shadcn|a11y|react|tsx|dashboard|tela|telas|página|páginas|componentes?|botão|botões|formul[aá]rio|modal|menu|sidebar|navega[cç][aã]o|acessibilidade|anima[cç][aãõo]\\p{L}*|transi[cç][aãõo]\\p{L}*|microintera\\p{L}*|responsiv\\p{L}*|estilo|cores?|tipografia|tema";
 const UI_PROMPT = new RegExp(`apps/web|(?<![\\p{L}\\d])(?:${WORDS})(?![\\p{L}\\d])`, "iu");
+// Heurística: o evento não tem campo documentado que separe aviso interno de pedido humano; vale o início do texto.
+const INTERNAL = /^\s*(?:Another Claude session sent a message:\s*)?(?:<task-notification|<agent-message|\[SYSTEM NOTIFICATION)/;
 const WEB_PATH = /(^|[\\/])apps[\\/]web[\\/]/;
 const EXTRA = [
   [/anima[cç]|transi[cç]|microintera|motion|easing/i, "design-motion-principles"],
@@ -17,7 +19,7 @@ const EXTRA = [
 ];
 
 export function isUiPrompt(prompt) {
-  return typeof prompt === "string" && UI_PROMPT.test(prompt);
+  return typeof prompt === "string" && !INTERNAL.test(prompt) && UI_PROMPT.test(prompt);
 }
 
 export function isWebEdit(toolName, toolInput) {

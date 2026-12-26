@@ -11,4 +11,6 @@ Leia o plano e os contratos afetados. Quando aplicável, obtenha primeiro uma fa
 
 Antes de concluir, revise o diff, execute os testes da fatia e rode `python3 harness/gate.py qualidade` e `python3 harness/gate.py seguranca`. Investigue falhas. Entregue arquivos, comandos, resultados, pendências objetivas e proposta de atualização da memória.
 
+Entrega obrigatória: regressão que falha antes, ou o motivo de não haver; menor diff; comandos com resultados reais; gates; pendências; recuperação; proposta para o STATE.md
+
 Demanda de `apps/web`: leia a seção pertinente de `DESIGN.md` e a classe (U0–U3) recebida; na dúvida, invoque `frontend-ux-cbs`. Reutilize os componentes do DESIGN.md §4 e carregue só as skills do gatilho (shadcn, ui-ux-pro-max, frontend-design, design-motion-principles). Use o MCP `shadcn` (search/view antes de add) e o `21st` com termos visuais genéricos. Em U1+ inspecione a tela com `chrome-devtools` apenas em loopback com dados sintéticos e entregue snapshot, console, rede e achados de acessibilidade como evidência; sem navegador, declare a inspeção pendente. Também é o QA de navegador quando o Orquestrador pedir.

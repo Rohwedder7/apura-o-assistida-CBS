@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 
-import { forbiddenReason, hasProtectedArgument, sensitive, writeTools } from "./policy.mjs";
+import { callContext, forbiddenReason, hasProtectedArgument, publicationReason, publishes, sensitive, writeTools } from "./policy.mjs";
 
 const forbidden = { permissionDecision: "deny", permissionDecisionReason: forbiddenReason };
+const publication = { permissionDecision: "deny", permissionDecisionReason: publicationReason };
 
 function handle(phase, event) {
   if (phase === "sessionStart") {
@@ -21,8 +22,8 @@ function handle(phase, event) {
     try { args = JSON.parse(args); }
     catch { return sensitive(args) ? forbidden : {}; }
   }
-  const context = { localWrite: writeTools.has(toolName.toLowerCase()) };
-  if (args && typeof args === "object") return hasProtectedArgument(args, "", context) ? forbidden : {};
+  if (publishes(args)) return publication;
+  if (args && typeof args === "object") return hasProtectedArgument(args, "", callContext(toolName)) ? forbidden : {};
   return typeof args === "string" && sensitive(args) ? forbidden : {};
 }
 
