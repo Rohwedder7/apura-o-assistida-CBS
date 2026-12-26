@@ -16,9 +16,9 @@
 
 ## O que cada controle faz
 
-- **sessionStart** inclui orientações sobre o fluxo e o arquivo AGENTS.md ao iniciar a sessão.
+- **sessionStart** inclui orientações sobre o fluxo e o arquivo AGENTS.md ao iniciar a sessão, e o ID da tarefa em execução ou os IDs bloqueados e pendentes do [bloco de estado](#estado-atual-e-dependências).
 - **preToolUse** nega chamadas com caminhos reconhecidos de `.env` e variantes (exceto `.env.example`), certificados/chaves, pastas `private/` e `secrets/` e parâmetros documentados de URLs de storage assinadas. O hook trata argumentos em objeto ou JSON serializado, caminhos diretos (inclusive `notebook_path`, `glob` e o `pattern` da ferramenta Glob; no Grep, `pattern` é texto), texto de comandos e cabeçalhos de patch reconhecidos. No macOS, só o prefixo absoluto dos temporários do sistema (`/private/` seguido de `tmp/` ou `var/`) é ignorado, sem `..` no caminho; o restante continua examinado. No Copilot, também nega `git push` e `gh pr create` como comando; no Claude, isso fica na lista `deny`. Nos campos de texto livre `query`, `q`, `prompt`, `content`, `text`, `message`, `question` e `topic`, e em `url`/`uri`, também nega CNPJ com máscara, CNPJ de 14 dígitos com dígitos verificadores válidos e sequência isolada de 44 dígitos (formato de chave NF-e). Texto livre não é tratado como caminho: mencionar um arquivo reservado em um prompt é permitido, mas URL assinada é negada. Escritas locais (`edit`, `create`, `create_file`, `write`, `apply_patch`, `replace_string_in_file`, `multiedit`, `notebookedit`) não são inspecionadas por identificador fiscal, porque o destino é o workspace e fixtures sintéticas precisam desses formatos; o caminho de destino continua inspecionado. Caminhos e comandos de shell não são inspecionados por identificador fiscal para não bloquear timestamps de 14 dígitos. As demais chamadas seguem o fluxo de permissões do host. O script não grava argumentos nem payloads.
-- **postToolUse** lembra o agente de executar os gates depois dos tipos de edição reconhecidos. A execução obrigatória dos comandos no CI ocorre no workflow.
+- **postToolUse** lembra o agente de executar os gates depois dos tipos de edição reconhecidos e informa a tarefa em execução, ou avisa que não há. A execução obrigatória dos comandos no CI ocorre no workflow.
 - **Claude `PreToolUse`** usa a mesma política de caminhos, entradas, URLs reservadas e identificadores fiscais em texto do Copilot. A configuração Claude bloqueia se o adaptador falhar ou atingir o timeout. A execução obrigatória dos comandos no CI ocorre no workflow.
 - **preflight** (`verify.py`) confere perfis, hooks, rules, as oito fases 00–07 em `docs/specs/SPEC-NN[letra]-*.md` com `## Critérios de aceite`, o índice `docs/specs/README.md`, a integridade das skills externas, o espelho byte a byte de todas as skills do manifesto (locais e externas) em `.claude/skills`, os links locais e o registro de aceite. Também exige que a linha `Entrega obrigatória` de Scout, Planner e Build, nos dois clientes, seja igual à tabela de [AGENTS.md](../AGENTS.md); não prova que o agente a cumpriu. Reprova se faltar algum dos 17 itens mínimos de `permissions.deny` em `.claude/settings.json`; itens extras são aceitos. Por fim, valida o [bloco de estado e a ordem das SPECs](#estado-atual-e-dependências).
 - **roteador de skills de UI** (`skill-router.mjs`, evento Claude `UserPromptSubmit` e `PreToolUse` em `Edit`/`Write` sob `apps/web`) injeta automaticamente o conteúdo da skill `frontend-ux-cbs` no contexto, uma vez por sessão e por agente, e manda invocar a skill do gatilho (movimento, shadcn, acessibilidade, UX). Hook não executa skill por si: injeta o roteador e a ordem de invocação. Ignora textos que começam como aviso interno (notificação de tarefa ou mensagem de agente); é heurística, sem campo documentado no evento. Falha não bloqueia (`onFailure: continue`). Só no Claude Code; o Copilot não tem esse evento documentado e segue por instrução. Exige o mesmo Claude Code 2.1.295 ou posterior dos demais hooks (a 2.1.81 ignora `args`).
@@ -70,15 +70,17 @@ Etapas de `seguranca`, na ordem: `test_security.py`, `scan_secrets.py`, `test_ch
 | `bloqueio` | `tipo` (`externo` ou `interno`) e `motivo` se `bloqueada`; senão, `null` |
 | `proxima_acao` | Texto; `null` só em `concluida` |
 | `pre_requisitos` | Objeto de SPEC para título de seção; vazio se não houver |
-| `referencia` | `null` ou `branch`, `head` e `arquivos` (caminhos relativos, sem o STATE.md) |
+| `referencia` | `null` ou `branch`, `head` e `arquivos` (caminhos relativos, sem o STATE.md); obrigatória e com ao menos um arquivo em `concluida` |
 
-- No máximo uma tarefa em execução. Iniciar ou concluir exige autorização e dependências concluídas; concluir exige evidência.
+- No máximo uma tarefa em execução. Iniciar ou concluir exige autorização e dependências concluídas; concluir exige evidência e referência.
 - Tarefa em execução com SPEC exige, em `pre_requisitos`, cada dependência direta da tabela do [SPEC.md](../docs/specs/SPEC.md), sem tarefa aberta para ela.
 - Na tabela, reprovam linha repetida, dependência sem arquivo, ciclo e SPEC fora dela. A exceção é a dívida 05H e 05I, impressa a cada execução até C01.
 
 **Correção.** A mensagem `Estado: ...` traz o ID e o campo, sem repetir o texto. Para encerrar, escreva a seção no histórico, preencha `evidencia` e mude `estado`. Ao incluir 05H ou 05I na tabela, retire-a de `MISSING_ROWS`.
 
-**Limites.** O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
+**Orientação e gate.** Nos dois clientes, `state.mjs` lê o bloco no início da sessão e após cada escrita e devolve só IDs e frases fixas, sem escopo nem motivo. É orientação: não nega ferramenta nem impede encerrar. Bloco inválido gera aviso no hook; quem reprova é o preflight, em `qualidade`. Falha em `state.mjs` não afeta o `PreToolUse`.
+
+**Limites.** Bloco desatualizado orienta errado. Mudança sem tarefa registrada só gera aviso; o controle fica para H1.4. No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
 
 ## Uso na primeira fase
 

@@ -36,8 +36,18 @@
         "arquivos": ["harness/check_state.py", "harness/test_check_state.py", "harness/verify.py", "harness/gate.py", "AGENTS.md"]}
     },
     {
-      "id": "H1.2B", "spec": null, "estado": "pendente", "depende_de": ["H1.2A", "H1.3"],
-      "escopo": "Hooks, Parte B: ID ativo e bloqueio de encerramento.",
+      "id": "H1.2B", "spec": null, "estado": "concluida", "depende_de": ["H1.2A", "H1.3"],
+      "escopo": "Hooks, Parte B: ID ativo nos hooks como orientação; bloqueio só pelo gate.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.2 · Parte B · ID ativo nos hooks (2026-12-26)"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "ac6e77d",
+        "arquivos": ["harness/state.mjs", "harness/claude-hook.mjs", "harness/hook.mjs", "harness/test_claude_hooks.mjs", "harness/test_hooks.mjs", "harness/check_state.py", "harness/test_check_state.py", "harness/README.md"]}
+    },
+    {
+      "id": "H1.4", "spec": null, "estado": "pendente", "depende_de": ["H1.3", "H1.2B"],
+      "escopo": "Arquitetura, cobertura e checagem de mudança sem tarefa registrada.",
       "autorizacao": null,
       "evidencia": null,
       "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
@@ -667,3 +677,12 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Dívida para C01: 05H e 05I têm arquivo e não têm linha na tabela de ordem; a exceção é fechada e aparece em toda execução do preflight.
 - Limites: o verificador confere forma e coerência. Não prova que o usuário autorizou nem que a evidência é verdadeira, e não compara `referencia` com o Git. Nenhum hook lê o bloco ainda.
 - Próxima ação: plano de H1.2B, aguardando aprovação do usuário. Próximo teste: a mensagem de início de sessão precisa citar o ID ativo do bloco, e hoje não cita.
+
+## Harness H1.2 · Parte B · ID ativo nos hooks (2026-12-26)
+
+- Entrega: `harness/state.mjs` lê o bloco `estado-atual`; nos dois clientes, o início da sessão cita a tarefa em execução ou os IDs bloqueados e pendentes, e cada escrita lembra a tarefa ativa ou avisa que não há. Só IDs validados e frases fixas saem do bloco. `check_state.py` passa a exigir `referencia` com arquivos em tarefa concluída. [Uso e limites](../../harness/README.md).
+- Termos aprovados pelo usuário: hooks orientam, só o gate bloqueia, sem hook de encerramento. H1.2 fica concluída nestes termos; a checagem de mudança sem tarefa registrada segue para H1.4.
+- Resultados desta execução: vermelhos antes (hooks, 34 de 103; `test_check_state.py`, 2 falhas); depois, 121 testes de hook e política e 20 do estado aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. `test:db` e `smoke_cofre` não executados.
+- Segurança: com `state.mjs` quebrado e sem STATE.md, o `PreToolUse` dos dois clientes mantém recusas, liberações e códigos de saída.
+- Limites: bloco desatualizado orienta errado; mudança sem tarefa só gera aviso; no `claude` 2.1.81 do terminal os hooks não protegem nem orientam; o hook do Copilot foi testado como processo, não em sessão real.
+- Próxima ação: plano de H1.4, aguardando aprovação do usuário. Próximo teste: módulo da aplicação que importe por fronteira proibida (por exemplo, a API acessando PostgreSQL diretamente) precisa reprovar, e hoje passa.

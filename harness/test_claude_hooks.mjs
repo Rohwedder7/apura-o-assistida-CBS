@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { deepEqual, equal, match, ok } from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -185,3 +187,85 @@ test("edição em apps/web injeta o roteador; fora dele não", () => {
   match(output("PreToolUse", { session_id: session, tool_name: "Edit", tool_input: { file_path: "apps/web/src/index.css" } }).additionalContext, /U0/);
   deepEqual(output("PreToolUse", { session_id: `${session}b`, tool_name: "Edit", tool_input: { file_path: "apps/api/cbs/main.py" } }), {});
 });
+
+// Cópia temporária dos hooks com STATE.md sintético: o resultado não depende da tarefa ativa no projeto.
+const freeText = `texto-livre ${syntheticCnpj}`;
+const invalidState = "Bloco estado-atual ausente ou inválido em docs/memory/STATE.md. Rode python3 harness/verify.py antes de continuar.";
+const stateTask = (id, estado) => ({ id, estado, escopo: freeText, proxima_acao: freeText, bloqueio: { tipo: "externo", motivo: freeText } });
+const stateBlock = (body) => `<!-- estado-atual:inicio -->\n\`\`\`json\n${body}\n\`\`\`\n<!-- estado-atual:fim -->\n`;
+const stateDoc = (...tarefas) => `# Estado\n\n${stateBlock(JSON.stringify({ formato: 1, tarefas }))}\n## A\n\n- Próxima ação: H8.\n\n## B\n\n- Próxima ação: H9.\n`;
+
+function harnessCopy(t, state, stateModule) {
+  const dir = mkdtempSync(join(tmpdir(), "cbs-hooks-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(root, "harness"), join(dir, "harness"), {
+    recursive: true, filter: (path) => path.endsWith("harness") || path.endsWith(".mjs"),
+  });
+  mkdirSync(join(dir, "docs/memory"), { recursive: true });
+  if (state !== undefined) writeFileSync(join(dir, "docs/memory/STATE.md"), state);
+  if (stateModule !== undefined) writeFileSync(join(dir, "harness/state.mjs"), stateModule);
+  return (event, input) => spawnSync(process.execPath, ["harness/claude-hook.mjs", event], {
+    cwd: dir, input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8",
+  });
+}
+
+const running = "Tarefa em execução: H1.2B.";
+const idle = "Sem tarefa em execução no bloco estado-atual; confirme o escopo com o usuário.";
+const idleSession = (blocked, pending) => `Nenhuma tarefa em execução. Bloqueadas: ${blocked}. Pendentes: ${pending}. Não inicie sem decisão do usuário.`;
+const stateCases = [
+  ["em execução", stateDoc(stateTask("H1.1", "concluida"), stateTask("H1.2B", "em_execucao"), stateTask("H7", "pendente")),
+    `${running} Leia o escopo e a próxima ação no bloco estado-atual de docs/memory/STATE.md. Autorização é decisão do usuário; o bloco não a comprova.`, running],
+  ["só pendentes", stateDoc(stateTask("H1.4", "pendente"), stateTask("C01", "pendente")), idleSession("nenhuma", "H1.4, C01"), idle],
+  ["bloqueada", stateDoc(stateTask("H1.4", "bloqueada")), idleSession("H1.4", "nenhuma"), idle],
+  ["lista vazia", stateDoc(), idleSession("nenhuma", "nenhuma"), idle],
+  ["sem STATE.md", undefined, invalidState, invalidState],
+  ["sem marcadores", `# Estado\n\n${freeText}\n`, invalidState, invalidState],
+  ["dois blocos", stateDoc() + stateDoc(), invalidState, invalidState],
+  ["JSON inválido", stateBlock(`{"formato": 1, "tarefas": [${freeText}`), invalidState, invalidState],
+  ["sem lista", stateBlock('{"formato": 1, "tarefas": {}}'), invalidState, invalidState],
+  ["tarefa nula", stateDoc(null), invalidState, invalidState],
+  ["ID inválido", stateDoc(stateTask(freeText, "em_execucao")), invalidState, invalidState],
+  ["ID repetido", stateDoc(stateTask("H1", "pendente"), stateTask("H1", "pendente")), invalidState, invalidState],
+  ["estado desconhecido", stateDoc(stateTask("H1", freeText)), invalidState, invalidState],
+  ["duas em execução", stateDoc(stateTask("H1", "em_execucao"), stateTask("H2", "em_execucao")), invalidState, invalidState],
+];
+const brokenModules = [["com erro ao carregar", "throw new Error('x');"], ["com sintaxe inválida", "{"], ["sem readState", ""]];
+
+function noteOf(result) {
+  equal(result.status, 0, result.stderr);
+  ok(!(result.stdout + result.stderr).includes(syntheticCnpj));
+  return JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+}
+
+for (const [name, state, session, write] of stateCases) {
+  test(`estado ${name}: SessionStart e PostToolUse orientam`, (t) => {
+    const copy = harnessCopy(t, state);
+    const start = noteOf(copy("SessionStart", { source: "startup" }));
+    ok(start.startsWith("Harness CBS ativa.") && start.endsWith(`gates. ${session}`), start);
+    const after = noteOf(copy("PostToolUse", { tool_name: "Edit" }));
+    ok(after.startsWith("Alteração aplicada.") && after.endsWith(`fatia. ${write}`), after);
+  });
+}
+
+for (const [name, module] of brokenModules) {
+  test(`state.mjs ${name}: orientação avisa e sai com 0`, (t) => {
+    const copy = harnessCopy(t, stateDoc(), module);
+    ok(noteOf(copy("SessionStart", {})).endsWith(`gates. ${invalidState}`));
+    ok(noteOf(copy("PostToolUse", { tool_name: "Write" })).endsWith(`fatia. ${invalidState}`));
+  });
+  test(`state.mjs ${name} e sem STATE.md: PreToolUse mantém as decisões`, (t) => {
+    const copy = harnessCopy(t, undefined, module);
+    const denied = copy("PreToolUse", { tool_name: "Read", tool_input: { file_path: `${privateDir}/a` } });
+    equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, "deny");
+    for (const event of [{ tool_name: "Bash", tool_input: { command: "git status" } }, { tool_name: "Read", tool_input: { file_path: "docs/README.md" } }]) {
+      const result = copy("PreToolUse", event);
+      deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+    }
+    for (const [event, status] of [["PreToolUse", 2], ["PostToolUse", 1], ["SessionStart", 1], ["Outro", 1]]) {
+      const result = copy(event, `{"x":"${syntheticCnpj}"`);
+      deepEqual([result.status, result.stdout, result.stderr.includes(syntheticCnpj)], [status, "", false], event);
+    }
+    const read = copy("PostToolUse", { tool_name: "Read" });
+    deepEqual([read.status, read.stdout], [0, ""]);
+  });
+}

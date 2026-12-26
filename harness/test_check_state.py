@@ -18,6 +18,7 @@ SECTION = "Entrega sintética (2026-12-25)"
 HISTORY = f"## {SECTION}\n\n- Próxima ação: uma.\n\n## Outra entrega (2026-12-24)\n\n- Próxima ação: outra.\n"
 TABLE = {"00": "Início", "01A": "00", "01B": "01A", "02A": "01A, 01B"}
 GAPS = ("05H", "05I")
+REFERENCE = {"branch": "feat/x", "head": "7239265", "arquivos": ["harness/verify.py"]}
 
 
 def task(identifier="H1.1", estado="pendente", **changes):
@@ -26,7 +27,8 @@ def task(identifier="H1.1", estado="pendente", **changes):
         "autorizacao": None if estado == "pendente" else "decisão sintética",
         "evidencia": {"data": "2026-12-25", "secao": SECTION} if estado == "concluida" else None,
         "bloqueio": {"tipo": "externo", "motivo": "espera sintética"} if estado == "bloqueada" else None,
-        "proxima_acao": None if estado == "concluida" else "seguir", "pre_requisitos": {}, "referencia": None,
+        "proxima_acao": None if estado == "concluida" else "seguir", "pre_requisitos": {},
+        "referencia": REFERENCE if estado == "concluida" else None,
         **changes,
     }
 
@@ -90,7 +92,7 @@ class AcceptedTests(StateCase):
         self.check([task("C01", "em_execucao", spec="00")])
 
     def test_reference(self):
-        self.check([task(referencia={"branch": "feat/x", "head": "7239265", "arquivos": ["harness/verify.py"]})])
+        self.check([task(referencia=REFERENCE)])
 
 
 class BlockTests(StateCase):
@@ -152,6 +154,9 @@ class BlockTests(StateCase):
         for estado in ("em_execucao", "concluida"):
             self.rejects("H1.1: .*autorizacao", [task(estado=estado, autorizacao=None)])
         self.rejects("H1.1: .*evidencia", [task(estado="concluida", evidencia=None)])
+        for reference in (None, {**REFERENCE, "arquivos": []}):
+            with self.subTest(reference=reference):
+                self.rejects("H1.1: .*referencia", [task(estado="concluida", referencia=reference)])
         self.rejects("H1.1: .*bloqueio", [task(estado="bloqueada", bloqueio=None)])
         self.rejects("H1.1: .*bloqueio", [task(estado="bloqueada", bloqueio={"tipo": MARK, "motivo": "x"})])
         for estado in ("em_execucao", "bloqueada"):

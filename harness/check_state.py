@@ -140,7 +140,8 @@ def check_fields(task: dict, titles: list[str], files: set[str]) -> None:
         "proxima_acao": filled(task["proxima_acao"]) or task["proxima_acao"] is None and state == "concluida",
         "pre_requisitos": isinstance(ready, dict) and all(
             spec in files and isinstance(title, str) and titles.count(title) == 1 for spec, title in ready.items()),
-        "referencia": task["referencia"] is None or valid_reference(task["referencia"]),
+        "referencia": valid_reference(task["referencia"]) and (state != "concluida" or bool(task["referencia"]["arquivos"]))
+        or task["referencia"] is None and state != "concluida",
     }
     wrong = [field for field, valid in checks.items() if not valid]
     if wrong:

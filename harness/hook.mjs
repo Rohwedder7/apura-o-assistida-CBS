@@ -5,15 +5,27 @@ import { callContext, forbiddenReason, hasProtectedArgument, publicationReason, 
 const forbidden = { permissionDecision: "deny", permissionDecisionReason: forbiddenReason };
 const publication = { permissionDecision: "deny", permissionDecisionReason: publicationReason };
 
-function handle(phase, event) {
+const invalidState = "Bloco estado-atual ausente ou inválido em docs/memory/STATE.md. Rode python3 harness/verify.py antes de continuar.";
+
+// Importação dinâmica: uma falha em state.mjs só afeta a orientação, nunca o PreToolUse.
+async function stateNote(kind) {
+  try {
+    const { readState } = await import("./state.mjs");
+    return readState()?.[kind] ?? invalidState;
+  } catch {
+    return invalidState;
+  }
+}
+
+async function handle(phase, event) {
   if (phase === "sessionStart") {
-    return { additionalContext: "Harness CBS ativa. Leia AGENTS.md. Scout pesquisa, Planner planeja e Build implementa e executa os gates." };
+    return { additionalContext: `Harness CBS ativa. Leia AGENTS.md. Scout pesquisa, Planner planeja e Build implementa e executa os gates. ${await stateNote("session")}` };
   }
   const toolName = event.toolName ?? event.tool_name;
   if (typeof toolName !== "string") throw new Error("Evento sem toolName.");
   if (phase === "postToolUse") {
     return writeTools.has(toolName.toLowerCase())
-      ? { additionalContext: "Alteração aplicada. Ao concluir a fatia, execute os gates qualidade e seguranca e reporte os resultados." }
+      ? { additionalContext: `Alteração aplicada. Ao concluir a fatia, execute os gates qualidade e seguranca e reporte os resultados. ${await stateNote("write")}` }
       : {};
   }
   if (phase !== "preToolUse") throw new Error("Evento desconhecido.");
@@ -29,7 +41,7 @@ function handle(phase, event) {
 
 try {
   const event = JSON.parse(readFileSync(0, "utf8"));
-  process.stdout.write(JSON.stringify(handle(process.argv[2], event)));
+  process.stdout.write(JSON.stringify(await handle(process.argv[2], event)));
 } catch {
   process.stderr.write("Evento da harness CBS inválido.\n");
   process.exitCode = 1;
