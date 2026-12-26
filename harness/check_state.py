@@ -1,13 +1,16 @@
 """Valida o bloco `estado-atual` do STATE.md e a ordem das SPECs. As mensagens não repetem texto livre."""
 from __future__ import annotations
 
+import argparse
 from datetime import date
 from graphlib import CycleError, TopologicalSorter
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sys
 
 from scan_secrets import reserved
+from tree_id import Blocked, identify
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = "docs/memory/STATE.md"
@@ -21,6 +24,8 @@ ORDER_HEADER = "## Ordem de implementação"
 ORDER_ROW = re.compile(rf"\| \[({SPEC_ID}) · [^\]]+\]\(([^)]+)\) \| (Início|{SPEC_ID}(?:, {SPEC_ID})*) \|.*")
 # SPECs com arquivo e sem linha na tabela. Lista fechada: retire daqui ao incluir a linha (C01).
 MISSING_ROWS = {"05H", "05I"}
+# Concluídas antes do identificador de conteúdo. Lista fechada: não acrescente.
+SEM_IDENTIFICADOR = {"H1.1", "H1.2A", "H1.3", "H1.2B", "H1.4A"}
 
 
 def fail(message: str):
@@ -99,8 +104,10 @@ def read_block(text: str) -> tuple[list, list[str]]:
     return data["tarefas"], [line[3:].strip() for line in history.splitlines() if line.startswith("## ")]
 
 
-def valid_evidence(value, titles: list[str]) -> bool:
-    if not record(value, "data", "secao") or not all(map(filled, value.values())):
+def valid_evidence(value, titles: list[str], optional_identifier: bool) -> bool:
+    if not (record(value, "data", "secao", "identificador") or optional_identifier and record(value, "data", "secao")) \
+            or not all(map(filled, value.values())) \
+            or not re.fullmatch(r"[0-9a-f]{64}", value.get("identificador", "0" * 64)):
         return False
     try:
         date.fromisoformat(value["data"])
@@ -134,7 +141,8 @@ def check_fields(task: dict, titles: list[str], files: set[str]) -> None:
         "depende_de": isinstance(needs, list) and all(isinstance(need, str) and TASK_ID.fullmatch(need) for need in needs),
         "escopo": filled(task["escopo"]),
         "autorizacao": filled(task["autorizacao"]) or task["autorizacao"] is None and not started,
-        "evidencia": valid_evidence(task["evidencia"], titles) or task["evidencia"] is None and state != "concluida",
+        "evidencia": valid_evidence(task["evidencia"], titles, state != "concluida" or task["id"] in SEM_IDENTIFICADOR)
+        or task["evidencia"] is None and state != "concluida",
         "bloqueio": (record(block, "tipo", "motivo") and block["tipo"] in ("externo", "interno") and filled(block["motivo"]))
         if state == "bloqueada" else block is None,
         "proxima_acao": filled(task["proxima_acao"]) or task["proxima_acao"] is None and state == "concluida",
@@ -170,6 +178,23 @@ def check_dependencies(tasks: dict[str, dict], order: dict[str, list[str]]) -> N
             fail(f"{name}: pré-requisito sem evidência ou com tarefa aberta: {', '.join(missing)}")
 
 
+def check_content(root: Path, tasks: dict[str, dict], running: list[str]) -> str:
+    """Sem tarefa em execução, o conteúdo precisa ser o de alguma evidência registrada."""
+    if running:
+        return f"Identificador não conferido: {running[0]} em execução."
+    if not (root / ".git").exists():
+        return "Identificador não conferido: pasta sem Git."
+    closed = {task["evidencia"]["identificador"]: name for name, task in tasks.items()
+              if task["estado"] == "concluida" and "identificador" in task["evidencia"]}
+    if not closed:
+        fail("nenhuma tarefa concluída tem identificador e não há tarefa em execução.")
+    current, _ = identify(root)
+    if current not in closed:
+        fail(f"o conteúdo mudou depois da evidência e não há tarefa em execução. Identificador atual: {current}. "
+             "Registre a tarefa, com autorização do usuário, ou desfaça a mudança (harness/README.md).")
+    return f"Identificador conferido com a evidência de {closed[current]}."
+
+
 def verify(root: Path = ROOT) -> None:
     order = read_order(root / "docs/specs")
     items, titles = read_block((root / STATE).read_text(encoding="utf8"))
@@ -188,9 +213,31 @@ def verify(root: Path = ROOT) -> None:
     if len(running) > 1:
         fail(f"mais de uma tarefa em execução: {', '.join(running)}")
     check_dependencies(tasks, order)
+    content = check_content(root, tasks, running)
     current = f"{running[0]} em execução" if running else "nenhuma tarefa em execução"
     print(f"Estado atual: {current}. Dívida para C01: {', '.join(sorted(MISSING_ROWS))}.")
+    print(content)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--identificador", action="store_true", help="só imprime o identificador atual; não grava")
+    try:
+        if parser.parse_args().identificador:
+            current, new = identify(ROOT)
+            print(current)
+            print(f"Arquivos novos não rastreados que contam: {len(new)}")
+            print(*(name if name.isprintable() else ascii(name) for name in new), sep="\n", end="\n" if new else "")
+        else:
+            verify()
+    except Blocked as error:
+        print(f"Bloqueio técnico: {error}", file=sys.stderr)
+        return 2
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    verify()
+    sys.exit(main())

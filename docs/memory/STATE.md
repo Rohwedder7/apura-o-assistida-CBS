@@ -56,12 +56,15 @@
         "arquivos": ["harness/check_boundaries.py", "harness/test_check_boundaries.py", "harness/check_boundaries.mjs", "harness/test_check_boundaries.mjs", "harness/gate.py", "harness/test_gate.py", "harness/README.md"]}
     },
     {
-      "id": "H1.4C", "spec": null, "estado": "pendente", "depende_de": ["H1.4A"],
+      "id": "H1.4C", "spec": null, "estado": "concluida", "depende_de": ["H1.4A"],
       "escopo": "Mudança sem tarefa registrada.",
-      "autorizacao": null,
-      "evidencia": null,
-      "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
-      "pre_requisitos": {}, "referencia": null
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.4 · Fatia C · mudança sem tarefa (2026-12-26)",
+        "identificador": "bfc88efb805763a867f5baa4f043917c4d536a60cc8796c45b3a7201dcc00adc"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "473bcb1",
+        "arquivos": ["harness/tree_id.py", "harness/check_state.py", "harness/test_check_state.py", "harness/verify.py", "harness/README.md", "AGENTS.md"]}
     },
     {
       "id": "H1.4B", "spec": null, "estado": "pendente", "depende_de": ["H1.4C"],
@@ -713,3 +716,12 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Resultados desta execução: vermelhos antes, com verificadores vazios (Python, 13 testes com 88 falhas contando subtestes; Node, 62 de 64; `test_gate.py`, 1); depois, 13, 64 e 14 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Em cópia do código real, um import de psycopg na API e um `fetch` absoluto na web reprovam. As quatro etapas somam cerca de 2,2 s. `test:db` e `smoke_cofre` não executados.
 - Limites: só import direto; HTTP novo na API não é barrado; `fetch` por alias escapa.
 - Próxima ação: plano de H1.4C, aguardando aprovação do usuário. Próximo teste: mudança em arquivo depois da evidência, sem tarefa em execução, precisa reprovar, e hoje passa.
+
+## Harness H1.4 · Fatia C · mudança sem tarefa (2026-12-26)
+
+- Entrega: `harness/tree_id.py` calcula o identificador do conteúdo visível ao Git, sem este arquivo; `check_state.py`, no preflight, exige que ele seja o de alguma tarefa concluída quando nada está em execução; opção `--identificador`; código 2 para bloqueio técnico também em `verify.py`; regra no passo 5 de [AGENTS.md](../../AGENTS.md). [Uso, encerramento e edição à mão](../../harness/README.md).
+- Termos aprovados pelo usuário: vale para toda mudança, inclusive edição à mão; merge com mudanças reprova até haver tarefa de integração.
+- Resultados desta execução: vermelhos antes (com o campo aceito e nada comparado, 36 testes com 13 falhas e 1 erro; mudança depois da evidência saía com 0); depois, 36 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. O cálculo leva cerca de 0,07 s em 1.205 arquivos. `test:db` e `smoke_cofre` não executados.
+- Dispensadas do identificador, em lista fechada: H1.1, H1.2A, H1.3, H1.2B e H1.4A.
+- Limites: não prova que a mudança pertence à tarefa em execução nem que o usuário autorizou; quem edita este arquivo pode gravar outro valor, e a barreira é a revisão do diff; arquivo ignorado não é visto; não testado no Windows.
+- Próxima ação: plano de H1.4B, aguardando aprovação do usuário, com a decisão pendente sobre instalar `coverage` em Python. Próximo teste: relatório de cobertura ausente ou com arquivo novo omitido precisa reprovar, e hoje não há relatório.

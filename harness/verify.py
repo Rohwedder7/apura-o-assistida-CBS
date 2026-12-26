@@ -2,12 +2,14 @@
 import json
 from pathlib import Path
 import re
+import sys
 
 from check_acceptance import verify as verify_acceptance
 from check_design import verify as verify_design
 from check_docs import verify as verify_docs
 from check_skills import verify as verify_skills
 from check_state import verify as verify_state
+from tree_id import Blocked
 
 ROOT = Path(__file__).resolve().parents[1]
 PHASES = [f"{number:02d}" for number in range(8)]
@@ -225,4 +227,8 @@ def verify():
 
 
 if __name__ == "__main__":
-    verify()
+    try:
+        verify()
+    except Blocked as error:
+        print(f"Bloqueio técnico: {error}", file=sys.stderr)
+        sys.exit(2)

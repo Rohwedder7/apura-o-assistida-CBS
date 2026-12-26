@@ -2,13 +2,19 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import check_state
+import tree_id
 import verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,11 +27,15 @@ GAPS = ("05H", "05I")
 REFERENCE = {"branch": "feat/x", "head": "7239265", "arquivos": ["harness/verify.py"]}
 
 
+def evidence(identifier=None):
+    return {"data": "2026-12-25", "secao": SECTION, **({"identificador": identifier} if identifier else {})}
+
+
 def task(identifier="H1.1", estado="pendente", **changes):
     return {
         "id": identifier, "spec": None, "estado": estado, "depende_de": [], "escopo": "Escopo sintético.",
         "autorizacao": None if estado == "pendente" else "decisão sintética",
-        "evidencia": {"data": "2026-12-25", "secao": SECTION} if estado == "concluida" else None,
+        "evidencia": evidence("0" * 64) if estado == "concluida" else None,
         "bloqueio": {"tipo": "externo", "motivo": "espera sintética"} if estado == "bloqueada" else None,
         "proxima_acao": None if estado == "concluida" else "seguir", "pre_requisitos": {},
         "referencia": REFERENCE if estado == "concluida" else None,
@@ -78,6 +88,7 @@ class AcceptedTests(StateCase):
         output = self.check()
         self.assertIn("nenhuma tarefa em execução", output)
         self.assertIn("Dívida para C01: 05H, 05I", output)
+        self.assertIn("Identificador não conferido: pasta sem Git.", output)
 
     def test_one_running_task_without_spec(self):
         self.assertIn("H1.3 em execução", self.check([task("H1.1", "concluida"), task("H1.3", "em_execucao", depende_de=["H1.1"])]))
@@ -180,6 +191,210 @@ class BlockTests(StateCase):
                 self.rejects("H1.1: .*referencia", [task(referencia={**good, **changes})])
 
 
+    def test_identifier_is_required_except_for_the_closed_list(self):
+        for name in ("H1.1", "H1.2A", "H1.3", "H1.2B", "H1.4A"):
+            self.check([task(name, "concluida", evidencia=evidence())])
+        for name in ("H1.4C", "H1.4B", "M1", "G0"):
+            self.rejects(f"{name}: .*evidencia", [task(name, "concluida", evidencia=evidence())])
+        for value in ("a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n", MARK, 1, ["a" * 64]):
+            for name in ("H1.1", "M1"):
+                with self.subTest(name=name, value=value):
+                    self.rejects(f"{name}: .*evidencia", [task(name, "concluida", evidencia=evidence(value))])
+
+
+CHANGED = "Estado: o conteúdo mudou depois da evidência e não há tarefa em execução"
+
+
+class GitCase(StateCase):
+    """Repositório Git temporário, com identidade sintética passada por comando."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        for name, content in {"app/a.txt": b"um\n", "app/b.txt": b"dois\n", "app/com espaço é.txt": b"x", ".gitignore": b"ignorado/\n__pycache__/\n"}.items():
+            self.put(name, content)
+        if os.name != "nt":
+            self.put("app/quebra\nde linha.txt", b"y")
+        self.put("docs/memory/STATE.md", b"# Estado\n")
+        self.commit()
+
+    def git(self, *args, cwd=None):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        identity = ("-c", "user.name=Teste", "-c", "user.email=teste@exemplo.test", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", *identity, *args], cwd=cwd or self.root, env=env, check=True, capture_output=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "sintético")
+
+    def put(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def closed(self, name="M1"):
+        return task(name, "concluida", evidencia=evidence(tree_id.identify(self.root)[0]))
+
+
+class ContentTests(GitCase):
+    def test_any_change_after_closing_is_rejected_until_undone(self):
+        done = [self.closed()]
+        self.assertIn("Identificador conferido", self.check(done))
+        path = self.root / "app/a.txt"
+        other = self.root / "app/outro.txt"
+        cases = {
+            "alterar": (lambda: path.write_bytes(b"tres\n"), lambda: path.write_bytes(b"um\n")),
+            "criar": (lambda: other.write_bytes(b""), other.unlink),
+            "apagar": (path.unlink, lambda: path.write_bytes(b"um\n")),
+            "renomear": (lambda: path.rename(other), lambda: other.rename(path)),
+        }
+        if os.name != "nt":
+            cases["executável"] = (lambda: path.chmod(0o755), lambda: path.chmod(0o644))
+        for name, (change, undo) in cases.items():
+            with self.subTest(name):
+                change()
+                self.rejects(CHANGED, done)
+                self.rejects(tree_id.identify(self.root)[0], done)
+                undo()
+                self.check(done)
+
+    def test_swapped_contents_are_a_change(self):
+        done = [self.closed()]
+        self.put("app/a.txt", b"dois\n")
+        self.put("app/b.txt", b"um\n")
+        self.rejects(CHANGED, done)
+
+    def test_committing_the_same_content_keeps_the_value(self):
+        self.put("app/a.txt", b"novo\n")
+        self.put("app/novo.txt", b"novo\n")
+        (self.root / "app/b.txt").unlink()
+        done = [self.closed()]
+        self.check(done)
+        self.commit()
+        self.check(done)
+        self.rejects(CHANGED, [{**done[0], "evidencia": evidence("0" * 64)}])
+
+    def test_state_file_ignored_files_and_line_endings_do_not_count(self):
+        done = [self.closed()]
+        self.check(done, HISTORY + "\n- Nota nova.\n")
+        self.put("ignorado/x.txt", b"x")
+        self.put("app/a.txt", b"um\r\n")
+        self.check(done)
+        self.put("app/bin", b"\0\n")
+        binary = [self.closed()]
+        self.put("app/bin", b"\0\r\n")
+        self.rejects(CHANGED, binary)
+
+    def test_running_task_or_folder_without_git_is_not_checked(self):
+        done = self.closed()
+        self.put("app/a.txt", b"mudou\n")
+        self.assertIn("Identificador não conferido: M2 em execução.", self.check([done, task("M2", "em_execucao")]))
+        shutil.rmtree(self.root / ".git")
+        self.assertIn("Identificador não conferido: pasta sem Git.", self.check([done]))
+
+    def test_old_tasks_are_exempt_next_to_a_new_one_and_older_values_match(self):
+        first = self.closed("M1")
+        self.put("app/a.txt", b"mudou\n")
+        tasks = [task("H1.1", "concluida", evidencia=evidence()), first, self.closed("M2")]
+        self.check(tasks)
+        self.put("app/a.txt", b"um\n")
+        self.check(tasks)
+
+    def test_without_any_identifier(self):
+        for tasks in ([], [task()], [task("H1.1", "concluida", evidencia=evidence())]):
+            self.rejects("Estado: nenhuma tarefa concluída tem identificador e não há tarefa em execução.", tasks)
+
+    @unittest.skipIf(os.name == "nt", "symlink")
+    def test_symlink_uses_the_target_text(self):
+        link = self.root / "app/atalho"
+        link.symlink_to("a.txt")
+        done = [self.closed()]
+        self.check(done)
+        link.unlink()
+        link.symlink_to("inexistente")
+        self.rejects(CHANGED, done)
+
+    def test_worktree_and_git_variables(self):
+        expected = tree_id.identify(self.root)
+        with tempfile.TemporaryDirectory() as temp:
+            self.git("worktree", "add", "-q", f"{temp}/copia")
+            self.assertTrue(Path(temp, "copia/.git").is_file())
+            self.assertEqual(tree_id.identify(Path(temp, "copia")), expected)
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/inexistente", "GIT_INDEX_FILE": "/inexistente"}):
+            self.assertEqual(tree_id.identify(self.root), expected)
+
+    def test_reserved_path_is_not_read(self):
+        self.put(".env.example", b"X=\n")
+        self.check([self.closed()])
+        path = self.put(f"pri{'vate'}/{MARK}.txt", b"x")
+        path.chmod(0)
+        self.rejects("Estado: caminho reservado visível ao Git; identificador não calculado.", [task("M1", "concluida")])
+
+    def test_technical_blocks(self):
+        done = [self.closed()]
+        with mock.patch("shutil.which", return_value=None), self.assertRaisesRegex(tree_id.Blocked, "git"):
+            self.check(done)
+        self.git("init", "-q", "app/interno")
+        self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=self.root / "app/interno")
+        self.git("add", "app/interno")
+        with self.assertRaisesRegex(tree_id.Blocked, "diretório"):
+            self.check(done)
+        shutil.rmtree(self.root / ".git")
+        (self.root / ".git").mkdir()
+        with self.assertRaises(tree_id.Blocked):
+            self.check(done)
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "permissões")
+    def test_unreadable_file_blocks(self):
+        done = [self.closed()]
+        (self.root / "app/a.txt").chmod(0)
+        with self.assertRaises(tree_id.Blocked):
+            self.check(done)
+
+
+class CommandTests(GitCase):
+    """check_state.py copiado para o repositório temporário."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "harness").mkdir()
+        for name in ("check_state.py", "tree_id.py", "scan_secrets.py"):
+            shutil.copy(ROOT / "harness" / name, self.root / "harness" / name)
+        self.commit()
+
+    def run_copy(self, *args, **env):
+        return subprocess.run([sys.executable, str(self.root / "harness/check_state.py"), *args],
+                              env={**os.environ, **env}, capture_output=True, text=True, encoding="utf8")
+
+    def snapshot(self):
+        return {str(path): (path.stat().st_mtime_ns, path.read_bytes()) for path in self.root.rglob("*")
+                if path.is_file() and "__pycache__" not in path.parts}
+
+    def test_exit_codes(self):
+        self.check([self.closed()])
+        self.assertEqual(self.run_copy().returncode, 0)
+        self.put("app/a.txt", b"mudou\n")
+        changed = self.run_copy()
+        self.assertEqual((changed.returncode, changed.stdout), (1, ""))
+        self.assertTrue(changed.stderr.startswith(CHANGED), changed.stderr)
+        blocked = self.run_copy(PATH=str(self.root / "vazio"))
+        self.assertEqual((blocked.returncode, blocked.stdout), (2, ""))
+        self.assertTrue(blocked.stderr.startswith("Bloqueio técnico: "), blocked.stderr)
+
+    def test_identifier_option_prints_and_writes_nothing(self):
+        self.check([self.closed()])
+        self.put("app/novo.txt", b"x")
+        self.put("app/a.txt", b"mudou\n")
+        before = self.snapshot()
+        result = self.run_copy("--identificador")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], tree_id.identify(self.root)[0])
+        self.assertIn("app/novo.txt", result.stdout)
+        self.assertNotIn("app/a.txt", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+
+
 class OrderTests(StateCase):
     def test_running_spec_requires_prerequisites(self):
         for given in ({}, {"01A": SECTION}):
@@ -240,6 +455,15 @@ class RepositoryTests(StateCase):
             with self.assertRaisesRegex(ValueError, "Estado: x"), contextlib.redirect_stdout(io.StringIO()):
                 verify.verify()
         check.assert_called_once_with(verify.ROOT)
+
+    def test_preflight_exits_with_two_on_a_technical_block(self):
+        errors = io.StringIO()
+        with (mock.patch.object(check_state, "verify", side_effect=tree_id.Blocked("causa sintética")),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors),
+              self.assertRaises(SystemExit) as caught):
+            runpy.run_path(verify.__file__, run_name="__main__")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(errors.getvalue(), "Bloqueio técnico: causa sintética\n")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 | Regras do projeto | [Instruções Copilot](../.github/copilot-instructions.md), [regras gerais](../AGENTS.md), [regras por caminho](../.github/instructions) |
 | Skills compartilhadas | [Memória e coordenação](../.github/skills/megabrain-cbs/SKILL.md), [implementação](../.github/skills/superpoder-entrega/SKILL.md), [UI/UX](../.github/skills/figma-ui/SKILL.md), [Receita](../.github/skills/receita-cbs/SKILL.md), [conciliação](../.github/skills/conciliacao-cbs/SKILL.md), [Prisma](../.github/skills/prisma-postgres/SKILL.md), [revisão](../.github/skills/revisao-segura/SKILL.md) |
 | Hooks | [Registro JSON do Copilot](../.github/hooks/cbs.json), [implementação Node](hook.mjs), [política compartilhada](policy.mjs), [testes da política](test_policy.mjs), [testes Copilot](test_hooks.mjs), [testes Claude](test_claude_hooks.mjs) |
-| Gates | [Executor](gate.py), [preflight](verify.py) e [testes do preflight](test_verify.py), [links locais](check_docs.py) e [testes](test_check_docs.py), [registro de aceite](check_acceptance.py) e [testes](test_check_acceptance.py), [estado atual](check_state.py) e [testes](test_check_state.py), fronteiras da [API](check_boundaries.py) e da [web e persistência](check_boundaries.mjs) com testes em [Python](test_check_boundaries.py) e [Node](test_check_boundaries.mjs), [varredura de segredos](scan_secrets.py), [testes de segurança](test_security.py), [contrato dos gates](test_gate.py), [modelo de ameaças](../THREAT-MODEL.md) com [verificador](check_threat_model.py) e [testes](test_check_threat_model.py) |
+| Gates | [Executor](gate.py), [preflight](verify.py) e [testes do preflight](test_verify.py), [links locais](check_docs.py) e [testes](test_check_docs.py), [registro de aceite](check_acceptance.py) e [testes](test_check_acceptance.py), [estado atual](check_state.py) com [identificador de conteúdo](tree_id.py) e [testes](test_check_state.py), fronteiras da [API](check_boundaries.py) e da [web e persistência](check_boundaries.mjs) com testes em [Python](test_check_boundaries.py) e [Node](test_check_boundaries.mjs), [varredura de segredos](scan_secrets.py), [testes de segurança](test_security.py), [contrato dos gates](test_gate.py), [modelo de ameaças](../THREAT-MODEL.md) com [verificador](check_threat_model.py) e [testes](test_check_threat_model.py) |
 | Backup e restauração | [Script](backup_restauracao.py) e [testes](test_backup_restauracao.py), [guia](../docs/BACKUP-RESTAURACAO.md) |
 | Especificações | [Índice docs/specs](../docs/specs/README.md), [ordem de implementação](../docs/specs/SPEC.md), [registro dos 21 ATs](../docs/specs/referencias/aceite-registro.json) |
 | Integração | [GitHub Actions](../.github/workflows/ci.yml), [tarefas VS Code](../.vscode/tasks.json), [MCP Context7 no VS Code](../.vscode/mcp.json), [MCP Figma no Claude Code](../.mcp.json) |
@@ -66,7 +66,7 @@ Etapas de `seguranca`, na ordem: `test_security.py`, `scan_secrets.py`, `test_ch
 | `estado` | `pendente`, `em_execucao`, `bloqueada` ou `concluida` |
 | `depende_de` | IDs do próprio bloco |
 | `escopo`, `autorizacao` | Texto; `autorizacao` só pode ser `null` em `pendente` e `bloqueada` |
-| `evidencia` | `null` ou `data` e `secao`, com o título exato de uma seção `##` do histórico |
+| `evidencia` | `null` ou `data`, `secao` (título exato de uma seção `##` do histórico) e `identificador` do conteúdo, obrigatório em `concluida` |
 | `bloqueio` | `tipo` (`externo` ou `interno`) e `motivo` se `bloqueada`; senão, `null` |
 | `proxima_acao` | Texto; `null` só em `concluida` |
 | `pre_requisitos` | Objeto de SPEC para título de seção; vazio se não houver |
@@ -76,11 +76,37 @@ Etapas de `seguranca`, na ordem: `test_security.py`, `scan_secrets.py`, `test_ch
 - Tarefa em execução com SPEC exige, em `pre_requisitos`, cada dependência direta da tabela do [SPEC.md](../docs/specs/SPEC.md), sem tarefa aberta para ela.
 - Na tabela, reprovam linha repetida, dependência sem arquivo, ciclo e SPEC fora dela. A exceção é a dívida 05H e 05I, impressa a cada execução até C01.
 
-**Correção.** A mensagem `Estado: ...` traz o ID e o campo, sem repetir o texto. Para encerrar, escreva a seção no histórico, preencha `evidencia` e mude `estado`. Ao incluir 05H ou 05I na tabela, retire-a de `MISSING_ROWS`.
+**Correção.** A mensagem `Estado: ...` traz o ID e o campo, sem repetir o texto. Para encerrar, siga a [ordem de encerramento](#mudança-sem-tarefa). Ao incluir 05H ou 05I na tabela, retire-a de `MISSING_ROWS`.
 
 **Orientação e gate.** Nos dois clientes, `state.mjs` lê o bloco no início da sessão e após cada escrita e devolve só IDs e frases fixas, sem escopo nem motivo. É orientação: não nega ferramenta nem impede encerrar. Bloco inválido gera aviso no hook; quem reprova é o preflight, em `qualidade`. Falha em `state.mjs` não afeta o `PreToolUse`.
 
-**Limites.** Bloco desatualizado orienta errado. Mudança sem tarefa registrada só gera aviso; o controle fica para H1.4C. No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
+**Limites.** Bloco desatualizado orienta errado. Os hooks só avisam sobre mudança sem tarefa; quem reprova é o [preflight](#mudança-sem-tarefa). No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
+
+## Mudança sem tarefa
+
+Sem tarefa em execução, o preflight calcula o identificador do conteúdo (`tree_id.py`) e exige que ele seja igual ao da evidência de alguma tarefa concluída. Vale para toda mudança, de agente ou feita à mão. O identificador é um SHA-256 de caminho, tipo, bit executável e conteúdo dos arquivos que o Git vê, inclusive os novos não ignorados, sem o STATE.md. Commitar o mesmo conteúdo não muda o valor.
+
+| Situação | Resultado |
+| --- | --- |
+| Tarefa em execução ou pasta sem Git | Não confere, avisa e segue |
+| Conteúdo igual ao de uma evidência | Aprovado |
+| Conteúdo diferente, nenhum identificador registrado ou caminho reservado visível ao Git | `Estado: ...`, código 1 |
+| Git ausente, arquivo ilegível ou submódulo | `Bloqueio técnico: ...`, código 2 |
+
+**Ordem de encerramento.**
+
+1. Com a tarefa em execução, termine os arquivos e rode os gates.
+2. Escreva a seção no STATE.md.
+3. Rode `python3 harness/check_state.py --identificador`. Ele só imprime o valor e os arquivos novos que contam; confira essa lista.
+4. Grave o valor em `evidencia`, mude `estado` para `concluida` e repita os gates. Se editar outro arquivo depois disso, recalcule.
+
+**Edição à mão.** Com sua decisão, registre uma tarefa curta: `id` `M1` (depois `M2`...), `spec` `null`, `estado` `em_execucao`, `escopo` em uma frase e `autorizacao` com a data. Encerre na ordem acima. Para desistir, desfaça a mudança.
+
+**Merge e PR.** Se a `main` tiver mudanças que a branch não tem, o conteúdo do merge é novo e reprova, inclusive no PR. Traga a `main` para a branch e registre uma tarefa de integração.
+
+**Arquivo pessoal.** Arquivo novo não ignorado conta. Guarde-o fora do repositório ou em `.git/info/exclude`.
+
+**O que não prova.** Que a mudança pertence à tarefa em execução, que a evidência é verdadeira ou que o usuário autorizou. Quem edita o STATE.md pode gravar outro identificador; a barreira é a revisão do diff. Arquivo ignorado não é visto. As tarefas de `SEM_IDENTIFICADOR` são anteriores à regra; a lista é fechada. O bit executável no Windows vem do índice e não foi testado lá.
 
 ## Fronteiras e ciclos de importação
 
