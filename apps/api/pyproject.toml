@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.13,<1"]
+dev = ["coverage==7.18.0", "pytest>=8,<10", "ruff>=0.13,<1"]
 
 [tool.ruff]
 line-length = 120

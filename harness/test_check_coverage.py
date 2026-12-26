@@ -13,7 +13,7 @@ from unittest import mock
 
 import check_coverage as cc
 
-WEB, DB = "apps/web", "apps/persistence"
+API, WEB, DB = "apps/api", "apps/web", "apps/persistence"
 UPDATE, ACCEPT = "--atualizar", "--aceitar-piora"
 WEB_SCRIPT = "node --test test/*.test.ts"
 DB_SCRIPT = "npm run build && node --test test/server.test.mjs"
@@ -39,8 +39,20 @@ def lcov(files: dict[str, tuple[int, int, int]]) -> str:
     return text
 
 
+def python_report(files: dict[str, tuple[int, int]], covered: int = 2) -> dict:
+    """Relatório no formato do coverage: por arquivo, linhas e branches descobertos e `covered` cobertos de cada."""
+    def summary(lines, branches, count):
+        return {"num_statements": lines + count, "covered_lines": count, "missing_lines": lines, "excluded_lines": 0,
+                "num_branches": branches + count, "covered_branches": count, "missing_branches": branches}
+    items = {path: {"summary": summary(lines, branches, covered), "missing_lines": list(range(1, lines + 1)),
+                    "missing_branches": [[n, n + 1] for n in range(branches)]} for path, (lines, branches) in files.items()}
+    totals = summary(sum(lines for lines, _ in files.values()), sum(branches for _, branches in files.values()),
+                     covered * len(files))
+    return {"meta": {"format": 3, "version": "7.18.0", "branch_coverage": True}, "files": items, "totals": totals}
+
+
 class ProjectCase(unittest.TestCase):
-    """Raiz temporária com as duas stacks e Git próprio."""
+    """Raiz temporária com as três stacks e Git próprio."""
 
     def setUp(self):
         temp = TemporaryDirectory()
@@ -55,7 +67,9 @@ class ProjectCase(unittest.TestCase):
         env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         subprocess.run(["git", *args], cwd=self.root, env=env, check=True, capture_output=True)
 
-    def write(self, path, text=f"// {CANARY}\nexport {{}};\n"):
+    def write(self, path, text=None):
+        if text is None:
+            text = f"# {CANARY}\nx = 1\n" if path.endswith(".py") else f"// {CANARY}\nexport {{}};\n"
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf8")
@@ -81,14 +95,19 @@ class RuleTests(ProjectCase):
             self.write(f"{WEB}/src/{path}")
         for path in ("server.ts", "index.ts", "generated/client.ts"):
             self.write(f"{DB}/src/{path}")
-        self.reports = {WEB: {"src/a.ts": (3, 2, 2), "src/ok.ts": (0, 0, 0)},
+        for path in ("__init__.py", "main.py", "worker.py", "parado.py"):
+            self.write(f"{API}/cbs/{path}")
+        self.write(f"{API}/tests/test_main.py")
+        self.reports = {API: {"apps/api/cbs/__init__.py": (0, 0), "apps/api/cbs/main.py": (5, 3),
+                              "apps/api/cbs/worker.py": (0, 0)},
+                        WEB: {"src/a.ts": (3, 2, 2), "src/ok.ts": (0, 0, 0)},
                         DB: {"dist/server.js": (4, 1, 1), "dist/antigo.js": (9, 9, 9)}}
         self.raw = {}
         self.codes = {}
-        self.version = "24.19.0"
+        self.versions = {"node": "24.19.0", "python": "3.12", "coverage": "7.18.0"}
         self.ran = []
         self.during = lambda: None
-        for name, fake in (("run_suite", self.run_suite), ("node_version", lambda: self.version)):
+        for name, fake in (("run_suite", self.run_suite), ("tool_versions", lambda root: dict(self.versions))):
             patch = mock.patch.object(cc, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
@@ -102,7 +121,8 @@ class RuleTests(ProjectCase):
         self.ran.append(stack)
         self.report_folder = report.parent
         self.during()
-        text = self.raw.get(stack, lcov(self.reports[stack]))
+        text = self.raw[stack] if stack in self.raw else (
+            json.dumps(python_report(self.reports[stack])) if stack == API else lcov(self.reports[stack]))
         if text is not None:
             report.write_text(text, encoding="utf8")
         return self.codes.get(stack, 0)
@@ -120,27 +140,38 @@ class RuleTests(ProjectCase):
     def test_unchanged_project_passes_and_runs_each_suite_once(self):
         out = self.check(0, "apps/web: 2 de 3 arquivos carregados", "apps/persistence: 1 de 2 arquivos carregados",
                          "descobertos: 3 linhas, 2 branches, 2 funções", "nunca carregados: 1, com 2 linhas")
-        self.assertEqual(sorted(self.ran), [DB, WEB])
+        self.assertIn("apps/api: 3 de 4 arquivos carregados; descobertos: 5 linhas, 3 branches; nunca carregados: 1", out)
+        self.assertEqual(self.ran, [API, DB, WEB])
         self.assertFalse(self.report_folder.exists())
         self.assertNotIn("antigo", out)
 
     def test_baseline_is_readable_and_has_only_the_debt(self):
-        self.assertEqual(json.loads(self.saved), {"formato": 1, "node": "24.19.0", "stacks": {
+        self.assertEqual(json.loads(self.saved), {"formato": 2, "node": "24.19.0", "python": "3.12", "coverage": "7.18.0",
+                                                  "stacks": {
+            API: {"descobertos": {"cbs/__init__.py": {"linhas": 0, "branches": 0},
+                                  "cbs/main.py": {"linhas": 5, "branches": 3}, "cbs/worker.py": {"linhas": 0, "branches": 0}},
+                  "nunca_carregados": ["cbs/parado.py"]},
             DB: {"descobertos": {"src/server.ts": {"linhas": 4, "branches": 1, "funcoes": 1}},
                  "nunca_carregados": ["src/index.ts"]},
             WEB: {"descobertos": {"src/a.ts": {"linhas": 3, "branches": 2, "funcoes": 2},
                                   "src/ok.ts": {"linhas": 0, "branches": 0, "funcoes": 0}},
                   "nunca_carregados": ["src/tela.tsx"]}}})
         self.assertIn('"src/a.ts": {"linhas": 3, "branches": 2, "funcoes": 2}', self.saved)
+        self.assertIn('"cbs/main.py": {"linhas": 5, "branches": 3}', self.saved)
 
-    def test_each_metric_going_up_fails_in_both_stacks(self):
+    def test_each_metric_going_up_fails_in_every_stack(self):
         for stack, path, source, counts, text in (
                 (WEB, "src/a.ts", "src/a.ts", (4, 2, 2), "linhas 3 -> 4"),
                 (WEB, "src/a.ts", "src/a.ts", (3, 3, 2), "branches 2 -> 3"),
                 (WEB, "src/a.ts", "src/a.ts", (3, 2, 3), "funções 2 -> 3"),
                 (WEB, "src/a.ts", "src/a.ts", (3, 1, 3), "funções 2 -> 3"),
                 (WEB, "src/a.ts", "src/a.ts", (4, 0, 0), "linhas 3 -> 4"),
-                (DB, "dist/server.js", "src/server.ts", (5, 1, 1), "linhas 4 -> 5")):
+                (DB, "dist/server.js", "src/server.ts", (5, 1, 1), "linhas 4 -> 5"),
+                (API, "apps/api/cbs/main.py", "cbs/main.py", (6, 3), "linhas 5 -> 6, branches 3 -> 3"),
+                (API, "apps/api/cbs/main.py", "cbs/main.py", (5, 4), "linhas 5 -> 5, branches 3 -> 4"),
+                # Na API, uma medida que cai não compensa a outra.
+                (API, "apps/api/cbs/main.py", "cbs/main.py", (1, 4), "linhas 5 -> 1, branches 3 -> 4"),
+                (API, "apps/api/cbs/main.py", "cbs/main.py", (6, 0), "linhas 5 -> 6, branches 3 -> 0")):
             with self.subTest(counts=counts, stack=stack):
                 before = self.reports[stack][path]
                 self.reports[stack][path] = counts
@@ -156,6 +187,13 @@ class RuleTests(ProjectCase):
         self.saved = self.baseline.read_text(encoding="utf8")
         self.check(0)
 
+    def test_api_improvement_asks_for_the_update(self):
+        for counts in ((4, 3), (5, 2), (0, 0)):
+            with self.subTest(counts=counts):
+                self.reports[API]["apps/api/cbs/main.py"] = counts
+                self.check(1, "Melhorou: apps/api/cbs/main.py", cc.UPDATE)
+        self.check(0, args=(UPDATE,))
+
     def test_improvement_without_update_fails_with_the_command(self):
         for counts in ((2, 2, 2), (3, 1, 2), (3, 2, 1)):
             with self.subTest(counts=counts):
@@ -163,7 +201,8 @@ class RuleTests(ProjectCase):
                 self.check(1, "Melhorou: apps/web/src/a.ts", cc.UPDATE)
 
     def test_file_that_stops_being_loaded_fails(self):
-        for path, stack, source in (("src/ok.ts", WEB, "src/ok.ts"), ("dist/server.js", DB, "src/server.ts")):
+        for path, stack, source in (("src/ok.ts", WEB, "src/ok.ts"), ("dist/server.js", DB, "src/server.ts"),
+                                    ("apps/api/cbs/main.py", API, "cbs/main.py")):
             with self.subTest(source=source):
                 before = self.reports[stack].pop(path)
                 self.check(1, f"{stack}/{source}", "deixou de ser carregado")
@@ -186,8 +225,11 @@ class RuleTests(ProjectCase):
         self.write(f"{WEB}/src/novo.ts")
         self.write(f"{WEB}/src/pages/nova.tsx")
         self.write(f"{DB}/src/novo.ts")
+        self.write(f"{API}/cbs/novo.py")
+        self.write(f"{API}/cbs/sub/novo.py")
         texts = [f"{path}: arquivo novo que nenhum teste carrega"
-                 for path in (f"{WEB}/src/novo.ts", f"{WEB}/src/pages/nova.tsx", f"{DB}/src/novo.ts")]
+                 for path in (f"{WEB}/src/novo.ts", f"{WEB}/src/pages/nova.tsx", f"{DB}/src/novo.ts",
+                              f"{API}/cbs/novo.py", f"{API}/cbs/sub/novo.py")]
         self.check(1, *texts)
         self.check(1, *texts, "não atualizada", args=(UPDATE,))
 
@@ -197,6 +239,25 @@ class RuleTests(ProjectCase):
             with self.subTest(counts=counts):
                 self.reports[WEB]["src/novo.ts"] = counts
                 self.check(1, "apps/web/src/novo.ts", "arquivo novo com itens descobertos")
+
+    def test_new_api_file_in_the_report_without_any_executed_line_counts_as_never_loaded(self):
+        self.write(f"{API}/cbs/novo.py")
+        report = python_report(self.reports[API] | {"apps/api/cbs/novo.py": (2, 0)})
+        summary = report["files"]["apps/api/cbs/novo.py"]["summary"]
+        for item in (summary, report["totals"]):
+            for field in ("num_statements", "covered_lines", "num_branches", "covered_branches"):
+                item[field] -= 2
+        self.raw[API] = json.dumps(report)
+        self.check(1, "apps/api/cbs/novo.py: arquivo novo que nenhum teste carrega")
+
+    def test_new_api_file_with_any_debt_fails_and_without_debt_passes(self):
+        self.write(f"{API}/cbs/sub/novo.py")
+        for counts in ((1, 0), (0, 1)):
+            with self.subTest(counts=counts):
+                self.reports[API]["apps/api/cbs/sub/novo.py"] = counts
+                self.check(1, "apps/api/cbs/sub/novo.py", "arquivo novo com itens descobertos")
+        self.reports[API]["apps/api/cbs/sub/novo.py"] = (0, 0)
+        self.check(0, "4 de 5 arquivos", "novos sem dívida, fora da baseline: 1")
 
     def test_new_file_fully_covered_passes_and_stays_protected(self):
         self.write(f"{WEB}/src/novo.ts")
@@ -227,15 +288,49 @@ class RuleTests(ProjectCase):
                 self.check(2, "Bloqueio técnico", "relatório")
                 self.check(2, args=(UPDATE, ACCEPT))
 
+    def test_unusable_api_report_is_a_technical_block(self):
+        def changed(edit):
+            report = python_report(self.reports[API])
+            edit(report, report["files"]["apps/api/cbs/main.py"])
+            return json.dumps(report)
+
+        def excluded(report, item):
+            item["summary"]["excluded_lines"] = report["totals"]["excluded_lines"] = 1
+
+        for name, text in {
+            "ausente": None, "vazio": "", "outra raiz": "[]", "sem arquivos": json.dumps(python_report({})),
+            "cortado": json.dumps(python_report(self.reports[API]))[:-20],
+            "sem totais": changed(lambda report, item: report.pop("totals")),
+            "sem resumo": changed(lambda report, item: item.pop("summary")),
+            "sem campo": changed(lambda report, item: item["summary"].pop("missing_branches")),
+            "sem branches": changed(lambda report, item: report["meta"].update(branch_coverage=False)),
+            "outro formato": changed(lambda report, item: report["meta"].update(format=4)),
+            "arquivo não fecha": changed(lambda report, item: item["summary"].update(covered_lines=9)),
+            "lista não fecha": changed(lambda report, item: item["missing_lines"].pop()),
+            "total não fecha": changed(lambda report, item: report["files"].pop("apps/api/cbs/worker.py")),
+            "texto": changed(lambda report, item: item["summary"].update(missing_lines="5")),
+        }.items():
+            with self.subTest(name):
+                self.raw[API] = text
+                self.check(2, "Bloqueio técnico", "relatório")
+                self.check(2, args=(UPDATE, ACCEPT))
+        self.raw[API] = changed(excluded)
+        self.check(2, "excluída", cc.COVERAGE_RC)
+        self.check(2, args=(UPDATE, ACCEPT))
+
     def test_invalid_or_missing_baseline_is_a_technical_block(self):
         entry = '{"linhas": 3, "branches": 2, "funcoes": 2}'
         for name, text in {
-            "vazia": "", "json quebrado": self.saved[:-5], "outra raiz": "[]", "sem stack": json.dumps({"formato": 1}),
+            "vazia": "", "json quebrado": self.saved[:-5], "outra raiz": "[]", "sem stack": json.dumps({"formato": 2}),
+            "formato anterior": self.saved.replace('"formato": 2', '"formato": 1'),
+            "função na api": self.saved.replace('{"linhas": 5, "branches": 3}', '{"linhas": 5, "branches": 3, "funcoes": 0}'),
+            "web sem funções": self.saved.replace(entry, '{"linhas": 3, "branches": 2}'),
+            "sem coverage": self.saved.replace('  "coverage": "7.18.0",\n', ""),
             "negativo": self.saved.replace('"linhas": 3', '"linhas": -3'),
             "booleano": self.saved.replace('"linhas": 3', '"linhas": true'),
             "texto": self.saved.replace('"linhas": 3', '"linhas": "3"'),
             "chave repetida": self.saved.replace(f'"src/a.ts": {entry}', f'"src/a.ts": {entry}, "src/a.ts": {entry}'),
-            "campo a mais": self.saved.replace('"formato": 1', '"formato": 1, "data": "x"'),
+            "campo a mais": self.saved.replace('"formato": 2', '"formato": 2, "data": "x"'),
             "versão estranha": self.saved.replace("24.19.0", "24"),
         }.items():
             with self.subTest(name):
@@ -252,13 +347,18 @@ class RuleTests(ProjectCase):
             self.assertFalse(self.baseline.exists())
         self.assertEqual(self.ran, [])
 
-    def test_other_node_version_blocks_until_the_debt_is_accepted(self):
-        self.version = "24.20.0"
-        for args in ((), (UPDATE,)):
-            self.check(2, "24.19.0", "24.20.0", args=args)
-        self.assertEqual(self.ran, [])
-        self.check(0, "24.19.0 -> 24.20.0", args=(UPDATE, ACCEPT))
-        self.assertIn('"node": "24.20.0"', self.baseline.read_text(encoding="utf8"))
+    def test_other_tool_version_blocks_until_the_debt_is_accepted(self):
+        for tool, version in (("node", "24.20.0"), ("python", "3.13"), ("coverage", "7.19.0")):
+            with self.subTest(tool=tool):
+                before = self.versions[tool]
+                self.versions[tool] = version
+                self.ran.clear()
+                for args in ((), (UPDATE,)):
+                    self.check(2, before, version, args=args)
+                self.assertEqual(self.ran, [])
+                self.check(0, f"{before} -> {version}", args=(UPDATE, ACCEPT))
+                self.saved = self.baseline.read_text(encoding="utf8")
+                self.assertIn(f'"{tool}": "{version}"', self.saved)
 
     def test_tree_changed_during_the_run_fails_and_is_never_recorded(self):
         for args in ((), (UPDATE,), (UPDATE, ACCEPT)):
@@ -285,7 +385,7 @@ class RuleTests(ProjectCase):
     def test_failing_suite_returns_its_code_without_comparing(self):
         self.reports[WEB]["src/a.ts"] = (1, 1, 1)
         for code in (1, 7):
-            for stack in (WEB, DB):
+            for stack in (API, WEB, DB):
                 self.codes = {stack: code}
                 for args in ((), (UPDATE,), (UPDATE, ACCEPT)):
                     with self.subTest(code=code, stack=stack, args=args):
@@ -355,26 +455,66 @@ class CommandTests(ProjectCase):
             with self.assertRaisesRegex(cc.Blocked, "nenhum arquivo"):
                 cc.test_files(self.root, stack)
 
-    def test_missing_program_is_a_technical_block(self):
-        with mock.patch.object(shutil, "which", return_value=None), self.assertRaisesRegex(cc.Blocked, "node"):
-            cc.node_version()
+    def test_missing_program_or_environment_is_a_technical_block(self):
+        for name in ("node", "uv"):
+            with mock.patch.object(shutil, "which", lambda program: None if program == name else program), \
+                    mock.patch.object(cc.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1.2.3 4.5.6\n")), \
+                    self.assertRaisesRegex(cc.Blocked, name):
+                cc.tool_versions(self.root)
+        with mock.patch.object(cc.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")), \
+                self.assertRaises(cc.Blocked):
+            cc.tool_versions(self.root)
+
+    def test_api_suite_ignores_variables_that_would_change_the_measurement(self):
+        inherited = {"COVERAGE_RCFILE": "x", "COVERAGE_CORE": "pytrace", "COVERAGE_PROCESS_START": "x", "CBS_AMBIENTE": "x",
+                     "PYTEST_ADDOPTS": "-k nada", "PYTEST_PLUGINS": "x", "CANARIO": "fica"}
+        seen = []
+
+        def run(command, **options):
+            seen.append(options["env"])
+            return subprocess.CompletedProcess(command, 0)
+
+        with (mock.patch.dict(os.environ, inherited), mock.patch.object(cc.subprocess, "run", run),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(cc.run_suite(self.root, API, Path("/fora/0")), 0)
+        self.assertEqual(len(seen), 2)
+        for env in seen:
+            left = {name: value for name, value in env.items() if name in inherited or name.startswith(("COVERAGE_", "CBS_", "PYTEST_"))}
+            self.assertEqual(left, {"COVERAGE_CORE": "ctrace", "COVERAGE_FILE": left["COVERAGE_FILE"], "CANARIO": "fica"})
+            self.assertEqual(Path(left["COVERAGE_FILE"]).parent, Path("/fora"))
+
+    def test_failure_only_in_the_json_step_is_a_technical_block(self):
+        codes = iter((0, 1))
+        with (mock.patch.object(cc.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, next(codes))),
+              contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(cc.Blocked, "relatório")):
+            cc.run_suite(self.root, API, Path("/fora/0"))
 
     def test_real_repository_scripts_are_accepted(self):
-        self.assertEqual(set(cc.STACKS), {WEB, DB})
-        for stack in cc.STACKS:
+        self.assertEqual(list(cc.STACKS), [API, DB, WEB])
+        for stack in (DB, WEB):
             self.assertGreater(len(cc.test_files(cc.ROOT, stack)), 10)
 
 
 class EndToEndTests(ProjectCase):
-    """Projeto mínimo com Node e npm de verdade: coleta, comparação e códigos."""
+    """Projeto mínimo com uv, coverage, Node e npm de verdade: coleta, comparação e códigos."""
 
     ONE, TWO = "test('um', () => { dobro(0); });\n", "test('dois', () => { dobro(2); });\n"
+
+    API_ONE, API_TWO = "def test_api_um():\n    assert dobro(0) == 0\n", "def test_api_dois():\n    assert dobro(2) == 4\n"
+    RULE = "import asyncio\n\n\ndef dobro(x):\n    if x > 1:\n        return asyncio.run(asyncio.to_thread(calcula, x))\n    return 0\n\n\n" \
+           "def calcula(x):\n    total = x * 2\n    return total\n"
 
     def setUp(self):
         super().setUp()
         self.manifest(WEB, WEB_SCRIPT)
         self.manifest(DB, DB_SCRIPT, build="node build.mjs")
-        self.write(".gitignore", "dist/\n")
+        self.write(".gitignore", "dist/\n__pycache__/\n.pytest_cache/\n")
+        self.write(f"{API}/pyproject.toml", '[project]\nname = "sintetico"\nversion = "0"\nrequires-python = ">=3.12"\n\n'
+                                            '[tool.pytest.ini_options]\npythonpath = ["."]\n')
+        shutil.copy(cc.ROOT / cc.COVERAGE_RC, self.root / cc.COVERAGE_RC)
+        self.write(f"{API}/cbs/__init__.py", "")
+        self.write(f"{API}/cbs/regra.py", self.RULE)
+        self.write_api_test(self.API_ONE + self.API_TWO)
         self.write(f"{WEB}/src/dobro.ts", "export function dobro(x: number) {\n  if (x > 1) {\n    return x * 2;\n  }\n  return 0;\n}\n")
         self.write_test(self.ONE + self.TWO)
         self.write(f"{DB}/src/server.ts", "export const porta = 1;\n")
@@ -387,10 +527,16 @@ class EndToEndTests(ProjectCase):
     def write_test(self, cases):
         self.write(f"{WEB}/test/dobro.test.ts", f"import test from 'node:test';\nimport {{ dobro }} from '../src/dobro.ts';\n{cases}")
 
+    def write_api_test(self, cases):
+        self.write(f"{API}/tests/test_regra.py", f"from cbs.regra import dobro\n\n\n{cases}")
+
     def run_checker(self, *args):
+        # O uv usa o ambiente já instalado do repositório, sem sincronizar: não baixa nem altera nada.
+        env = {**os.environ, "UV_NO_SYNC": "1", "UV_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+               "UV_PROJECT_ENVIRONMENT": str(cc.ROOT / "apps/api/.venv")}
         program = "import sys, pathlib, check_coverage as cc; cc.ROOT = pathlib.Path(sys.argv.pop(1)); sys.exit(cc.main())"
         result = subprocess.run([sys.executable, "-c", program, str(self.root), *args], cwd=Path(cc.__file__).parent,
-                                capture_output=True, encoding="utf8", timeout=120)
+                                env=env, capture_output=True, encoding="utf8", timeout=120)
         return result.returncode, result.stdout + result.stderr
 
     def test_real_collection_from_creation_to_regression(self):
@@ -398,12 +544,15 @@ class EndToEndTests(ProjectCase):
         self.assertEqual(code, 0, out)
         saved = self.baseline.read_text(encoding="utf8")
         self.assertEqual(json.loads(saved)["stacks"], {
+            API: {"descobertos": {"cbs/__init__.py": {"linhas": 0, "branches": 0}, "cbs/regra.py": {"linhas": 0, "branches": 0}},
+                  "nunca_carregados": []},
             DB: {"descobertos": {"src/server.ts": {"linhas": 0, "branches": 0, "funcoes": 0}}, "nunca_carregados": []},
             WEB: {"descobertos": {"src/dobro.ts": {"linhas": 0, "branches": 0, "funcoes": 0}}, "nunca_carregados": []}})
         code, out = self.run_checker()
         self.assertEqual(code, 0, out)
         self.assertIn("porta", out)  # o resultado dos testes continua na saída
         self.assertIn("dois", out)
+        self.assertIn("2 passed", out)
 
         self.write_test(self.ONE)
         code, out = self.run_checker()
@@ -420,6 +569,36 @@ class EndToEndTests(ProjectCase):
         code, out = self.run_checker()
         self.assertEqual(code, 2, out)
         self.assertIn("node:coverage", out)
+        self.assertEqual(self.baseline.read_text(encoding="utf8"), saved)
+
+    def test_real_api_regressions(self):
+        self.write_api_test(self.API_ONE + self.API_TWO)
+        self.assertEqual(self.run_checker(UPDATE, ACCEPT)[0], 0)
+        saved = self.baseline.read_text(encoding="utf8")
+
+        self.write_api_test(self.API_ONE)
+        code, out = self.run_checker()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Piorou: apps/api/cbs/regra.py: linhas 0 -> 3, branches 0 -> 1", out)
+
+        self.write_api_test(self.API_ONE + self.API_TWO)
+        for name in ("nunca.py", "sub/nunca.py"):
+            self.write(f"{API}/cbs/{name}", "def f():\n    return 1\n")
+        self.write(f"{API}/cbs/regra.py", self.RULE + "\n\ndef escondida(x):  # pragma: no cover\n    return x\n\n\n"
+                   "def ramo(x):\n    if x:  # pragma: no branch\n        x = 0\n    return x\n\n\nramo(1)\n")
+        code, out = self.run_checker()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Piorou: apps/api/cbs/regra.py: linhas 0 -> 1, branches 0 -> 1", out)
+        for name in ("nunca.py", "sub/nunca.py"):
+            self.assertIn(f"Piorou: apps/api/cbs/{name}: arquivo novo que nenhum teste carrega", out)
+
+        for cases, expected in ((self.API_ONE + "def test_falha():\n    assert False\n", 1), ("", 5)):
+            self.write_api_test(cases)
+            for args in ((), (UPDATE, ACCEPT)):
+                code, out = self.run_checker(*args)
+                self.assertEqual(code, expected, out)
+                self.assertIn("apps/api saiu com", out)
+                self.assertNotIn("Piorou", out)
         self.assertEqual(self.baseline.read_text(encoding="utf8"), saved)
 
     def test_failing_build_stops_before_the_tests(self):

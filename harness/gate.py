@@ -23,7 +23,6 @@ QUALITY = [
     ["node", "--test", "harness/test_hooks.mjs"],
     ["node", "--test", "harness/test_claude_hooks.mjs"],
     [*UV, "ruff", "check", "apps/api"],
-    [*UV, "pytest", "-q", "apps/api/tests"],
     ["npm", "run", "check:persistence"],
     [PYTHON, "harness/test_check_boundaries.py"],
     [PYTHON, "harness/check_boundaries.py"],
@@ -31,7 +30,8 @@ QUALITY = [
     ["node", "harness/check_boundaries.mjs"],
     ["npm", "run", "build", "-w", "@cbs/persistence"],
     [PYTHON, "harness/test_check_coverage.py"],
-    # Roda as suítes da persistência (rotas com Prisma stub) e da web e compara a cobertura com a baseline.
+    # Roda o pytest da API e as suítes da persistência (rotas com Prisma stub) e da web e compara a cobertura
+    # com a baseline.
     # Os testes com PostgreSQL real ficam em `test:db`.
     [PYTHON, "harness/check_coverage.py"],
     ["npm", "run", "build:web"],

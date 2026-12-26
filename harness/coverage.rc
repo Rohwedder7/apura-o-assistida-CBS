@@ -1,0 +1,11 @@
+# Usado só por harness/check_coverage.py. Nada fica fora da conta: `(?!)` nunca casa e anula as exclusões
+# padrão do coverage, como `pragma: no cover`, `pragma: no branch`, `TYPE_CHECKING` e corpos `...`.
+[run]
+branch = True
+source = apps/api/cbs
+relative_files = True
+
+[report]
+exclude_lines = (?!)
+partial_branches = (?!)
+partial_branches_always = (?!)

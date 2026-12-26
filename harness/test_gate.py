@@ -45,10 +45,9 @@ BASELINE_QUALITY = [
     ["node", "--test", "harness/test_hooks.mjs"],
     ["node", "--test", "harness/test_claude_hooks.mjs"],
     [*UV, "ruff", "check", "apps/api"],
-    [*UV, "pytest", "-q", "apps/api/tests"],
     ["npm", "run", "check:persistence"],
     ["npm", "run", "build", "-w", "@cbs/persistence"],
-    # As suítes da persistência e da web rodam dentro de check_coverage.py (H1.4B); ver CoverageStageTests.
+    # As suítes da API, da persistência e da web rodam dentro de check_coverage.py (H1.4B e H1.4D); ver CoverageStageTests.
     [PY, "harness/check_coverage.py"],
     ["npm", "run", "build:web"],
 ]
@@ -83,7 +82,7 @@ class StageListTests(unittest.TestCase):
 
 
 class CoverageStageTests(unittest.TestCase):
-    """check_coverage.py substitui `npm run test` das duas stacks: precisa rodar as duas e barrar o gate."""
+    """check_coverage.py substitui o pytest da API e o `npm run test` das outras duas stacks: precisa rodar as três."""
 
     def test_coverage_stages_run_after_the_build_and_before_the_web_build(self):
         start = gate.QUALITY.index(["npm", "run", "build", "-w", "@cbs/persistence"]) + 1
@@ -93,7 +92,10 @@ class CoverageStageTests(unittest.TestCase):
             ["npm", "run", "build:web"],
         ])
 
-    def test_coverage_stage_runs_every_test_file_of_both_stacks(self):
+    def test_api_suite_runs_only_inside_the_coverage_stage(self):
+        self.assertEqual([stage for stage in gate.QUALITY if "pytest" in stage], [])
+
+    def test_coverage_stage_runs_every_test_file_of_the_three_stacks(self):
         calls = []
 
         def run(command, **options):
@@ -104,10 +106,13 @@ class CoverageStageTests(unittest.TestCase):
             for stack in check_coverage.STACKS:
                 self.assertEqual(check_coverage.run_suite(gate.ROOT, stack, Path("relatorio")), 0)
         database, web = gate.ROOT / "apps/persistence", gate.ROOT / "apps/web"
-        self.assertEqual([folder for folder, _ in calls], [database, database, web])
-        self.assertEqual(calls[0][1], ["run", "build"])
+        self.assertEqual([folder for folder, _ in calls], [gate.ROOT, gate.ROOT, database, database, web])
+        self.assertEqual(calls[0][1], [*UV[1:], "coverage", "run", "--rcfile=harness/coverage.rc", "-m", "pytest", "-q",
+                                       "apps/api/tests"])
+        self.assertEqual(calls[1][1][:len(UV) + 1], [*UV[1:], "coverage", "json"])
+        self.assertEqual(calls[2][1], ["run", "build"])
         named = json.loads((database / "package.json").read_text(encoding="utf8"))["scripts"]["test"].split()[6:]
-        for (_, command), files in ((calls[1], named), (calls[2], [f"test/{path.name}" for path in sorted((web / "test").glob("*.test.ts"))])):
+        for (_, command), files in ((calls[3], named), (calls[4], [f"test/{path.name}" for path in sorted((web / "test").glob("*.test.ts"))])):
             self.assertEqual(command[0], "--test")
             self.assertGreater(len(files), 10)
             self.assertEqual(command[-len(files):], files)

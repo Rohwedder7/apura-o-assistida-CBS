@@ -78,8 +78,19 @@
         "arquivos": ["harness/check_coverage.py", "harness/coverage-baseline.json", "harness/test_check_coverage.py", "harness/gate.py", "harness/test_gate.py", "harness/README.md", ".github/workflows/ci.yml", "AGENTS.md", "COMECE-AQUI.md"]}
     },
     {
-      "id": "H1.4D", "spec": null, "estado": "pendente", "depende_de": ["H1.4B"],
+      "id": "H1.4D", "spec": null, "estado": "concluida", "depende_de": ["H1.4B"],
       "escopo": "Cobertura da API em Python.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.4 · Fatia D · cobertura da API (2026-12-26)",
+        "identificador": "359b8fa9d52a7c2cf1e08ab191af27d2ae9d18a72a74558a3778b84b3486bd7c"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "7d7752f",
+        "arquivos": ["harness/coverage.rc", "harness/check_coverage.py", "harness/coverage-baseline.json", "harness/test_check_coverage.py", "harness/gate.py", "harness/test_gate.py", "harness/README.md", "apps/api/pyproject.toml", "apps/api/uv.lock"]}
+    },
+    {
+      "id": "H1.5", "spec": null, "estado": "pendente", "depende_de": ["H1.4D"],
+      "escopo": "Retomada com contexto limpo e aceite de H1.",
       "autorizacao": null,
       "evidencia": null,
       "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
@@ -745,3 +756,12 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Resultados desta execução: vermelhos antes, com o verificador vazio (31 testes com 83 falhas e 1 erro, contando subtestes; `test_gate.py`, 3 falhas e 1 erro); depois, 31 e 17 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Em cópia do repositório: intacta passa; dois casos de `money.test.ts` retirados, `pagination.test.ts` apagado e arquivos `.ts` e `.tsx` novos reprovam; desfeito passa. O gate ficou cerca de 12 s mais longo. `test:db`, `smoke_cofre` e a CI não foram executados.
 - Limites: linha executada não prova regra certa; arquivo nunca carregado pode crescer; contagem no Linux e na CI não verificada, e diferença lá reprova o primeiro push; um agente consegue rodar `--aceitar-piora`, e o controle é a revisão do diff.
 - Próxima ação: plano de H1.4D, aguardando aprovação do usuário, com a decisão pendente sobre instalar `coverage` em Python. Próximo teste: retirar um teste da API precisa reprovar, e hoje passa.
+
+## Harness H1.4 · Fatia D · cobertura da API (2026-12-26)
+
+- Entrega: `harness/check_coverage.py` passa a medir também a API, com `coverage` 7.18.0 (grupo `dev`) e `harness/coverage.rc`, sem nenhuma exclusão; a etapa do pytest saiu de `qualidade` e roda dentro dele, uma vez. A baseline passa ao formato 2, com as versões do Python e do `coverage`. [Regras, atualização e limites](../../harness/README.md). Em `apps/`, só `pyproject.toml` e `uv.lock` da API mudaram.
+- Termos aprovados pelo usuário: instalar `coverage` 7.18.0; a dívida atual da API vira referência; na API, subir linhas ou branches descobertos reprova, mesmo com a outra medida caindo; funções não são medidas. `--aceitar-piora` foi usado uma vez, para recriar a baseline; os blocos da web e da persistência saíram idênticos.
+- Baseline da API: 58 de 58 arquivos carregados, 653 linhas e 360 branches descobertos. Maiores: persistence (146 e 57), worker (69 e 35), relatorios_fontes (58 e 37). Seis medições iguais, linha a linha: três sem carga e três simultâneas com a CPU ocupada.
+- Resultados desta execução: vermelhos antes, com o verificador vazio (38 testes com 125 falhas e 1 erro, contando subtestes) e com o de H1.4B (`test_gate.py`, 2 falhas); depois, 38 e 18 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Em cópia do repositório: intacta passa; `test_rawstore.py` apagado, `.py` novo sem teste (inclusive em subpasta) e `pragma: no cover` em código novo reprovam; desfeito passa. A suíte da API passou de 33 s para 54 s. `test:db`, `smoke_cofre` e a CI não foram executados.
+- Limites: mede-se linha executada, não número nem qualidade dos testes: apagar teste redundante passa, nas três stacks; `import cbs.main` em subprocesso não é medido; relógio e sorteio nos testes podem mudar a contagem; igualdade entre macOS e Linux não verificada, e diferença reprova o primeiro push.
+- Próxima ação: plano de H1.5, aguardando o usuário. Próximo teste: uma sessão nova, sem contexto anterior, precisa retomar a tarefa certa só pelo repositório.
