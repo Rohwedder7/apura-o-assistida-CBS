@@ -67,8 +67,19 @@
         "arquivos": ["harness/tree_id.py", "harness/check_state.py", "harness/test_check_state.py", "harness/verify.py", "harness/README.md", "AGENTS.md"]}
     },
     {
-      "id": "H1.4B", "spec": null, "estado": "pendente", "depende_de": ["H1.4C"],
-      "escopo": "Cobertura de testes.",
+      "id": "H1.4B", "spec": null, "estado": "concluida", "depende_de": ["H1.4C"],
+      "escopo": "Cobertura da web e da persistência.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.4 · Fatia B · cobertura da web e da persistência (2026-12-26)",
+        "identificador": "208d3445c1a5f2bdf215abf930440f603a9d9bf92d16d51f350ed49260452579"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "7d932aa",
+        "arquivos": ["harness/check_coverage.py", "harness/coverage-baseline.json", "harness/test_check_coverage.py", "harness/gate.py", "harness/test_gate.py", "harness/README.md", ".github/workflows/ci.yml", "AGENTS.md", "COMECE-AQUI.md"]}
+    },
+    {
+      "id": "H1.4D", "spec": null, "estado": "pendente", "depende_de": ["H1.4B"],
+      "escopo": "Cobertura da API em Python.",
       "autorizacao": null,
       "evidencia": null,
       "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
@@ -725,3 +736,12 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Dispensadas do identificador, em lista fechada: H1.1, H1.2A, H1.3, H1.2B e H1.4A.
 - Limites: não prova que a mudança pertence à tarefa em execução nem que o usuário autorizou; quem edita este arquivo pode gravar outro valor, e a barreira é a revisão do diff; arquivo ignorado não é visto; não testado no Windows.
 - Próxima ação: plano de H1.4B, aguardando aprovação do usuário, com a decisão pendente sobre instalar `coverage` em Python. Próximo teste: relatório de cobertura ausente ou com arquivo novo omitido precisa reprovar, e hoje não há relatório.
+
+## Harness H1.4 · Fatia B · cobertura da web e da persistência (2026-12-26)
+
+- Entrega: `harness/check_coverage.py` roda as duas suítes uma vez, com a coleta nativa do Node, e compara os itens descobertos por arquivo com `harness/coverage-baseline.json`; em `qualidade`, ele e seus testes substituem os dois `npm run test`. Node 24.19.0 fixado em `ci.yml` e exigido localmente. [Regras, atualização e limites](../../harness/README.md). Nada mudou em `apps/`.
+- Termos aprovados pelo usuário: a dívida medida vira a baseline inicial; dívida só aumenta com autorização do usuário, inclusive para tela `.tsx` nova e código novo de banco na persistência; Dockerfiles ficam como estão. `--aceitar-piora` foi usado uma vez, para criar a baseline.
+- Baseline: persistência com 29 de 31 arquivos carregados e 3616 linhas, 87 branches e 223 funções descobertas; web com 27 de 118 e 37, 77 e 67; 91 arquivos da web (9429 linhas) nunca carregados. Três execuções iguais, e outras três com a CPU sob carga.
+- Resultados desta execução: vermelhos antes, com o verificador vazio (31 testes com 83 falhas e 1 erro, contando subtestes; `test_gate.py`, 3 falhas e 1 erro); depois, 31 e 17 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Em cópia do repositório: intacta passa; dois casos de `money.test.ts` retirados, `pagination.test.ts` apagado e arquivos `.ts` e `.tsx` novos reprovam; desfeito passa. O gate ficou cerca de 12 s mais longo. `test:db`, `smoke_cofre` e a CI não foram executados.
+- Limites: linha executada não prova regra certa; arquivo nunca carregado pode crescer; contagem no Linux e na CI não verificada, e diferença lá reprova o primeiro push; um agente consegue rodar `--aceitar-piora`, e o controle é a revisão do diff.
+- Próxima ação: plano de H1.4D, aguardando aprovação do usuário, com a decisão pendente sobre instalar `coverage` em Python. Próximo teste: retirar um teste da API precisa reprovar, e hoje passa.

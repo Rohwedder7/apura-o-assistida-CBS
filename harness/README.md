@@ -6,7 +6,7 @@
 | Regras do projeto | [Instruções Copilot](../.github/copilot-instructions.md), [regras gerais](../AGENTS.md), [regras por caminho](../.github/instructions) |
 | Skills compartilhadas | [Memória e coordenação](../.github/skills/megabrain-cbs/SKILL.md), [implementação](../.github/skills/superpoder-entrega/SKILL.md), [UI/UX](../.github/skills/figma-ui/SKILL.md), [Receita](../.github/skills/receita-cbs/SKILL.md), [conciliação](../.github/skills/conciliacao-cbs/SKILL.md), [Prisma](../.github/skills/prisma-postgres/SKILL.md), [revisão](../.github/skills/revisao-segura/SKILL.md) |
 | Hooks | [Registro JSON do Copilot](../.github/hooks/cbs.json), [implementação Node](hook.mjs), [política compartilhada](policy.mjs), [testes da política](test_policy.mjs), [testes Copilot](test_hooks.mjs), [testes Claude](test_claude_hooks.mjs) |
-| Gates | [Executor](gate.py), [preflight](verify.py) e [testes do preflight](test_verify.py), [links locais](check_docs.py) e [testes](test_check_docs.py), [registro de aceite](check_acceptance.py) e [testes](test_check_acceptance.py), [estado atual](check_state.py) com [identificador de conteúdo](tree_id.py) e [testes](test_check_state.py), fronteiras da [API](check_boundaries.py) e da [web e persistência](check_boundaries.mjs) com testes em [Python](test_check_boundaries.py) e [Node](test_check_boundaries.mjs), [varredura de segredos](scan_secrets.py), [testes de segurança](test_security.py), [contrato dos gates](test_gate.py), [modelo de ameaças](../THREAT-MODEL.md) com [verificador](check_threat_model.py) e [testes](test_check_threat_model.py) |
+| Gates | [Executor](gate.py), [preflight](verify.py) e [testes do preflight](test_verify.py), [links locais](check_docs.py) e [testes](test_check_docs.py), [registro de aceite](check_acceptance.py) e [testes](test_check_acceptance.py), [estado atual](check_state.py) com [identificador de conteúdo](tree_id.py) e [testes](test_check_state.py), fronteiras da [API](check_boundaries.py) e da [web e persistência](check_boundaries.mjs) com testes em [Python](test_check_boundaries.py) e [Node](test_check_boundaries.mjs), [cobertura da web e da persistência](check_coverage.py) com [baseline](coverage-baseline.json) e [testes](test_check_coverage.py), [varredura de segredos](scan_secrets.py), [testes de segurança](test_security.py), [contrato dos gates](test_gate.py), [modelo de ameaças](../THREAT-MODEL.md) com [verificador](check_threat_model.py) e [testes](test_check_threat_model.py) |
 | Backup e restauração | [Script](backup_restauracao.py) e [testes](test_backup_restauracao.py), [guia](../docs/BACKUP-RESTAURACAO.md) |
 | Especificações | [Índice docs/specs](../docs/specs/README.md), [ordem de implementação](../docs/specs/SPEC.md), [registro dos 21 ATs](../docs/specs/referencias/aceite-registro.json) |
 | Integração | [GitHub Actions](../.github/workflows/ci.yml), [tarefas VS Code](../.vscode/tasks.json), [MCP Context7 no VS Code](../.vscode/mcp.json), [MCP Figma no Claude Code](../.mcp.json) |
@@ -25,7 +25,7 @@
 - **design** (`check_design.py`) exige as 10 seções do DESIGN.md, tokens iguais aos de `index.css` nos dois sentidos (toda cor do CSS documentada; todo token documentado existente e com o mesmo valor), MCPs `shadcn`, `chrome-devtools` e `21st` presentes nos dois arquivos de configuração com pacote `npx` em versão exata (sem `@latest`), cabeçalhos só por variável ou input, `chrome-devtools` com `--isolated` e `--no-usage-statistics`, agentes ligados à skill `frontend-ux-cbs` e Build sem `evaluate_script`, `upload_file` ou `set_logpoints`. Não substitui revisão visual nem inspeção no navegador.
 - **links locais** (`check_docs.py`) resolve links Markdown relativos e caminhos do repositório citados em Markdown da raiz, `docs/`, `harness/`, `contracts/`, perfis e instruções Copilot/Claude, skills locais, wrapper Figma e skills exclusivas do Claude. URLs externas não são consultadas e o conteúdo upstream das skills vendorizadas fica fora, pois é fixado por hash.
 - **registro de aceite** (`check_acceptance.py`) exige os 21 ATs da [matriz](../docs/specs/referencias/aceite-e-operacao.md) no [registro](../docs/specs/referencias/aceite-registro.json), com título e RF iguais. Um AT `implementado` ou `validado` precisa apontar para arquivo de teste existente que cite o ID. Com todos `pendente`, o resultado é informativo e não indica cobertura de aceite.
-- **qualidade** executa o preflight e os testes da harness (preflight, links, aceite, skills, contrato dos gates, política e hooks), aplica Ruff, executa os testes FastAPI (`apps/api/tests`), valida schema e geração Prisma, confere [fronteiras e ciclos de importação](#fronteiras-e-ciclos-de-importação), compila o serviço TypeScript e faz typecheck e build web. Não há testes end-to-end de navegador nem testes contra PostgreSQL real nesse gate.
+- **qualidade** executa o preflight e os testes da harness (preflight, links, aceite, skills, contrato dos gates, política e hooks), aplica Ruff, executa os testes FastAPI (`apps/api/tests`), valida schema e geração Prisma, confere [fronteiras e ciclos de importação](#fronteiras-e-ciclos-de-importação), compila o serviço TypeScript, roda os testes da persistência sem banco e da web com [cobertura](#cobertura-da-web-e-da-persistência) e faz typecheck e build web. Não há testes end-to-end de navegador nem testes contra PostgreSQL real nesse gate.
 - **seguranca** testa o scanner, detecta nomes de arquivos reservados e alguns formatos conhecidos de segredos em código, confere o modelo de ameaças, aplica regras de segurança Ruff ao backend, executa os testes de API dos controles obrigatórios e audita dependências com uv e npm. O npm reprova achados altos/críticos. Em repositório Git, o scanner considera os arquivos rastreados e os arquivos novos visíveis ao Git. Em uma pasta extraída, percorre os arquivos locais exceto saídas de build e dependências. Nesse modo, um `.env` local é apontado pelo nome.
 - **modelo de ameaças** (`check_threat_model.py`) confere o [THREAT-MODEL.md](../THREAT-MODEL.md): oito seções, IDs, estados, se cada SPEC, ADR e decisão citada existe e se cada evidência aponta para um teste existente e ativo. Com `--run-tests`, executa os testes de API fixados em `REQUIRED_CONTROLS` e exige ao menos um caso aprovado e nenhum pulado por teste. Detalhes [abaixo](#modelo-de-ameaças-no-gate-de-segurança).
 - **docker** roda no GitHub Actions após os dois gates. Aplica a migration e exercita a página e endpoints via Compose. O workflow tem permissão de leitura de conteúdo. Para impedir merge quando algum gate falhar, configure um ruleset na branch e exija os checks **CBS / qualidade**, **CBS / seguranca** e **CBS / docker** depois da primeira execução.
@@ -131,6 +131,36 @@ Contam para ciclo os imports tardios, de tipo, dinâmicos literais e as reexport
 | 2 | `Bloqueio técnico: ...` | Rodar `npm ci` ou corrigir o arquivo; não houve verificação |
 
 **Limites.** Só imports diretos são vistos: `import cbs` seguido de `cbs.rfb`, `createRequire` e `import.meta.glob` escapam. HTTP novo na API não é barrado. Na web, `fetch` chamado por alias escapa.
+
+## Cobertura da web e da persistência
+
+`check_coverage.py` roda, em `qualidade`, os testes da persistência sem banco e os da web, uma vez cada, com a coleta nativa do Node. Compara os itens **descobertos** de cada arquivo com [coverage-baseline.json](coverage-baseline.json) e apaga os relatórios. A API em Python ainda não é medida.
+
+| Código | Situação | O que fazer |
+| --- | --- | --- |
+| do teste | Build ou teste reprovado; nada é comparado | Corrigir o teste ou o código |
+| 1 | `Piorou`: mais linhas descobertas; ou mais branches ou funções sem que as linhas caiam; ou arquivo que deixou de ser carregado | Testar o que ficou descoberto |
+| 1 | `Piorou`: arquivo `.ts` ou `.tsx` novo, inclusive só de tipos, que nenhum teste carrega ou com item descoberto | Escrever o teste |
+| 1 | `Melhorou`: dívida menor, arquivo carregado pela primeira vez ou retirado | Rodar `python3 harness/check_coverage.py --atualizar` e incluir a baseline no diff |
+| 1 | O conteúdo do repositório mudou durante a execução | Rodar de novo sem editar |
+| 2 | `Bloqueio técnico`: relatório, baseline, Node, Git ou `scripts.test` fora do esperado | Corrigir o ambiente; não houve verificação |
+
+Arquivo novo sem nada descoberto passa sem registro e continua protegido; a próxima atualização o inclui.
+
+**Quem aumenta a dívida.** `--atualizar` só reduz. `--atualizar --aceitar-piora` aceita aumento e **só é usado com decisão do usuário**, inclusive para tela `.tsx` nova, código novo de banco na persistência e arquivo renomeado com dívida. A execução normal e o gate nunca escrevem.
+
+**Formato de `scripts.test`.** Web: `node --test test/*.test.ts`. Persistência: `npm run build && node --test` e arquivos `test/<nome>.test.mjs`. Outro formato, `pretest` ou `posttest` bloqueiam até o verificador ser adaptado. Comentário `node:coverage` no código também bloqueia, porque esconderia linhas da contagem.
+
+**Atualizar o Node.** A contagem só vale na versão exata da baseline. Com decisão do usuário: instale a versão nova, rode os testes, use `--atualizar --aceitar-piora`, confira as diferenças e mude `node-version` em `ci.yml` no mesmo diff; `test_gate.py` exige as duas iguais. Os Dockerfiles não entram nessa conta.
+
+**Limites.**
+
+- Linha executada não prova que a regra está certa. `test:db` fica fora: o código de banco aparece como descoberto.
+- Arquivo nunca carregado pode crescer sem reprovar; o total de linhas deles sai em toda execução.
+- O Node conta linhas em branco e comentários. A persistência é medida no JavaScript compilado, então os números não são linhas do `.ts`. `*.d.ts` e `src/generated` ficam fora.
+- A comparação é por contagem: quando as linhas descobertas caem, uma perda de branch ou função no mesmo arquivo pode passar.
+- A igualdade das contagens no Linux e na CI ainda não foi verificada.
+- Um agente consegue rodar `--aceitar-piora`; o controle é a revisão do diff da baseline.
 
 ## Uso na primeira fase
 

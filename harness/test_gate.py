@@ -5,6 +5,7 @@ test_check_threat_model.py (em `seguranca`) confere que este arquivo continua em
 """
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
+import check_coverage
 import gate
 
 PY = sys.executable
@@ -46,8 +48,8 @@ BASELINE_QUALITY = [
     [*UV, "pytest", "-q", "apps/api/tests"],
     ["npm", "run", "check:persistence"],
     ["npm", "run", "build", "-w", "@cbs/persistence"],
-    ["npm", "run", "test", "-w", "@cbs/persistence"],
-    ["npm", "run", "test", "-w", "@cbs/web"],
+    # As suítes da persistência e da web rodam dentro de check_coverage.py (H1.4B); ver CoverageStageTests.
+    [PY, "harness/check_coverage.py"],
     ["npm", "run", "build:web"],
 ]
 
@@ -78,6 +80,43 @@ class StageListTests(unittest.TestCase):
             ["node", "--test", "harness/test_check_boundaries.mjs"],
             ["node", "harness/check_boundaries.mjs"],
         ])
+
+
+class CoverageStageTests(unittest.TestCase):
+    """check_coverage.py substitui `npm run test` das duas stacks: precisa rodar as duas e barrar o gate."""
+
+    def test_coverage_stages_run_after_the_build_and_before_the_web_build(self):
+        start = gate.QUALITY.index(["npm", "run", "build", "-w", "@cbs/persistence"]) + 1
+        self.assertEqual(gate.QUALITY[start:], [
+            [PY, "harness/test_check_coverage.py"],
+            [PY, "harness/check_coverage.py"],
+            ["npm", "run", "build:web"],
+        ])
+
+    def test_coverage_stage_runs_every_test_file_of_both_stacks(self):
+        calls = []
+
+        def run(command, **options):
+            calls.append((options["cwd"], command[1:]))
+            return subprocess.CompletedProcess(command, 0)
+
+        with (mock.patch.object(check_coverage.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO())):
+            for stack in check_coverage.STACKS:
+                self.assertEqual(check_coverage.run_suite(gate.ROOT, stack, Path("relatorio")), 0)
+        database, web = gate.ROOT / "apps/persistence", gate.ROOT / "apps/web"
+        self.assertEqual([folder for folder, _ in calls], [database, database, web])
+        self.assertEqual(calls[0][1], ["run", "build"])
+        named = json.loads((database / "package.json").read_text(encoding="utf8"))["scripts"]["test"].split()[6:]
+        for (_, command), files in ((calls[1], named), (calls[2], [f"test/{path.name}" for path in sorted((web / "test").glob("*.test.ts"))])):
+            self.assertEqual(command[0], "--test")
+            self.assertGreater(len(files), 10)
+            self.assertEqual(command[-len(files):], files)
+
+    def test_ci_uses_the_exact_node_version_of_the_baseline(self):
+        text = (gate.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+        version = json.loads((gate.ROOT / check_coverage.BASELINE).read_text(encoding="utf8"))["node"]
+        self.assertEqual(re.findall(r"(?m)^\s+node-version: '(.*)'$", text), [version])
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
 
 
 class MainTests(unittest.TestCase):

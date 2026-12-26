@@ -30,9 +30,10 @@ QUALITY = [
     ["node", "--test", "harness/test_check_boundaries.mjs"],
     ["node", "harness/check_boundaries.mjs"],
     ["npm", "run", "build", "-w", "@cbs/persistence"],
-    # Contrato das rotas sem banco (Prisma stub). Os testes com PostgreSQL real ficam em `test:db`.
-    ["npm", "run", "test", "-w", "@cbs/persistence"],
-    ["npm", "run", "test", "-w", "@cbs/web"],
+    [PYTHON, "harness/test_check_coverage.py"],
+    # Roda as suítes da persistência (rotas com Prisma stub) e da web e compara a cobertura com a baseline.
+    # Os testes com PostgreSQL real ficam em `test:db`.
+    [PYTHON, "harness/check_coverage.py"],
     ["npm", "run", "build:web"],
 ]
 SECURITY = [

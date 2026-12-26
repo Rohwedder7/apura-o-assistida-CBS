@@ -32,7 +32,7 @@ Declare "nenhum" quando um item não tiver conteúdo. Informe só os agentes efe
 
 - Na raiz, rode `python3 harness/verify.py` antes de implementar. Para a própria harness, confira os dois clientes, os hooks e os testes dos verificadores afetados.
 - Em integrações RFB, rastreie o caminho da API ao worker e à persistência. Teste configurações ausentes, isolamento por ambiente e versão do job com transporte sintético. Diferencie consulta, download e ingestão ao reportar sucesso.
-- Ao concluir a fatia, execute `python3 harness/gate.py qualidade` e `python3 harness/gate.py seguranca`. Reexecute após correções que afetem os resultados.
+- Ao concluir a fatia, execute `python3 harness/gate.py qualidade` e `python3 harness/gate.py seguranca`. Reexecute após correções que afetem os resultados. Em `check_coverage.py`, use `--aceitar-piora` só com decisão do usuário.
 - Para migrations e consultas, valide também `test:db` em PostgreSQL isolado. Para UI e fluxos integrados, confira a aplicação com dados sintéticos em loopback. Os gates não comprovam esses testes. Consulte `harness/README.md` e `COMECE-AQUI.md` para o ambiente e os comandos. Preserve os volumes do usuário.
 
 ## Skills externas do projeto
