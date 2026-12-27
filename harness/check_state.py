@@ -26,6 +26,14 @@ ORDER_ROW = re.compile(rf"\| \[({SPEC_ID}) · [^\]]+\]\(([^)]+)\) \| (Início|{S
 MISSING_ROWS = {"05H", "05I"}
 # Concluídas antes do identificador de conteúdo. Lista fechada: não acrescente.
 SEM_IDENTIFICADOR = {"H1.1", "H1.2A", "H1.3", "H1.2B", "H1.4A"}
+# Registro de encerramento: cada item precisa de texto na mesma linha do rótulo.
+RECORD_ITEMS = {
+    "Resultados": re.compile(r"^- Resultados\b[^:\n]*:.*\w", re.MULTILINE),
+    "Limites": re.compile(r"^- Limites:.*\w", re.MULTILINE),
+    "Próxima ação": re.compile(r"^- Próxima ação:(?!\s*Próximo teste:).*\w", re.MULTILINE),
+    "Próximo teste": re.compile(r"Próximo teste:.*\w"),
+}
+MAX_LINES, MAX_CHARS = 20, 4000
 
 
 def fail(message: str):
@@ -84,8 +92,8 @@ def unique_keys(pairs):
     return dict(pairs)
 
 
-def read_block(text: str) -> tuple[list, list[str]]:
-    """Tarefas do bloco e títulos `## ` do restante do arquivo."""
+def read_block(text: str) -> tuple[list, list[tuple[str, str]]]:
+    """Tarefas do bloco e seções `## ` do restante do arquivo, como título e texto."""
     if text.count(START) != 1 or text.count(END) != 1 or text.index(START) > text.index(END):
         fail("o arquivo precisa de exatamente um bloco estado-atual")
     before, rest = text.split(START)
@@ -101,7 +109,8 @@ def read_block(text: str) -> tuple[list, list[str]]:
             or not isinstance(data["tarefas"], list):
         fail("o bloco precisa de formato 1 e da lista tarefas")
     history = re.sub(r"<!--.*?(?:-->|\Z)", "", before + after, flags=re.DOTALL)
-    return data["tarefas"], [line[3:].strip() for line in history.splitlines() if line.startswith("## ")]
+    parts = [part.partition("\n") for part in re.split(r"^## ", history, flags=re.MULTILINE)[1:]]
+    return data["tarefas"], [(title.strip(), body.strip()) for title, _, body in parts]
 
 
 def valid_evidence(value, titles: list[str], optional_identifier: bool) -> bool:
@@ -156,6 +165,19 @@ def check_fields(task: dict, titles: list[str], files: set[str]) -> None:
         fail(f"{task['id']}: campo inválido ou incompatível com o estado: {', '.join(wrong)}")
 
 
+def check_record(name: str, body: str) -> None:
+    """A seção citada por uma tarefa concluída traz os itens da retomada e não é um log."""
+    wrong = [item for item, pattern in RECORD_ITEMS.items() if not pattern.search(body)]
+    if "```" in body or "~~~" in body:
+        wrong.append("cerca de código")
+    if sum(bool(line.strip()) for line in body.splitlines()) > MAX_LINES:
+        wrong.append(f"mais de {MAX_LINES} linhas")
+    if len(body) > MAX_CHARS:
+        wrong.append(f"mais de {MAX_CHARS} caracteres")
+    if wrong:
+        fail(f"{name}: registro de encerramento incompleto ou longo demais: {', '.join(wrong)}")
+
+
 def check_dependencies(tasks: dict[str, dict], order: dict[str, list[str]]) -> None:
     for name, task in tasks.items():
         absent = [need for need in task["depende_de"] if need not in tasks]
@@ -197,7 +219,8 @@ def check_content(root: Path, tasks: dict[str, dict], running: list[str]) -> str
 
 def verify(root: Path = ROOT) -> None:
     order = read_order(root / "docs/specs")
-    items, titles = read_block((root / STATE).read_text(encoding="utf8"))
+    items, sections = read_block((root / STATE).read_text(encoding="utf8"))
+    titles = [title for title, _ in sections]
     tasks: dict[str, dict] = {}
     for number, task in enumerate(items, 1):
         if not record(task, *FIELDS):
@@ -208,6 +231,8 @@ def verify(root: Path = ROOT) -> None:
         if name in tasks:
             fail(f"tarefa {name} repetida")
         check_fields(task, titles, set(order) | MISSING_ROWS)
+        if task["estado"] == "concluida":
+            check_record(name, dict(sections)[task["evidencia"]["secao"]])
         tasks[name] = task
     running = [name for name, task in tasks.items() if task["estado"] == "em_execucao"]
     if len(running) > 1:

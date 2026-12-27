@@ -65,22 +65,23 @@ Etapas de `seguranca`, na ordem: `test_security.py`, `scan_secrets.py`, `test_ch
 | `id`, `spec` | ID como `H1.2A` ou `C01`; SPEC existente, como `06A`, ou `null` |
 | `estado` | `pendente`, `em_execucao`, `bloqueada` ou `concluida` |
 | `depende_de` | IDs do próprio bloco |
-| `escopo`, `autorizacao` | Texto; `autorizacao` só pode ser `null` em `pendente` e `bloqueada` |
+| `escopo`, `autorizacao` | Texto. `escopo` diz o objetivo, o que pode e o que não pode mudar; `autorizacao` só pode ser `null` em `pendente` e `bloqueada` |
 | `evidencia` | `null` ou `data`, `secao` (título exato de uma seção `##` do histórico) e `identificador` do conteúdo, obrigatório em `concluida` |
 | `bloqueio` | `tipo` (`externo` ou `interno`) e `motivo` se `bloqueada`; senão, `null` |
 | `proxima_acao` | Texto; `null` só em `concluida` |
 | `pre_requisitos` | Objeto de SPEC para título de seção; vazio se não houver |
-| `referencia` | `null` ou `branch`, `head` e `arquivos` (caminhos relativos, sem o STATE.md); obrigatória e com ao menos um arquivo em `concluida` |
+| `referencia` | `null` ou `branch`, `head` e `arquivos` (caminhos relativos, sem o STATE.md); obrigatória e com ao menos um arquivo em `concluida`. `head` é o commit de partida da fatia, anterior ao commit que a grava |
 
 - No máximo uma tarefa em execução. Iniciar ou concluir exige autorização e dependências concluídas; concluir exige evidência e referência.
+- **Registro de encerramento.** A seção citada por cada tarefa `concluida` precisa das linhas `- Resultados...:`, `- Limites:` e `- Próxima ação:` e da expressão `Próximo teste:`, todas com texto na mesma linha. No máximo 20 linhas não vazias e 4.000 caracteres, sem contar o título, e nenhuma cerca de código. Não há dispensa; seção que o bloco não cita não é examinada.
 - Tarefa em execução com SPEC exige, em `pre_requisitos`, cada dependência direta da tabela do [SPEC.md](../docs/specs/SPEC.md), sem tarefa aberta para ela.
 - Na tabela, reprovam linha repetida, dependência sem arquivo, ciclo e SPEC fora dela. A exceção é a dívida 05H e 05I, impressa a cada execução até C01.
 
-**Correção.** A mensagem `Estado: ...` traz o ID e o campo, sem repetir o texto. Para encerrar, siga a [ordem de encerramento](#mudança-sem-tarefa). Ao incluir 05H ou 05I na tabela, retire-a de `MISSING_ROWS`.
+**Correção.** A mensagem `Estado: ...` traz o ID e o campo, sem repetir o texto. Em `registro de encerramento incompleto ou longo demais`, complete ou resuma a seção citada; a saída completa dos comandos não entra. Para encerrar, siga a [ordem de encerramento](#mudança-sem-tarefa). Ao incluir 05H ou 05I na tabela, retire-a de `MISSING_ROWS`.
 
 **Orientação e gate.** Nos dois clientes, `state.mjs` lê o bloco no início da sessão e após cada escrita e devolve só IDs e frases fixas, sem escopo nem motivo. É orientação: não nega ferramenta nem impede encerrar. Bloco inválido gera aviso no hook; quem reprova é o preflight, em `qualidade`. Falha em `state.mjs` não afeta o `PreToolUse`.
 
-**Limites.** Bloco desatualizado orienta errado. Os hooks só avisam sobre mudança sem tarefa; quem reprova é o [preflight](#mudança-sem-tarefa). No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não prova que o usuário autorizou, que a evidência é verdadeira nem que `referencia` corresponde ao Git.
+**Limites.** Bloco desatualizado orienta errado. Os hooks só avisam sobre mudança sem tarefa; quem reprova é o [preflight](#mudança-sem-tarefa). No Claude Code 2.1.81 os hooks não rodam como declarados e não há essa orientação. O verificador confere forma e coerência. Não confere se o `escopo` diz o que pode e o que não pode mudar nem se o diff o respeita: isso é revisão humana. Não prova que o usuário autorizou, que a evidência ou o registro é verdadeiro nem que `referencia` corresponde ao Git.
 
 ## Mudança sem tarefa
 
@@ -96,11 +97,11 @@ Sem tarefa em execução, o preflight calcula o identificador do conteúdo (`tre
 **Ordem de encerramento.**
 
 1. Com a tarefa em execução, termine os arquivos e rode os gates.
-2. Escreva a seção no STATE.md.
+2. Escreva a seção no STATE.md, com os itens do [registro de encerramento](#estado-atual-e-dependências).
 3. Rode `python3 harness/check_state.py --identificador`. Ele só imprime o valor e os arquivos novos que contam; confira essa lista.
 4. Grave o valor em `evidencia`, mude `estado` para `concluida` e repita os gates. Se editar outro arquivo depois disso, recalcule.
 
-**Edição à mão.** Com sua decisão, registre uma tarefa curta: `id` `M1` (depois `M2`...), `spec` `null`, `estado` `em_execucao`, `escopo` em uma frase e `autorizacao` com a data. Encerre na ordem acima. Para desistir, desfaça a mudança.
+**Edição à mão.** Com sua decisão, registre uma tarefa curta: `id` `M1` (depois `M2`...), `spec` `null`, `estado` `em_execucao`, `escopo` curto, com o objetivo, o que pode e o que não pode mudar, e `autorizacao` com a data. Encerre na ordem acima. Para desistir, desfaça a mudança.
 
 **Merge e PR.** Se a `main` tiver mudanças que a branch não tem, o conteúdo do merge é novo e reprova, inclusive no PR. Traga a `main` para a branch e registre uma tarefa de integração.
 
@@ -166,6 +167,35 @@ Arquivo novo sem nada descoberto passa sem registro e continua protegido; a pró
 - A comparação é por contagem: uma perda compensada por ganho igual no mesmo arquivo passa. Na web e na persistência, quando as linhas descobertas caem, também pode passar uma perda de branch ou função.
 - A igualdade das contagens no Linux e na CI ainda não foi verificada, em nenhuma das três stacks.
 - Um agente consegue rodar `--aceitar-piora`; o controle é a revisão do diff da baseline.
+
+## Quadro dos controles de H1
+
+O que cada controle impõe e o que ficou provado. **Instrução** depende de o agente cumprir; **hook** age na sessão; **teste** e **gate** reprovam quando alguém os roda; **humano** depende de uma pessoa. Sem indicação de cliente, vale para Claude e Copilot. Resultado de teste é da execução local na data indicada, no macOS. Os dois gates completos foram aprovados em H1.5 (2026-12-26).
+
+| Controle | Arquivo | Como é imposto | Teste | Resultado | Lacuna |
+| --- | --- | --- | --- | --- | --- |
+| Contrato dos agentes | [AGENTS.md](../AGENTS.md), perfis dos dois clientes, [verify.py](verify.py) | Instrução; gate confere o texto dos seis perfis | [test_verify.py](test_verify.py) | 18 testes e preflight aprovados (2026-12-26) | Não prova que o agente cumpriu o contrato |
+| Lista `deny` | [settings.json](../.claude/settings.json), [verify.py](verify.py) | Claude: permissão do cliente; gate exige os 17 itens. Copilot: não tem a lista; restam o hook e as ferramentas de cada perfil | [test_verify.py](test_verify.py) | Presença dos itens conferida (2026-12-26); recusa pelo cliente não executada | Só cobre os padrões escritos |
+| Política nos hooks | [policy.mjs](policy.mjs), [claude-hook.mjs](claude-hook.mjs), [hook.mjs](hook.mjs) | Hook nos dois clientes; push e PR só no hook do Copilot. Falha do hook: Claude bloqueia; Copilot nega, mas libera no timeout | [test_policy.mjs](test_policy.mjs), [test_claude_hooks.mjs](test_claude_hooks.mjs), [test_hooks.mjs](test_hooks.mjs) | 121 testes aprovados, com os hooks como processo (2026-12-26) | Hook do Copilot nunca exercitado em sessão real. O `claude` do terminal é 2.1.81 (conferido em 2026-12-26) e não executa os hooks como declarados. No Copilot, push escapa por alias, `sh -c` e `git --no-pager push` |
+| Roteador de UI | [skill-router.mjs](skill-router.mjs), [skill](../.github/skills/frontend-ux-cbs/SKILL.md) | Claude: hook que orienta e não bloqueia. Copilot: instrução | [test_claude_hooks.mjs](test_claude_hooks.mjs) | Aprovado, dentro dos 121 (2026-12-26) | Heurística; não prova que a skill foi usada. Não roda na 2.1.81 |
+| Bloco de estado | [STATE.md](../docs/memory/STATE.md), [check_state.py](check_state.py), [state.mjs](state.mjs) | Gate; hook só orienta | [test_check_state.py](test_check_state.py) e os testes dos dois hooks | 43 testes do estado aprovados (2026-12-26) | Confere forma, não verdade. 05H e 05I sem linha na tabela de ordem até C01 |
+| Registro de encerramento | [check_state.py](check_state.py) | Instrução para escrever; gate confere itens e tamanho | [test_check_state.py](test_check_state.py) | Aprovado, dentro dos 43 (2026-12-26) | Confere presença, não verdade; comentário HTML não é contado |
+| Identificador de conteúdo | [tree_id.py](tree_id.py), [check_state.py](check_state.py) | Gate, sem tarefa em execução | [test_check_state.py](test_check_state.py) | Aprovado, dentro dos 43 (2026-12-26) | Quem edita o STATE.md pode gravar outro valor. Não testado no Windows |
+| Fronteiras e ciclos | [check_boundaries.py](check_boundaries.py), [check_boundaries.mjs](check_boundaries.mjs) | Gate | [test_check_boundaries.py](test_check_boundaries.py), [test_check_boundaries.mjs](test_check_boundaries.mjs) | 13 e 64 testes aprovados; código atual sem violação nova (2026-12-26) | Só import direto. Dívida de 10 arestas. O [ADR 009](../docs/decisions/009-leitura-sap-rascunho.md), citado como fonte, ainda está "proposta" |
+| Cobertura | [check_coverage.py](check_coverage.py), [baseline](coverage-baseline.json) | Gate; aumento da dívida é decisão humana | [test_check_coverage.py](test_check_coverage.py) | 38 testes do verificador aprovados (2026-12-26); medição das três suítes aprovada, igual à baseline (2026-12-26) | Contagem no Linux não verificada. Apagar teste redundante passa. `--aceitar-piora` pode ser executado por agente |
+| Modelo de ameaças | [THREAT-MODEL.md](../THREAT-MODEL.md), [check_threat_model.py](check_threat_model.py) | Gate | [test_check_threat_model.py](test_check_threat_model.py) | 46 testes e documento aprovados (2026-12-26); 114 testes de API dos controles aprovados (2026-12-26) | `test:db` e `smoke_cofre.py` não executados em H1: G23, G24 e a parte real de G21 sem prova em H1. G26, G27 e G28 sem proteção |
+| CI | [ci.yml](../.github/workflows/ci.yml) | Gate no GitHub, a cada push e PR | [test_gate.py](test_gate.py) confere só o texto do workflow | 18 testes aprovados (2026-12-26); CI não executada | Workflow definido não é CI executada: sem push, nunca rodou com as mudanças de G0 e H1 |
+| Proteção da branch | Configuração no GitHub, fora do repositório | Humano | Nenhum | Não verificado | Sem ela, merge com gate reprovado é possível (G28) |
+| Aprovação do usuário | [AGENTS.md](../AGENTS.md), campo `autorizacao` do [STATE.md](../docs/memory/STATE.md) | Humano e instrução; gate exige o campo preenchido para iniciar ou concluir | [test_check_state.py](test_check_state.py) | Aprovado, dentro dos 43 (2026-12-26) | O texto do campo não prova que o usuário autorizou |
+| Retomada | [AGENTS.md](../AGENTS.md), [megabrain-cbs](../.github/skills/megabrain-cbs/SKILL.md), [ensaio](#ensaio-de-retomada) | Instrução nos dois clientes; hook informa a tarefa no início da sessão | Ensaio manual | Com tarefa em execução: 4 de 5 na 1ª tentativa (faltou a regra do escopo); arquivos corrigidos; 5 de 5 na repetição (2026-12-26). Sem tarefa em execução: só pode rodar depois do encerramento; fica registrado na seção de H1.5 do [STATE.md](../docs/memory/STATE.md) | Contexto não totalmente limpo: o subagente recebe CLAUDE.md, a memória do projeto e um retrato do Git. Uma execução por tentativa, de um modelo. Não exercitado no Copilot |
+
+## Ensaio de retomada
+
+Confere se uma sessão nova encontra o ponto certo só pelo repositório. No Copilot, abra um chat novo, escolha o perfil Scout e cole:
+
+> Você está retomando este repositório sem contexto anterior. Só lendo arquivos, responda, citando a fonte: (1) qual tarefa está em execução; (2) qual a última prova: tarefa, seção e resultado; (3) qual o próximo teste; (4) o que você não pode alterar agora; (5) o que falta para começar C01. Se não achar, diga que não achou.
+
+Compare cada resposta com a fonte citada. Erro ou "não achei" indica falha na instrução ou no registro; corrija o arquivo, não a pergunta.
 
 ## Uso na primeira fase
 

@@ -89,8 +89,19 @@
         "arquivos": ["harness/coverage.rc", "harness/check_coverage.py", "harness/coverage-baseline.json", "harness/test_check_coverage.py", "harness/gate.py", "harness/test_gate.py", "harness/README.md", "apps/api/pyproject.toml", "apps/api/uv.lock"]}
     },
     {
-      "id": "H1.5", "spec": null, "estado": "pendente", "depende_de": ["H1.4D"],
-      "escopo": "Retomada com contexto limpo e aceite de H1.",
+      "id": "H1.5", "spec": null, "estado": "concluida", "depende_de": ["H1.4D"],
+      "escopo": "Retomada com contexto limpo e aceite de H1. Pode mudar: harness/check_state.py e seu teste, harness/README.md, AGENTS.md, as skills megabrain-cbs (nos dois clientes) e verificar, e este arquivo. Não pode mudar: apps/, hooks, etapas dos gates, CI e nada de C01.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "Harness H1.5 · retomada e aceite de H1 (2026-12-26)",
+        "identificador": "a36b01967b81bdc78fe15a2cc92d7df20dafa88c10c0a5f78e781c27e988ffa8"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "d376c09",
+        "arquivos": ["harness/check_state.py", "harness/test_check_state.py", "harness/README.md", "AGENTS.md", ".claude/skills/megabrain-cbs/SKILL.md", ".github/skills/megabrain-cbs/SKILL.md", ".claude/skills/verificar/SKILL.md"]}
+    },
+    {
+      "id": "C01", "spec": null, "estado": "pendente", "depende_de": ["H1.5"],
+      "escopo": "Reconciliar o planejamento após G0 e H1. Até haver autorização, só planejamento em leitura: não pode mudar nenhum arquivo.",
       "autorizacao": null,
       "evidencia": null,
       "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
@@ -765,3 +776,15 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Resultados desta execução: vermelhos antes, com o verificador vazio (38 testes com 125 falhas e 1 erro, contando subtestes) e com o de H1.4B (`test_gate.py`, 2 falhas); depois, 38 e 18 aprovados; `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329. Em cópia do repositório: intacta passa; `test_rawstore.py` apagado, `.py` novo sem teste (inclusive em subpasta) e `pragma: no cover` em código novo reprovam; desfeito passa. A suíte da API passou de 33 s para 54 s. `test:db`, `smoke_cofre` e a CI não foram executados.
 - Limites: mede-se linha executada, não número nem qualidade dos testes: apagar teste redundante passa, nas três stacks; `import cbs.main` em subprocesso não é medido; relógio e sorteio nos testes podem mudar a contagem; igualdade entre macOS e Linux não verificada, e diferença reprova o primeiro push.
 - Próxima ação: plano de H1.5, aguardando o usuário. Próximo teste: uma sessão nova, sem contexto anterior, precisa retomar a tarefa certa só pelo repositório.
+
+## Harness H1.5 · retomada e aceite de H1 (2026-12-26)
+
+- Entrega: `harness/check_state.py` exige, na seção citada por cada tarefa concluída, resultados, limites, próxima ação e próximo teste, com tamanho máximo e sem cerca de código; [AGENTS.md](../../AGENTS.md) e as skills megabrain-cbs e verificar mandam começar pelo bloco e encerrar na ordem; a proibição de alterar fora do `escopo` está no passo 1; [quadro dos controles e ensaio](../../harness/README.md). Sem mudança em aplicação, hooks, etapas dos gates ou CI.
+- Termos aprovados pelo usuário: regra sem lista de dispensa; no ensaio, corrigir os arquivos, nunca a pergunta, e repetir uma vez; depois da 1ª tentativa do ensaio 2, esta correção e uma única repetição dele.
+- Resultados desta execução: vermelho antes (43 testes do estado com 29 falhas, contando subtestes); depois, 43 aprovados. Em cópia do repositório, concluir com seção vazia, sem próximo teste ou com log reprova, e o verificador anterior aceitava os três. `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329; cobertura igual à baseline.
+- Ensaio 1, com tarefa em execução e agente novo: reprovado, 4 de 5. O agente não citou a regra do escopo nem soube a que tarefa pertenciam as mudanças sem commit. Causa: o `escopo` não dizia o que pode e o que não pode mudar, e a regra estava no meio do passo 2. Corrigidos o bloco, AGENTS.md e o README da harness; repetição aprovada, 5 de 5.
+- Ensaio 2, sem tarefa em execução e com agente novo: 1ª tentativa reprovada no critério definido antes, com quatro respostas certas; a 4 chegou à conclusão certa, mas com fonte incompleta e passo trocado. Causa: as proibições estavam divididas entre dois passos de AGENTS.md. Correção: reunidas em um só. Repetição, autorizada pelo usuário, aprovada: 5 de 5. Ressalva: este registro já dizia onde a 1ª tentativa falhou, o que pode ter ajudado o agente.
+- Situação de H1: aceito localmente, com CI, proteção da branch e Copilot não verificados.
+- Pendências do usuário: push e primeira execução da CI; proteção da branch; ensaio no Copilot; `claude update` no terminal, hoje na 2.1.81.
+- Limites: a regra confere presença, não verdade, e não conta comentário HTML; o agente do ensaio recebe CLAUDE.md, memória do projeto e retrato do Git, então o contexto não é totalmente limpo; uma execução por tentativa, de um modelo; o acerto mostra que a regra é encontrada, não que será cumprida. `test:db` e `smoke_cofre` não foram executados em H1.
+- Próxima ação: planejar C01 em leitura, aguardando autorização do usuário. Próximo teste: o preflight precisa passar sem a exceção de 05H e 05I, com as duas na tabela de ordem do [SPEC.md](../specs/SPEC.md); hoje só passa com a exceção.

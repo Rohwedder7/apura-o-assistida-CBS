@@ -21,9 +21,18 @@ ROOT = Path(__file__).resolve().parents[1]
 START, END = "<!-- estado-atual:inicio -->", "<!-- estado-atual:fim -->"
 MARK = "valor-sintetico-7731"
 SECTION = "Entrega sintética (2026-12-25)"
-HISTORY = f"## {SECTION}\n\n- Próxima ação: uma.\n\n## Outra entrega (2026-12-24)\n\n- Próxima ação: outra.\n"
+RECORD = ("- Entrega: módulo sintético.", "- Resultados desta execução: 3 testes aprovados.", "- Limites: só leitura.",
+          "- Próxima ação: uma. Próximo teste: outro.")
+OLD = "## Outra entrega (2026-12-24)\n\n- Próxima ação: outra.\n"
 TABLE = {"00": "Início", "01A": "00", "01B": "01A", "02A": "01A, 01B"}
 GAPS = ("05H", "05I")
+
+
+def history(*lines):
+    return f"## {SECTION}\n\n" + "\n".join(lines) + f"\n\n{OLD}"
+
+
+HISTORY = history(*RECORD)
 REFERENCE = {"branch": "feat/x", "head": "7239265", "arquivos": ["harness/verify.py"]}
 
 
@@ -175,9 +184,9 @@ class BlockTests(StateCase):
 
     def test_evidence_section_is_unique_and_visible(self):
         done = [task(estado="concluida")]
-        for history in ("", HISTORY * 2, f"### {SECTION}\n", f"<!--\n## {SECTION}\n-->\n"):
-            with self.subTest(history=history):
-                self.rejects("H1.1: .*evidencia", done, history)
+        for text in ("", HISTORY * 2, f"### {SECTION}\n", f"<!--\n## {SECTION}\n-->\n"):
+            with self.subTest(text=text):
+                self.rejects("H1.1: .*evidencia", done, text)
 
     def test_reference_paths(self):
         good = {"branch": "feat/x", "head": "7239265", "arquivos": ["a.py"]}
@@ -200,6 +209,65 @@ class BlockTests(StateCase):
             for name in ("H1.1", "M1"):
                 with self.subTest(name=name, value=value):
                     self.rejects(f"{name}: .*evidencia", [task(name, "concluida", evidencia=evidence(value))])
+
+
+class ClosingRecordTests(StateCase):
+    """Seção citada pela evidência de uma tarefa concluída."""
+
+    def incomplete(self, item, *lines, name="M1"):
+        with self.subTest(item=item, lines=len(lines)):
+            message = f"^Estado: {name}: registro de encerramento incompleto ou longo demais: {re.escape(item)}$"
+            self.rejects(message, [task(name, "concluida")], history(*lines))
+
+    def test_empty_section(self):
+        self.incomplete("Resultados, Limites, Próxima ação, Próximo teste")
+        self.incomplete("Resultados, Limites, Próxima ação, Próximo teste", f"- {MARK}")
+
+    def test_each_item_is_required_with_text(self):
+        first, results, limits, following = RECORD
+        for item, *cases in (
+            ("Resultados", (first, limits, following), *((first, line, limits, following) for line in (
+                "- Resultados:", "- Resultados desta execução: ", "- Resultados: .", f"  - Resultados: {MARK}", f"Resultados: {MARK}"))),
+            ("Limites", (first, results, following), *((first, results, line, following) for line in (
+                "- Limites:", "- Limites: -", f"- Limites {MARK}", f"- Sem Limites: {MARK}"))),
+            ("Próxima ação", (first, results, limits, f"- Próximo teste: {MARK}"), *((first, results, limits, line) for line in (
+                "- Próxima ação: Próximo teste: outro.", f"- Próxima ação (2026-12-23): {MARK}. Próximo teste: outro.",
+                f"- Próxima ação:\n- Próximo teste: {MARK}"))),
+            ("Próximo teste", *((first, results, limits, line) for line in (
+                f"- Próxima ação: {MARK}.", "- Próxima ação: uma. Próximo teste:", "- Próxima ação: uma. Próximo teste: ."))),
+        ):
+            for lines in cases:
+                self.incomplete(item, *lines)
+
+    def test_hidden_or_neighbour_text_does_not_count(self):
+        self.incomplete("Limites", RECORD[0], RECORD[1], f"<!-- {RECORD[2]} -->", RECORD[3])
+        self.incomplete("Próxima ação, Próximo teste", *RECORD[:3], "", "## Vizinha", "", RECORD[3])
+
+    def test_code_fence(self):
+        for fence in ("```", "~~~", "  ```", "- ```text"):
+            self.incomplete("cerca de código", *RECORD, fence, MARK, fence.lstrip("- "))
+
+    def test_size_limits(self):
+        done = [task("M1", "concluida")]
+        lines = [*RECORD, *(f"- Linha {number}." for number in range(16))]
+        self.check(done, history(*lines))
+        self.check(done, history(*"\n\n".join(lines).split("\n")))
+        self.incomplete("mais de 20 linhas", *lines, f"- {MARK}")
+        size = 4000 - len("\n".join(RECORD)) - len("\n- ")
+        self.check(done, history(*RECORD, "- " + "é" * size))
+        self.incomplete("mais de 4000 caracteres", *RECORD, "- " + "é" * (size + 1))
+
+    def test_every_closed_task_is_checked_without_exemption(self):
+        title = "Entrega vazia (2026-12-26)"
+        empty = {**evidence("0" * 64), "secao": title}
+        for name in ("H1.1", "H1.4A", "M1"):
+            tasks = [task("H9", "concluida"), task(name, "concluida", evidencia=empty), task("H8", "concluida")]
+            self.rejects(f"Estado: {name}: registro de encerramento", tasks, f"{HISTORY}\n## {title}\n")
+
+    def test_open_tasks_and_uncited_history_are_not_checked(self):
+        for estado in ("pendente", "em_execucao", "bloqueada"):
+            self.check([task("M1", estado, evidencia=evidence())], history(f"- {MARK}"))
+        self.check([task("M1", "concluida")], f"{HISTORY}\n## Antiga (2026-12-03)\n\n```\n{MARK}\n```\n" + "- log\n" * 30)
 
 
 CHANGED = "Estado: o conteúdo mudou depois da evidência e não há tarefa em execução"
