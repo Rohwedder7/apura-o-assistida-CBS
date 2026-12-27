@@ -22,8 +22,6 @@ FIELDS = {"id", "spec", "estado", "depende_de", "escopo", "autorizacao", "eviden
 STATES = {"pendente", "em_execucao", "bloqueada", "concluida"}
 ORDER_HEADER = "## Ordem de implementação"
 ORDER_ROW = re.compile(rf"\| \[({SPEC_ID}) · [^\]]+\]\(([^)]+)\) \| (Início|{SPEC_ID}(?:, {SPEC_ID})*) \|.*")
-# SPECs com arquivo e sem linha na tabela. Lista fechada: retire daqui ao incluir a linha (C01).
-MISSING_ROWS = {"05H", "05I"}
 # Concluídas antes do identificador de conteúdo. Lista fechada: não acrescente.
 SEM_IDENTIFICADOR = {"H1.1", "H1.2A", "H1.3", "H1.2B", "H1.4A"}
 # Registro de encerramento: cada item precisa de texto na mesma linha do rótulo.
@@ -78,10 +76,8 @@ def read_order(specs: Path) -> dict[str, list[str]]:
         if absent:
             fail(f"SPEC {spec}: depende de SPEC sem arquivo: {', '.join(absent)}")
     outside = set(files) - set(order)
-    if outside - MISSING_ROWS:
-        fail(f"SPEC fora da tabela: {', '.join(sorted(outside - MISSING_ROWS))}")
-    if MISSING_ROWS - outside:
-        fail(f"retire de MISSING_ROWS em check_state.py: {', '.join(sorted(MISSING_ROWS - outside))}")
+    if outside:
+        fail(f"SPEC fora da tabela: {', '.join(sorted(outside))}")
     check_cycle(order, "na tabela de ordem")
     return order
 
@@ -193,8 +189,6 @@ def check_dependencies(tasks: dict[str, dict], order: dict[str, list[str]]) -> N
             fail(f"{name}: dependência não concluída: {', '.join(unfinished)}")
         if task["estado"] == "concluida" or task["spec"] is None:
             continue
-        if task["spec"] not in order:
-            fail(f"{name}: SPEC {task['spec']} sem linha na tabela de ordem")
         missing = [spec for spec in order[task["spec"]] if spec not in task["pre_requisitos"] or spec in open_specs]
         if missing:
             fail(f"{name}: pré-requisito sem evidência ou com tarefa aberta: {', '.join(missing)}")
@@ -230,7 +224,7 @@ def verify(root: Path = ROOT) -> None:
             fail(f"tarefa {number} com id inválido")
         if name in tasks:
             fail(f"tarefa {name} repetida")
-        check_fields(task, titles, set(order) | MISSING_ROWS)
+        check_fields(task, titles, set(order))
         if task["estado"] == "concluida":
             check_record(name, dict(sections)[task["evidencia"]["secao"]])
         tasks[name] = task
@@ -240,7 +234,7 @@ def verify(root: Path = ROOT) -> None:
     check_dependencies(tasks, order)
     content = check_content(root, tasks, running)
     current = f"{running[0]} em execução" if running else "nenhuma tarefa em execução"
-    print(f"Estado atual: {current}. Dívida para C01: {', '.join(sorted(MISSING_ROWS))}.")
+    print(f"Estado atual: {current}.")
     print(content)
 
 

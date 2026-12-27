@@ -100,12 +100,15 @@
         "arquivos": ["harness/check_state.py", "harness/test_check_state.py", "harness/README.md", "AGENTS.md", ".claude/skills/megabrain-cbs/SKILL.md", ".github/skills/megabrain-cbs/SKILL.md", ".claude/skills/verificar/SKILL.md"]}
     },
     {
-      "id": "C01", "spec": null, "estado": "pendente", "depende_de": ["H1.5"],
-      "escopo": "Reconciliar o planejamento após G0 e H1. Até haver autorização, só planejamento em leitura: não pode mudar nenhum arquivo.",
-      "autorizacao": null,
-      "evidencia": null,
-      "bloqueio": null, "proxima_acao": "planejar e pedir aprovação",
-      "pre_requisitos": {}, "referencia": null
+      "id": "C01", "spec": null, "estado": "concluida", "depende_de": ["H1.5"],
+      "escopo": "Reconciliar o planejamento após G0 e H1: pôr 05H e 05I na tabela de ordem e eliminar a exceção do preflight. Pode mudar: docs/specs/SPEC.md (só as duas linhas), harness/check_state.py e seu teste, harness/README.md e este arquivo. Não pode mudar: apps/, hooks, etapas dos gates, CI, texto das SPECs e ADRs.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-26)",
+      "evidencia": {"data": "2026-12-26", "secao": "C01 · reconciliação do planejamento (2026-12-26)",
+        "identificador": "7a2f66f79024b55180af000030a6be8b0aea5e9955607fe052c7567cbbca1c82"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "f007589",
+        "arquivos": ["docs/specs/SPEC.md", "harness/check_state.py", "harness/test_check_state.py", "harness/README.md"]}
     }
   ]
 }
@@ -788,3 +791,11 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Pendências do usuário: push e primeira execução da CI; proteção da branch; ensaio no Copilot; `claude update` no terminal, hoje na 2.1.81.
 - Limites: a regra confere presença, não verdade, e não conta comentário HTML; o agente do ensaio recebe CLAUDE.md, memória do projeto e retrato do Git, então o contexto não é totalmente limpo; uma execução por tentativa, de um modelo; o acerto mostra que a regra é encontrada, não que será cumprida. `test:db` e `smoke_cofre` não foram executados em H1.
 - Próxima ação: planejar C01 em leitura, aguardando autorização do usuário. Próximo teste: o preflight precisa passar sem a exceção de 05H e 05I, com as duas na tabela de ordem do [SPEC.md](../specs/SPEC.md); hoje só passa com a exceção.
+
+## C01 · reconciliação do planejamento (2026-12-26)
+
+- Entrega: 05H e 05I entraram na tabela de ordem do [SPEC.md](../specs/SPEC.md), entre 05G e 05J, com as dependências da "Entrada" de cada SPEC. `harness/check_state.py` perdeu a lista de exceção: toda SPEC com arquivo precisa de linha na tabela, e o preflight não imprime mais a dívida. [README da harness](../../harness/README.md) ajustado. Sem mudança em aplicação, hooks, etapas dos gates, CI, texto das SPECs ou ADRs.
+- Resultados desta execução: vermelho antes (45 testes do estado com 3 falhas: SPEC sem linha era aceita, dívida impressa e 05H ausente da tabela real); depois, 45 aprovados. `verify.py` e os dois gates aprovados; pytest 2036; persistência 425; web 329; cobertura igual à baseline. `test:db`, `smoke_cofre`, Docker e a CI não foram executados.
+- Limites: tratar a "Entrada" da SPEC como "Depende de" é inferência. 05H foi entregue sem seção de 04B neste arquivo; uma futura tarefa em execução de 05H exigirá evidência de 04B. 05J cita também 05H e 06E na "Entrada", e a tabela traz só 05I e 02F: não corrigido. G0 está só no histórico, sem tarefa no bloco. A pergunta 5 do ensaio de retomada, no README da harness, ainda fala em começar C01.
+- Recuperação: reverter juntos SPEC.md, `check_state.py` e seu teste; não há dado, volume ou migration envolvido.
+- Próxima ação: do usuário, as pendências de H1.5 (push e primeira execução da CI, proteção da branch) e a escolha da próxima fatia de produto. Próximo teste: a CI precisa reproduzir no Linux a baseline de cobertura; ainda não verificado.

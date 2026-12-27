@@ -25,7 +25,6 @@ RECORD = ("- Entrega: módulo sintético.", "- Resultados desta execução: 3 te
           "- Próxima ação: uma. Próximo teste: outro.")
 OLD = "## Outra entrega (2026-12-24)\n\n- Próxima ação: outra.\n"
 TABLE = {"00": "Início", "01A": "00", "01B": "01A", "02A": "01A, 01B"}
-GAPS = ("05H", "05I")
 
 
 def history(*lines):
@@ -70,7 +69,7 @@ class StateCase(unittest.TestCase):
         self.specs = self.root / "docs/specs"
         self.specs.mkdir(parents=True)
         (self.root / "docs/memory").mkdir()
-        for spec in (*TABLE, *GAPS):
+        for spec in TABLE:
             (self.specs / f"SPEC-{spec}-exemplo.md").write_text("# SPEC\n", encoding="utf8")
         self.write_order(TABLE.items())
 
@@ -93,10 +92,9 @@ class StateCase(unittest.TestCase):
 
 
 class AcceptedTests(StateCase):
-    def test_empty_list_and_debt_are_reported(self):
+    def test_empty_list_is_reported(self):
         output = self.check()
         self.assertIn("nenhuma tarefa em execução", output)
-        self.assertIn("Dívida para C01: 05H, 05I", output)
         self.assertIn("Identificador não conferido: pasta sem Git.", output)
 
     def test_one_running_task_without_spec(self):
@@ -470,7 +468,6 @@ class OrderTests(StateCase):
         ready = {"01A": SECTION, "01B": SECTION}
         for estado in ("pendente", "bloqueada"):
             self.rejects("C02: .*01B", [task("C01", estado, spec="01B"), task("C02", "em_execucao", spec="02A", pre_requisitos=ready)])
-        self.rejects("C01: .*05H", [task("C01", "em_execucao", spec="05H")])
 
     def test_table_problems(self):
         rows = list(TABLE.items())
@@ -483,12 +480,16 @@ class OrderTests(StateCase):
             ("ciclo direto", [*rows[:-1], ("02A", "02A")], "ciclo"),
             ("ciclo indireto", [("00", "02A"), *rows[1:]], "ciclo"),
             ("fora da tabela", rows[:-1], "fora da tabela: 02A"),
-            ("dívida resolvida", [*rows, ("05I", "00")], "05I"),
             ("vazia", [], "tabela"),
         ):
             with self.subTest(name):
                 self.write_order(table)
                 self.rejects(message)
+
+    def test_no_spec_is_exempt_from_the_table(self):
+        for spec in ("05H", "05I"):
+            (self.specs / f"SPEC-{spec}-exemplo.md").write_text("# SPEC\n", encoding="utf8")
+        self.rejects("fora da tabela: 05H, 05I")
 
     def test_missing_section(self):
         (self.specs / "SPEC.md").write_text("# Índice\n", encoding="utf8")
@@ -499,7 +500,12 @@ class RepositoryTests(StateCase):
     def test_real_state_and_order(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             check_state.verify(ROOT)
-        self.assertIn("Dívida para C01: 05H, 05I", output.getvalue())
+        self.assertNotIn("Dívida para C01", output.getvalue())
+
+    def test_reports_specs_are_in_the_real_order(self):
+        table = check_state.read_order(ROOT / "docs/specs")
+        self.assertEqual(table.get("05H"), ["02D", "04A", "04B", "05D"])
+        self.assertEqual(table.get("05I"), ["05H", "02C", "02D"])
 
     def test_mutated_copy_of_the_real_state(self):
         for path in self.specs.iterdir():
