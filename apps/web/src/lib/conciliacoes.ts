@@ -1,14 +1,17 @@
 import { z } from "zod";
 import { api, type ApiError } from "./api.ts";
+import type { PendingId } from "./capabilities.ts";
+import { formatInstant } from "./coverage.ts";
 import { CASO_AE, type ItemEvidencia } from "./fixtures/conciliacao-caso-ae.ts";
+import { formatMoney } from "./money.ts";
 import { parseRunScope, type RunScope, scopeParams, type Situacao } from "./url-state.ts";
 
 /**
- * Execução (run) sintética do motor de débitos (SPEC 04A-2a, ADR 012; tela da 05A). Lógica pura e testável:
- * corpo do POST, leitura paginada por cursor opaco, mapeamento para linha de tabela, erros e estado por execução.
+ * Execução (run) do motor de débitos (SPEC 04A, ADR 012; tela da 05A). Lógica pura e testável: corpo do POST, leitura
+ * paginada por cursor opaco, mapeamento para linha de tabela, textos por tipo de run, erros e estado por execução.
  *
- * - A evidência é a fixture sintética A–E injetada, desacoplada do lote SAP enviado (elo lote -> execução pendente
- *   de decisão do Fiscal). Nada aqui deriva natureza, modelo, origem, sinal ou cobertura.
+ * - A tela cria só o run sintético: a fixture A–E injetada, desacoplada do lote SAP enviado. O run de dados gravados
+ *   (04A-2b.1) é criado fora da tela e aqui só é lido. Nada aqui deriva natureza, modelo, origem, sinal ou cobertura.
  * - Idempotência é por conteúdo (ADR 012 D3): o servidor não aceita Idempotency-Key nesta rota; mesma evidência =
  *   mesmo runKey = 200 com a execução existente. Repetir a intenção é reenviar o mesmo corpo.
  * - Dinheiro é string decimal do contrato; nunca Number, parseFloat ou toFixed. Chave e raiz são texto.
@@ -39,11 +42,14 @@ const identidadeSchema = z.object({
 });
 const parteSchema = z.object({ itemId: z.string(), valor: money });
 
-// Os literais são a garantia: resposta sem NAO_APROVADA, SINTETICA_SOFTWARE e INJETADA é "Resposta inesperada".
+// Os literais são a garantia: tipo e cobertura só valem nos dois pares do contrato; o resto é "Resposta inesperada".
+const itensPorLado = { rfb: z.number().int(), sap: z.number().int() };
+const evidenciaSinteticaSchema = z.object({ tipo: z.literal("SINTETICA_SOFTWARE"), coberturaOrigem: z.literal("INJETADA"), ...itensPorLado });
+const evidenciaGravadaSchema = z.object({ tipo: z.literal("DADOS_GRAVADOS"), coberturaOrigem: z.literal("DERIVADA"), ...itensPorLado });
+
 const resumoSchema = z.object({
   runId: z.string().min(1),
   aprovacaoFiscal: z.literal("NAO_APROVADA"),
-  evidencia: z.object({ tipo: z.literal("SINTETICA_SOFTWARE"), coberturaOrigem: z.literal("INJETADA"), rfb: z.number().int(), sap: z.number().int() }),
   manifesto: z.object({
     escopo: z.object({ ambiente: z.string(), baseCnpj: z.string(), pa: z.string() }), corte: z.string(), layout: z.string(),
     regraVersao: z.string(), tolerancia: money, agregacao: z.record(z.string(), z.string()),
@@ -61,7 +67,8 @@ const resumoSchema = z.object({
   criadoEm: z.string(),
 });
 
-export const execucaoSchema = resumoSchema.extend({ created: z.boolean() });
+/** Resposta do POST da tela, que só cria run sintético. */
+export const execucaoSchema = resumoSchema.extend({ evidencia: evidenciaSinteticaSchema, created: z.boolean() });
 export type ExecucaoCriada = z.infer<typeof execucaoSchema>;
 
 export const resultadoItemSchema = z.object({
@@ -73,7 +80,10 @@ export const resultadoItemSchema = z.object({
 });
 export type ResultadoItem = z.infer<typeof resultadoItemSchema>;
 
-export const paginaSchema = resumoSchema.extend({ itens: z.array(resultadoItemSchema), proximoCursor: z.string().nullable() });
+export const paginaSchema = resumoSchema.extend({
+  evidencia: z.discriminatedUnion("tipo", [evidenciaSinteticaSchema, evidenciaGravadaSchema]),
+  itens: z.array(resultadoItemSchema), proximoCursor: z.string().nullable(),
+});
 export type PaginaResultados = z.infer<typeof paginaSchema>;
 
 /** Sem Idempotency-Key: a rota é idempotente por conteúdo (ADR 012 D3). */
@@ -140,6 +150,79 @@ export function statusView(status: string): { situacao?: Situacao; label: string
   const situacao = SITUACAO[status];
   const label = LABEL[status] ?? "Situação não reconhecida";
   return situacao ? { situacao, label } : { label };
+}
+
+// ---- Textos por tipo de run ----
+
+export type RunHeader = { titulo: string; selo?: string; descricao?: string; aviso?: { destaque: string; texto: string } };
+
+const HEADER_SINTETICO: RunHeader = {
+  titulo: "Execução sintética",
+  selo: "Evidência de software, não aprovação fiscal",
+  descricao: "Executa o motor de conciliação sobre a evidência sintética fixa do caso de demonstração A–E e lista os resultados gravados. Nenhum dado real é usado e nenhuma consulta é feita à Receita Federal.",
+  aviso: {
+    destaque: "Esta evidência não vem do lote SAP enviado.",
+    texto: "Ela é injetada a partir de um conjunto sintético fixo. O vínculo entre o lote SAP e a execução está pendente de decisão do Fiscal.",
+  },
+};
+const HEADER_NEUTRO: RunHeader = { titulo: "Execução de conciliação" };
+
+/** Única versão de regra cujas premissas a tela descreve (REGRA_VERSAO em apps/api/cbs/conciliacao_fontes.py). */
+const REGRA_DESCRITA = "debito-apurado-gravado-v1";
+
+function premissas({ regraVersao, tolerancia }: PaginaResultados["manifesto"]): string {
+  if (regraVersao !== REGRA_DESCRITA) return `Esta execução usa a regra ${regraVersao}, e esta tela não descreve as premissas dela.`;
+  return "Só o débito apurado é comparado. O modelo do SAP vem das posições 21 e 22 da chave, e a origem do SAP é considerada 0. "
+    + `Duas ou mais linhas do SAP para o mesmo documento não são somadas: o grupo fica Ambíguo. Tolerância de ${formatMoney(tolerancia)}. `
+    + "A cobertura do SAP nunca é considerada completa; por isso, documento presente em um só lado fica em Cobertura pendente.";
+}
+
+/**
+ * Cabeçalho pelo tipo do run da URL. A página em memória só vale se for desse run; carregando, em erro ou logo após
+ * trocar de run, o texto é neutro, para não descrever um run com o texto de outro.
+ */
+export function runHeader(run: string | undefined, state: ResultsState): RunHeader {
+  if (run === undefined) return HEADER_SINTETICO;
+  const page = state.runId === run ? state.page : undefined;
+  if (!page) return HEADER_NEUTRO;
+  if (page.evidencia.tipo === "SINTETICA_SOFTWARE") return HEADER_SINTETICO;
+  return {
+    titulo: "Execução sobre dados gravados",
+    selo: "Premissas provisórias, sem aprovação fiscal",
+    descricao: "Conciliação dos dados da Receita e do SAP já gravados no ambiente Demonstração, até o corte registrado. Abrir esta tela não recalcula a execução nem consulta a Receita Federal.",
+    aviso: { destaque: "Premissas provisórias, não aprovadas.", texto: premissas(page.manifesto) },
+  };
+}
+
+/** Evidência do resumo em palavras. O corte só aparece no run gravado; no sintético ele é um valor fixo da fixture. */
+export function evidenciaView(page: PaginaResultados): { tipo: string; cobertura: string; corte?: string } {
+  if (page.evidencia.tipo === "SINTETICA_SOFTWARE") {
+    return { tipo: "Sintética, de software", cobertura: "Injetada junto com a evidência sintética" };
+  }
+  return { tipo: "Dados gravados", cobertura: "Derivada dos dados gravados", corte: `${formatInstant(page.manifesto.corte)} (horário de Brasília)` };
+}
+
+/**
+ * Contagens em uma frase cujas parcelas somam o total de grupos. Todas saem de `porStatus` (o `unilaterais` do servidor
+ * já é SO_RECEITA + SO_SAP); situação que a tela não conhece entra em "em outra situação".
+ */
+export function contagensTexto({ grupos, porStatus }: PaginaResultados["contagens"]): string {
+  const de = (status: string) => porStatus[status] ?? 0;
+  const pendentes = de("COBERTURA_PENDENTE");
+  const ambiguos = de("AMBIGUO");
+  const naoComparaveis = de("NAO_COMPARAVEL");
+  const fixas: [number, string][] = [
+    [de("CONCILIADO"), "conciliados"], [de("DIVERGENTE"), "divergentes"], [de("DENTRO_DA_TOLERANCIA"), "dentro da tolerância"],
+    [de("SO_RECEITA") + de("SO_SAP"), "presentes em um só lado"],
+  ];
+  const eventuais: [number, string][] = [
+    [pendentes, "com cobertura pendente"], [ambiguos, ambiguos === 1 ? "ambíguo" : "ambíguos"],
+    [naoComparaveis, naoComparaveis === 1 ? "não comparável" : "não comparáveis"],
+  ];
+  const conhecidos = [...fixas, ...eventuais].reduce((soma, [quantidade]) => soma + quantidade, 0);
+  eventuais.push([grupos - conhecidos, "em outra situação"]);
+  const partes = [...fixas, ...eventuais.filter(([quantidade]) => quantidade > 0)].map(([quantidade, nome]) => `${quantidade} ${nome}`);
+  return `${grupos} grupos: ${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}.`;
 }
 
 // ---- Erros da leitura ----
@@ -251,18 +334,35 @@ export function changeScopeSearch(search: string, scope: RunScope): string {
 
 // ---- Detalhe do resultado (GET /api/v1/resultados/{id}, ADR 012) ----
 
-// Os literais são a garantia: sem NAO_APROVADA, evidência sintética, cobertura injetada e ITEM_ID_INJETADO a resposta
-// é "Resposta inesperada". Não há ponteiro de linha SAP nem pista de competência no contrato; a UI não os inventa.
-export const detalheSchema = z.object({
+// Origem de cada linha do run gravado: as chaves são obrigatórias e vêm todas resolvidas ou todas nulas (não encontrada
+// no escopo). Resolvida, só a aba (arquivo CSV) e o ponteiro da Receita podem ser nulos.
+const linhaRfbSchema = z.union([
+  parteSchema.extend({ batchId: z.string().min(1), ordinal: z.number().int(), sourcePointer: z.string().nullable() }),
+  parteSchema.extend({ batchId: z.null(), ordinal: z.null(), sourcePointer: z.null() }),
+]);
+const linhaSapSchema = z.union([
+  parteSchema.extend({ importId: z.string().min(1), ordinal: z.number().int(), sheet: z.string().nullable(), line: z.number().int() }),
+  parteSchema.extend({ importId: z.null(), ordinal: z.null(), sheet: z.null(), line: z.null() }),
+]);
+
+const detalheBase = z.object({
   id: z.string().min(1), runId: z.string().min(1),
   aprovacaoFiscal: z.literal("NAO_APROVADA"),
-  evidencia: z.object({ tipo: z.literal("SINTETICA_SOFTWARE"), coberturaOrigem: z.literal("INJETADA"), rfb: z.number().int(), sap: z.number().int() }),
   hashResultado: z.string(), criadoEm: z.string(), ordinal: z.number().int(), identidade: identidadeSchema,
   status: z.string(), motivo: z.string().nullable(), ladoObservado: z.string().nullable(),
   rfb: money.nullable(), sap: money.nullable(), delta: money.nullable(), efeitoPonte: money.nullable(),
-  linhasRfb: z.array(parteSchema), linhasSap: z.array(parteSchema),
-  rastreabilidade: z.literal("ITEM_ID_INJETADO"),
 });
+// A rastreabilidade amarra evidência e formato das linhas; combinação cruzada é "Resposta inesperada".
+export const detalheSchema = z.discriminatedUnion("rastreabilidade", [
+  detalheBase.extend({
+    rastreabilidade: z.literal("ITEM_ID_INJETADO"), evidencia: evidenciaSinteticaSchema,
+    linhasRfb: z.array(parteSchema), linhasSap: z.array(parteSchema),
+  }),
+  detalheBase.extend({
+    rastreabilidade: z.literal("PONTEIRO_PERSISTIDO"), evidencia: evidenciaGravadaSchema,
+    linhasRfb: z.array(linhaRfbSchema), linhasSap: z.array(linhaSapSchema),
+  }),
+]);
 export type ResultadoDetalhe = z.infer<typeof detalheSchema>;
 
 export function detailPath(id: string, scope: RunScope): string {
@@ -283,24 +383,58 @@ const MOTIVO: Record<string, string> = {
 const LADO: Record<string, string> = { RFB: "Receita", SAP: "SAP" };
 export const RASTREABILIDADE_TEXTO: Record<ResultadoDetalhe["rastreabilidade"], string> = {
   ITEM_ID_INJETADO: "Cada linha mostra o identificador do item declarado na evidência sintética. Não há ponteiro para a linha do SAP nem para o arquivo da Receita.",
+  PONTEIRO_PERSISTIDO: "Cada linha mostra a origem gravada, quando encontrada: lote, aba e linha do arquivo SAP; lote e ponteiro do arquivo da Receita.",
 };
+export const ORIGEM_NAO_ENCONTRADA = "Origem não encontrada neste escopo. O valor gravado na execução continua exibido.";
 
-export type DetailView = {
+type Linha = z.infer<typeof parteSchema>;
+/** `identificador` marca lote e ponteiro, que a tela mostra em mono; aba, linha e ausência são texto comum. */
+export type CampoOrigem = { rotulo: string; texto: string; identificador: boolean };
+/** `origem` nula = não encontrada neste escopo (ORIGEM_NAO_ENCONTRADA). */
+export type LinhaGravada = Linha & { origem: CampoOrigem[] | null };
+
+type DetailBase = {
   id: string; runId: string; ordinal: number; chave: string; identidade: ResultadoDetalhe["identidade"];
   status: ReturnType<typeof statusView>; motivo?: string; ladoObservado?: string;
   rfb: string | null; sap: string | null; delta: string | null; efeitoPonte: string | null;
-  linhasRfb: { itemId: string; valor: string }[]; linhasSap: { itemId: string; valor: string }[]; rastreabilidade: string;
+  rastreabilidade: string; pendencias: PendingId[];
 };
+export type DetailView = DetailBase & (
+  | { fonte: "sintetica"; linhasRfb: Linha[]; linhasSap: Linha[] }
+  | { fonte: "gravada"; linhasRfb: LinhaGravada[]; linhasSap: LinhaGravada[] }
+);
+
+function origemRfb({ itemId, valor, ...linha }: z.infer<typeof linhaRfbSchema>): LinhaGravada {
+  return { itemId, valor, origem: linha.batchId === null ? null : [
+    { rotulo: "Lote da Receita", texto: linha.batchId, identificador: true },
+    { rotulo: "Ponteiro no arquivo", texto: linha.sourcePointer ?? "Não informado", identificador: linha.sourcePointer !== null },
+  ] };
+}
+
+function origemSap({ itemId, valor, ...linha }: z.infer<typeof linhaSapSchema>): LinhaGravada {
+  return { itemId, valor, origem: linha.importId === null ? null : [
+    { rotulo: "Lote SAP", texto: linha.importId, identificador: true },
+    { rotulo: "Aba", texto: linha.sheet ?? "Sem aba registrada", identificador: false },
+    { rotulo: "Linha do arquivo", texto: String(linha.line), identificador: false },
+  ] };
+}
 
 /** Dinheiro segue como a string do contrato; motivo e lado viram palavras, nunca o código cru. */
 export function toDetailView(detail: ResultadoDetalhe): DetailView {
-  return {
+  const base = {
     id: detail.id, runId: detail.runId, ordinal: detail.ordinal, chave: detail.identidade.chave, identidade: detail.identidade,
     status: statusView(detail.status),
     motivo: detail.motivo === null ? undefined : MOTIVO[detail.motivo] ?? "Motivo não reconhecido",
     ladoObservado: detail.ladoObservado === null ? undefined : LADO[detail.ladoObservado] ?? "Lado não reconhecido",
     rfb: detail.rfb, sap: detail.sap, delta: detail.delta, efeitoPonte: detail.efeitoPonte,
-    linhasRfb: detail.linhasRfb, linhasSap: detail.linhasSap, rastreabilidade: RASTREABILIDADE_TEXTO[detail.rastreabilidade],
+    rastreabilidade: RASTREABILIDADE_TEXTO[detail.rastreabilidade],
+  };
+  if (detail.rastreabilidade === "ITEM_ID_INJETADO") {
+    return { ...base, fonte: "sintetica", linhasRfb: detail.linhasRfb, linhasSap: detail.linhasSap, pendencias: ["origem", "tratativas"] };
+  }
+  return {
+    ...base, fonte: "gravada", linhasRfb: detail.linhasRfb.map(origemRfb), linhasSap: detail.linhasSap.map(origemSap),
+    pendencias: ["tratativas"],
   };
 }
 

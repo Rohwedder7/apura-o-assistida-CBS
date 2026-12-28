@@ -13,9 +13,9 @@ import { Pager, PageStep } from "@/components/ui/pagination";
 import { SELECTED_ITEM, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, ApiError, companySchema } from "@/lib/api";
 import {
-  buildRunBody, buildRunSearch, changeScopeSearch, classifyResultsError, closeDetailSearch, createRun, detailFocusPlan,
-  type ExecucaoCriada, fetchDetail, fetchResults, initialResults, openDetailSearch, type PaginaResultados, parseResultadoParam,
-  parseRunSearch, type ResultadoDetalhe, resultsReducer, type RunBody, type RunRow, runScopeMismatch, scopeOfRun, statusView,
+  buildRunBody, buildRunSearch, changeScopeSearch, classifyResultsError, closeDetailSearch, contagensTexto, createRun, detailFocusPlan,
+  evidenciaView, type ExecucaoCriada, fetchDetail, fetchResults, initialResults, openDetailSearch, type PaginaResultados, parseResultadoParam,
+  parseRunSearch, type ResultadoDetalhe, resultsReducer, type RunBody, runHeader, type RunRow, runScopeMismatch, scopeOfRun, statusView,
   toDetailView, toRow,
 } from "@/lib/conciliacoes";
 import { abbreviateKey, formatPa, splitKey } from "@/lib/demo";
@@ -41,12 +41,8 @@ const focusResults = () => window.requestAnimationFrame(() => document.getElemen
 const findTrigger = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-detail-trigger="${CSS.escape(id)}"]`))
   .find((element) => element.offsetParent !== null);
 
-// Rótulos derivados dos valores que o servidor devolve; o schema só aceita estes literais (nunca COMPLETA).
+// Rótulo derivado do valor que o servidor devolve; o schema só aceita este literal.
 const APROVACAO_LABEL: Record<PaginaResultados["aprovacaoFiscal"], string> = { NAO_APROVADA: "Não aprovada" };
-const EVIDENCIA_LABEL: Record<PaginaResultados["evidencia"]["tipo"], string> = { SINTETICA_SOFTWARE: "Sintética, de software" };
-const COBERTURA_LABEL: Record<PaginaResultados["evidencia"]["coberturaOrigem"], string> = {
-  INJETADA: "Injetada junto com a evidência sintética",
-};
 
 /** `scope` é a chave do escopo em que o detalhe foi pedido: resposta de outro escopo nunca é exibida. */
 type DetailLoad = { id: string; scope: string; detail?: ResultadoDetalhe; error?: ApiError };
@@ -185,21 +181,20 @@ export default function RunsPage() {
     navigate(`${PATH}${changeScopeSearch(search, next)}`);
   };
   const busy = send.kind === "sending";
+  const header = runHeader(run, state);
 
   return <>
-    <PageHeader title="Execução sintética"
-      badges={<><DemoBadge /><Badge tone="neutral">Evidência de software, não aprovação fiscal</Badge></>}
-      description="Executa o motor de conciliação sobre a evidência sintética fixa do caso de demonstração A–E e lista os resultados gravados. Nenhum dado real é usado e nenhuma consulta é feita à Receita Federal." />
-    <Alert tone="info" className="mb-5 font-normal">
-      <span className="font-semibold">Esta evidência não vem do lote SAP enviado.</span> Ela é injetada a partir de um conjunto sintético fixo.
-      O vínculo entre o lote SAP e a execução está pendente de decisão do Fiscal.
-    </Alert>
+    <PageHeader title={header.titulo} description={header.descricao}
+      badges={<><DemoBadge />{header.selo && <Badge tone="neutral">{header.selo}</Badge>}</>} />
+    {header.aviso && <Alert tone="info" className="mb-5 font-normal">
+      <span className="font-semibold">{header.aviso.destaque}</span> {header.aviso.texto}
+    </Alert>}
     {invalid !== undefined && <Alert tone="warning" className="mb-5" bodyClassName="flex items-start justify-between gap-3">
       <span>O resultado indicado no endereço não é válido. O detalhe foi fechado e a lista continua na mesma página.</span>
       <Button variant="ghost" size="sm" onClick={() => setInvalid(undefined)}>Dispensar</Button>
     </Alert>}
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start">
-      <Panel title="Nova execução" headingId="nova-execucao-heading"
+      <Panel title="Nova execução sintética" headingId="nova-execucao-heading"
         description="Ambiente Demonstração. A mesma evidência sempre produz a mesma execução.">
         <div className="grid gap-4">
           <dl className="m-0 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-1">
@@ -223,7 +218,7 @@ export default function RunsPage() {
           </Alert>}
         </div>
       </Panel>
-      <div className="grid min-w-0 gap-5">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
         <Panel title="Resultados" headingId={RESULTS_HEADING}
           description="Um grupo por documento e métrica. Valores exatos, sem arredondamento." bodyClassName="p-0">
           <ScopeForm key={scopeKey} scope={scope} raizOptions={raizOptions} paOptions={paOptions}
@@ -254,12 +249,12 @@ function ScopeForm({ scope, raizOptions, paOptions, companiesFailed, onApply }: 
   return <form onSubmit={submit} aria-label="Escopo dos resultados"
     className="grid gap-3 border-b border-regua px-gutter py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
     <Field label="Raiz do CNPJ"
-      hint={companiesFailed ? "Empresas cadastradas indisponíveis agora; só a raiz da evidência sintética está listada." : "Raiz da evidência sintética e das empresas cadastradas."}>
+      hint={companiesFailed ? "Empresas cadastradas indisponíveis agora; a lista pode estar incompleta." : "Raiz da evidência sintética e das empresas cadastradas."}>
       {(props) => <Select {...props} name="raiz" value={raiz} onChange={(event) => setRaiz(event.target.value)} className="font-mono">
         {raizOptions.map((value) => <option key={value} value={value}>{value}</option>)}
       </Select>}
     </Field>
-    <Field label="Período de apuração (PA)" hint={`Ambiente Demonstração. Há evidência sintética só para ${formatPa(DEFAULT_RUN_SCOPE.pa)}.`}>
+    <Field label="Período de apuração (PA)" hint={`Ambiente Demonstração. A evidência sintética existe só para ${formatPa(DEFAULT_RUN_SCOPE.pa)}.`}>
       {(props) => <Select {...props} name="pa" value={pa} onChange={(event) => setPa(event.target.value)} className="tabular">
         {paOptions.map((value) => <option key={value} value={value}>{formatPa(value)}</option>)}
       </Select>}
@@ -281,13 +276,13 @@ function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onSco
   if (state.error) {
     const failure = classifyResultsError(state.error);
     if (failure.kind === "notFound") {
-      // Outra raiz: vazio honesto do escopo (a execução da evidência sintética está noutra raiz), não "filtro sem resultado".
+      // Outra raiz: vazio honesto do escopo, não "filtro sem resultado". O atalho leva à raiz padrão da demonstração.
       if (scope.raiz !== DEFAULT_RUN_SCOPE.raiz) {
         return <EmptyState embedded title="Sem dados nesta raiz"
           action={<Button variant="outline" size="sm" onClick={() => onScope({ ...scope, raiz: DEFAULT_RUN_SCOPE.raiz })}>
             Ver na raiz <span className="font-mono">{DEFAULT_RUN_SCOPE.raiz}</span></Button>}>
           A execução selecionada não existe na raiz <span className="font-mono">{scope.raiz}</span> do ambiente Demonstração.
-          Nenhum total é exibido para outra raiz. A evidência sintética só existe na raiz <span className="font-mono">{DEFAULT_RUN_SCOPE.raiz}</span>.
+          Nenhum total é exibido para outra raiz.
         </EmptyState>;
       }
       return <NotFoundState embedded title="Execução não encontrada"
@@ -343,23 +338,20 @@ function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onSco
 }
 
 function Summary({ page }: { page: PaginaResultados }) {
-  const { contagens } = page;
+  const evidencia = evidenciaView(page);
   return <div className="grid gap-3 border-b border-regua px-gutter py-3">
     <dl className="m-0 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 xl:grid-cols-3">
       <Item term="Aprovação fiscal">{APROVACAO_LABEL[page.aprovacaoFiscal]}</Item>
-      <Item term="Tipo de evidência">{EVIDENCIA_LABEL[page.evidencia.tipo]}</Item>
-      <Item term="Origem da cobertura">{COBERTURA_LABEL[page.evidencia.coberturaOrigem]}</Item>
+      <Item term="Tipo de evidência">{evidencia.tipo}</Item>
+      <Item term="Origem da cobertura">{evidencia.cobertura}</Item>
+      {evidencia.corte && <Item term="Corte"><span className="tabular">{evidencia.corte}</span></Item>}
       <Item term="Execução"><code className="font-mono text-[13px] [overflow-wrap:anywhere]">{page.runId}</code></Item>
       <Item term="Registrada em"><span className="tabular">{dateTime.format(new Date(page.criadoEm))}</span></Item>
       <Item term="Itens da evidência">
         <span className="tabular">{page.evidencia.rfb}</span> da Receita, <span className="tabular">{page.evidencia.sap}</span> do SAP
       </Item>
     </dl>
-    <p className="m-0 text-[13px] text-muted-foreground">
-      <span className="tabular">{contagens.grupos}</span> grupos: <span className="tabular">{contagens.conciliados}</span> conciliados,{" "}
-      <span className="tabular">{contagens.divergentes}</span> divergentes, <span className="tabular">{contagens.dentroDaTolerancia}</span> dentro da tolerância
-      e <span className="tabular">{contagens.unilaterais}</span> presentes em um só lado.
-    </p>
+    <p className="m-0 text-[13px] text-muted-foreground tabular">{contagensTexto(page.contagens)}</p>
   </div>;
 }
 
@@ -401,9 +393,9 @@ function ResultsTable({ rows, selected, onOpen }: { rows: RunRow[]; selected?: s
   // Paginação no servidor (cursor); a tabela só exibe a página recebida.
   const table = useReactTable({ data: rows, columns, getCoreRowModel: getCoreRowModel(), getRowId: (row) => row.id });
   return <>
-    <div className="hidden overflow-x-auto rounded-b-[calc(var(--radius-surface)-1px)] sm:block" tabIndex={0} role="region" aria-label="Resultados da execução sintética por documento">
+    <div className="hidden overflow-x-auto rounded-b-[calc(var(--radius-surface)-1px)] sm:block" tabIndex={0} role="region" aria-label="Resultados da execução por documento">
       <Table className="min-w-[720px]">
-        <caption className="sr-only">Resultados da execução sintética por documento</caption>
+        <caption className="sr-only">Resultados da execução por documento</caption>
         <TableHeader>{table.getHeaderGroups().map((group) => <TableRow key={group.id} className="hover:bg-transparent">
           {group.headers.map((header) => <TableHead key={header.id} scope="col"
             className={cn("px-2.5", numeric.has(header.column.id) && "text-right", header.column.id === "status" && "pl-gutter", header.column.id === "acao" && "pr-gutter text-right")}>

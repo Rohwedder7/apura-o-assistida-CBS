@@ -121,6 +121,18 @@
         "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
       "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "8d6af49",
         "arquivos": ["apps/api/cbs/access.py", "apps/api/cbs/conciliacao.py", "apps/api/cbs/conciliacao_runs.py", "apps/api/cbs/envelope.py", "apps/api/cbs/jobs.py", "apps/api/cbs/persistence.py", "apps/api/tests/test_acesso_empresa.py", "apps/persistence/src/reconciliation.ts", "apps/persistence/src/rfbReads.ts", "apps/persistence/src/server.ts", "apps/persistence/test/helpers.mjs", "apps/persistence/test/migration.db.test.mjs", "apps/persistence/test/reconciliation.db.test.mjs", "apps/persistence/test/reconciliation.test.mjs", "apps/persistence/test/rfbReads.db.test.mjs", "apps/persistence/test/rfbReads.validation.test.mjs", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json", "harness/smoke_conciliacao.py", "apps/api/cbs/conciliacao_fontes.py", "apps/api/tests/test_conciliacao_gravada.py", "apps/persistence/prisma/migrations/202612270001_conciliacao_dados_gravados/migration.sql", "apps/persistence/test/fixtures/rollback-0024.sql"]}
+    },
+    {
+      "id": "C03", "spec": "04A", "estado": "concluida", "depende_de": ["C02"],
+      "escopo": "Fatia 04A-2b.2 (U1): a tela /execucoes abre o run de dados gravados, com a origem de cada linha, sem texto que o descreva como sintético. Pode mudar: apps/web/src/lib/conciliacoes.ts, apps/web/src/pages/runs/detail.tsx e index.tsx, apps/web/test/conciliacoes-gravados.test.ts (novo), a lacuna do contrato em docs/specs/SPEC-04A-motor-debitos.md, a pendência da tela em docs/decisions/012-run-conciliacao.md, harness/coverage-baseline.json (só reduzir) e este arquivo. Não pode mudar: apps/api, apps/persistence, migrations, motor, DESIGN.md, tokens, item de menu e routes.ts, critérios da SPEC, volumes do cbs-local; sem commit, push, PR, dado real ou --aceitar-piora.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-28): fatia 04A-2b.2 e seus textos",
+      "evidencia": {"data": "2026-12-28", "secao": "Fase 04A-2b.2 · a tela abre o run de dados gravados (2026-12-28)",
+        "identificador": "8e6d35918178008d884a9a97246d1b2720670110e58f298224cda7fd970baafe"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {"02C": "Fase 02C · fatos versionados e declaração de cobertura (2026-12-04)",
+        "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "06e36f6",
+        "arquivos": ["apps/web/src/lib/conciliacoes.ts", "apps/web/src/pages/runs/detail.tsx", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md"]}
     }
   ]
 }
@@ -823,3 +835,15 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Atenção: `test_worker_dual_write_sends_history_and_flag_off_reproduces_the_current_body` compara dois horários do relógio e falhou uma vez com o computador suspenso no meio; isolado, passa.
 - Recuperação: `pg_dump`, `rollback-0024.sql` (aborta se houver run DADOS_GRAVADOS) e imagens anteriores da API e da persistência.
 - Próxima ação: do usuário, decidir o push e a próxima fatia; o Fiscal decide as premissas. Próximo teste: a tela precisa abrir um run DADOS_GRAVADOS com a linha de origem; hoje os tipos da web só aceitam `SINTETICA_SOFTWARE`.
+
+## Fase 04A-2b.2 · a tela abre o run de dados gravados (2026-12-28)
+
+- Entrega: `/execucoes?run=<id>&pa=<pa>` abre o run `DADOS_GRAVADOS` criado pela API; o detalhe mostra lote, aba e linha do SAP e lote e ponteiro da Receita. Só `apps/web`; o schema aceita apenas os dois pares do contrato ([ADR 012](../decisions/012-run-conciliacao.md)), e cabeçalho, aviso, corte e contagens dependem do tipo do run. Textos aprovados pelo usuário no plano.
+- Correção na validação visual: a tabela alargava a página em 640, 700 e 1024 px, defeito anterior à fatia, e em 768 px com o run gravado; agora só a região da tabela rola.
+- Resultados desta execução: vermelhos antes (11 de 14 testes novos; depois, 1 de 15 na correção da largura); recusas de pares cruzados provadas por 10 mutações do schema; web 344, pytest 2082 e persistência 445 aprovados; `verify.py` e os dois gates aprovados; baseline de cobertura sem mudança. `test:db` não executado (sem mudança em API, persistência ou banco).
+- Navegador: projeto Compose descartável, já removido, com `smoke_conciliacao.py --dados-gravados` aprovado e login feito pelo usuário. Chromium do Playwright por CDP, sem executar script na página: de 390 a 1440 px sem rolagem horizontal da página; os 5 grupos com a origem certa; foco, Enter em Fechar e Voltar corretos; outro PA, outra raiz e run sintético conferidos; console sem erro novo.
+- Limites: premissas seguem NAO_APROVADA; o aviso só descreve a regra `debito-apurado-gravado-v1`; o run só abre pelo endereço; origem não encontrada e aba de Excel cobertas só por teste unitário; páginas `.tsx` sem teste de renderização; auditoria axe/Lighthouse não executada (sem Google Chrome para o MCP). Nenhum critério da SPEC-04A foi marcado. A CI não rodou.
+- Pendências de texto, para o Fiscal: a frase para versão de regra desconhecida não estava no plano; "1 conciliados" e "1 divergentes" sem concordância; o link "Voltar para Execução sintética" e o atalho para a raiz 00123456 aparecem também em run gravado não encontrado.
+- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-100626` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready`. A tela nova não foi aberta nele. Sem commit.
+- Recuperação: reverter os arquivos da tarefa C03 para `06e36f6` e reconstruir a web; não há migration nem dado envolvido.
+- Próxima ação: do usuário, decidir commit e push e autorizar a próxima fatia, criar o run de dados gravados pela tela com raiz, PA e corte. Próximo teste: criar esse run pela tela e ver cada recusa `422` em texto pt-BR; hoje a tela só cria o sintético.

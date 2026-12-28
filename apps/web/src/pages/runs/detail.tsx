@@ -6,7 +6,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/card";
 import type { ApiError } from "@/lib/api";
-import { classifyDetailError, type DetailView } from "@/lib/conciliacoes";
+import { type CampoOrigem, classifyDetailError, type DetailView, ORIGEM_NAO_ENCONTRADA } from "@/lib/conciliacoes";
 import { formatPa } from "@/lib/demo";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -28,15 +28,29 @@ function Line({ term, children, strong }: { term: string; children: ReactNode; s
   </div>;
 }
 
-function Parts({ title, parts }: { title: string; parts: { itemId: string; valor: string }[] }) {
+/** Origem gravada de uma linha: campos empilhados no celular, lado a lado a partir de 640 px. */
+function Origem({ campos }: { campos: CampoOrigem[] | null }) {
+  if (campos === null) return <p className="m-0 mt-1 text-[13px] text-muted-foreground">{ORIGEM_NAO_ENCONTRADA}</p>;
+  return <dl className="m-0 mt-1.5 grid gap-x-4 gap-y-1.5 text-[13px] sm:grid-cols-3">
+    {campos.map(({ rotulo, texto, identificador }) => <Ident key={rotulo} term={rotulo}>
+      {identificador ? <code className="font-mono">{texto}</code> : texto}
+    </Ident>)}
+  </dl>;
+}
+
+/** `origem` só existe no run de dados gravados; no sintético a linha tem apenas o item e o valor. */
+function Parts({ title, parts }: { title: string; parts: { itemId: string; valor: string; origem?: CampoOrigem[] | null }[] }) {
   return <section className="grid gap-1">
     <h3 className="m-0 text-[13px] font-semibold">{title} · <span className="tabular">{parts.length}</span></h3>
     {parts.length === 0
       ? <p className="m-0 text-[13px] text-muted-foreground">Nenhum item deste lado.</p>
       : <ul className="m-0 list-none divide-y divide-regua border-y border-regua p-0 text-sm">
-          {parts.map((part, index) => <li key={`${part.itemId}-${index}`} className="flex items-baseline justify-between gap-4 py-1.5">
-            <code className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">{part.itemId}</code>
-            <span className="shrink-0 tabular">{formatMoney(part.valor)}</span>
+          {parts.map((part, index) => <li key={`${part.itemId}-${index}`} className="py-1.5">
+            <div className="flex items-baseline justify-between gap-4">
+              <code className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">{part.itemId}</code>
+              <span className="shrink-0 tabular">{formatMoney(part.valor)}</span>
+            </div>
+            {part.origem !== undefined && <Origem campos={part.origem} />}
           </li>)}
         </ul>}
   </section>;
@@ -75,7 +89,7 @@ function Content({ view }: { view: DetailView }) {
       <Ident term="Origem">{identidade.origem}</Ident>
       <Ident term="Métrica">{identidade.metrica}</Ident>
     </dl>
-    <PendingList ids={["origem", "tratativas"]} variant="rule" />
+    <PendingList ids={view.pendencias} variant="rule" />
   </div>;
 }
 
