@@ -45,3 +45,40 @@ Status: proposta da fatia 04A-2a, aguarda revisão. Nenhuma aprovação fiscal d
 - AT-09, AT-10 e AT-21 continuam pendentes, e o status de AT-14 não muda. Faltam o ponteiro da linha SAP (o detalhe expõe só o `itemId` injetado), a pista "verificar competência", o adaptador sobre `SapFact`/`RfbFactVersion`, a cobertura real (`cbs/coverage.py`), a regra de sinal/estorno, outros ambientes e a UI.
 - Pelo nginx, só a location exata `= /api/v1/conciliacoes` aceita corpo até 10 MiB (`proxy_read_timeout`/`proxy_send_timeout` 45s, sem buffer em disco); `/api/` segue com 1 MiB. O pior caso público medido (5000 itens e 5000 grupos de cobertura por lado, campos no máximo) tem cerca de 7,0 MiB em JSON compacto e 9,0 MiB indentado (`test_proxy_v1.py`). Acima de 10 MiB a resposta é 413 do nginx.
 - Autorização por empresa é da 06A: qualquer sessão lê qualquer run `demo` com o escopo certo.
+
+## Adendo 04A-2b.1 · run a partir dos dados gravados (2026-12-27)
+
+Status: implementado com premissas provisórias. Nenhuma aprovação fiscal decorre deste adendo: todo run segue com `aprovacaoFiscal = "NAO_APROVADA"`.
+
+### Contrato
+
+- `POST /api/v1/conciliacoes/dados-gravados` recebe `{environment: "demo", baseCnpj, pa, corte}`. O corte é obrigatório, com fuso e não futuro, e desce ao milissegundo. A resposta é a mesma do POST sintético (`201`, ou `200` na repetição), com `evidencia.tipo = DADOS_GRAVADOS` e `coberturaOrigem = DERIVADA`. Exige vínculo de escrita na raiz (06A).
+- A FastAPI lê a evidência de cobertura, os fatos vigentes no corte e a cadeia de lotes SAP, decide as recusas, monta a `Entrada` e executa o motor sem alterá-lo. O TypeScript aplica o corte na leitura (`GET /internal/v1/rfb-facts?cutoff`), grava o run e resolve o ponteiro.
+- O servidor gera o `itemId`: `sap:{importId}:{ordinal}` e `rfb:{factVersionId}`. O detalhe `GET /api/v1/resultados/{id}` desse run traz `rastreabilidade = PONTEIRO_PERSISTIDO`; `linhasSap[]` ganha `importId`, `ordinal`, `sheet` e `line`, e `linhasRfb[]` ganha `batchId`, `ordinal` e `sourcePointer`.
+- O ponteiro é resolvido na leitura e só no ambiente, na raiz, no PA, na métrica e na chave do resultado. O que não resolve volta com os campos de origem nulos; a composição gravada continua visível.
+- Quando a evidência é gravada, o `runKey` inclui `evidencia: "DADOS_GRAVADOS"`. Assim, um POST sintético com a mesma entrada não toma o lugar do run. As chaves e os hashes sintéticos não mudaram.
+
+### Recusas
+
+Todas respondem `422` sem gravar; nada é truncado nem descartado: `CORTE_NO_FUTURO`, `AMBIENTE_NAO_SUPORTADO`, `SEM_DADOS` (inclui raiz sem solicitação à Receita), `EVIDENCIA_TRUNCADA`, `LAYOUTS_SAP_MULTIPLOS`, `CONFLITO_VERSAO`, `ACIMA_DO_LIMITE` (mais de 5000 itens em um lado) e `CHAVE_NAO_COMPARAVEL` (com `quantidade`). Leitura que não bate com a evidência responde `503`, também sem gravar.
+
+A evidência traz no máximo 2000 versões da Receita por consulta. Por isso, do lado da Receita, o limite prático é `EVIDENCIA_TRUNCADA` acima de 2000 versões, antes dos 5000 itens.
+
+### Premissas provisórias (NAO_APROVADA)
+
+- Só `DEBITO_APURADO` dos dois lados. As demais métricas ficam fora da comparação.
+- Modelo SAP = posições 21 e 22 da chave; modelo da Receita = `documento`; origem SAP = `"0"`.
+- **Divergência do ADR 014 D4:** aqui, a origem da Receita diferente de 0 forma um grupo próprio e fica `COBERTURA_PENDENTE`; no relatório por documento ela é `NAO_COMPARAVEL`. A unificação depende de decisão do Fiscal.
+- N:1 desligada (duas linhas SAP na mesma identidade = `AMBIGUO`, sem soma), tolerância `0.00`, e lado comprovado só com situação `COMPLETA`. O SAP nunca chega a `COMPLETA`; então, lado único não vira `SO_RECEITA` nem `SO_SAP` nesta fatia.
+- Sem lote SAP no corte, o manifesto registra o layout `SEM_LOTE_SAP`.
+
+### Dados e recuperação
+
+- A migration `202612270001_conciliacao_dados_gravados` é aditiva: amplia os CHECKs de evidência e de cobertura e cria `ReconciliationRun_evidence_pair_check`, que só admite os pares (`SINTETICA_SOFTWARE`, `INJETADA`) e (`DADOS_GRAVADOS`, `DERIVADA`). Nenhuma linha muda. A readiness da persistência passa a exigir o CHECK novo.
+- Rollback manual testado em `apps/persistence/test/fixtures/rollback-0024.sql`, antes do `rollback-0023.sql`. Ele aborta se houver run `DADOS_GRAVADOS`, porque o run é append-only e a versão anterior não sabe lê-lo.
+
+### Pendências
+
+- A tela atual só conhece `SINTETICA_SOFTWARE`/`ITEM_ID_INJETADO` e não abre o run de dados gravados.
+- A rota passa pela location `/api/` do nginx, com `proxy_read_timeout` de 15 s; a de `/api/v1/conciliacoes` tem 45 s. Medido em 2026-12-28, em Compose local: 5000 itens SAP e 4 da Receita em 1,60 s; 5001 itens SAP = `422 ACIMA_DO_LIMITE`. O pior caso com 2000 versões da Receita não foi medido.
+- Sinal e estorno (D4), outras métricas, outros ambientes e as premissas acima dependem do Fiscal.

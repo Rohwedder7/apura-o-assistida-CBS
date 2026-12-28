@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { coherentRun, runBody } from "../dist/reconciliation.js";
-import { AUTH, FIXTURES_DIR, server, untouchablePrisma } from "./helpers.mjs";
+import { AUTH, FIXTURES_DIR, queuedPrisma, server, untouchablePrisma } from "./helpers.mjs";
 
 const VECTOR = JSON.parse(readFileSync(path.join(FIXTURES_DIR, "reconciliation-run-ae.json"), "utf8"));
 const RUN = "00000000-0000-4000-8000-0000000000f1";
@@ -181,8 +181,134 @@ describe("GET /internal/v1/reconciliation-findings/:id valida sem tocar o banco"
   });
 });
 
+// SPEC 04A-2b.1 · run montado dos dados gravados: par de evidência coerente, itemId que é ponteiro e detalhe com a origem.
+const LOT = "00000000-0000-4000-8000-0000000000a1";
+const FACT = "00000000-0000-4000-8000-0000000000b1";
+const BATCH = "00000000-0000-4000-8000-0000000000c1";
+
+/** Vetor A–E com itemId de dados gravados em toda a composição. */
+function gravado() {
+  const b = { ...body(), evidenceKind: "DADOS_GRAVADOS", coverageOrigin: "DERIVADA" };
+  let n = 0;
+  for (const { composicao } of b.findings) {
+    for (const parte of composicao.rfb) parte.itemId = `rfb:00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}`;
+    for (const parte of composicao.sap) parte.itemId = `sap:${LOT}:${(n += 1)}`;
+  }
+  return b;
+}
+
+describe("run de dados gravados: coerência", () => {
+  test("par DADOS_GRAVADOS/DERIVADA com ponteiros é coerente", () => assert.equal(coherentRun(gravado()), true));
+
+  const sap = (b, itemId) => { b.findings.find((item) => item.composicao.sap.length).composicao.sap[0].itemId = itemId; };
+  const rfb = (b, itemId) => { b.findings.find((item) => item.composicao.rfb.length).composicao.rfb[0].itemId = itemId; };
+  const cases = {
+    "gravado com cobertura injetada": (b) => { b.coverageOrigin = "INJETADA"; },
+    "sintético com cobertura derivada": (b) => { b.evidenceKind = "SINTETICA_SOFTWARE"; },
+    "itemId SAP livre": (b) => sap(b, "sap-1"),
+    "itemId SAP sem ordinal": (b) => sap(b, `sap:${LOT}`),
+    "itemId SAP com ordinal zero": (b) => sap(b, `sap:${LOT}:0`),
+    "itemId SAP com ordinal acima de int4": (b) => sap(b, `sap:${LOT}:2147483648`),
+    "itemId SAP com uuid inválido": (b) => sap(b, "sap:abc:1"),
+    "itemId SAP do lado da Receita": (b) => rfb(b, `sap:${LOT}:1`),
+    "itemId RFB livre": (b) => rfb(b, "rfb-1"),
+    "itemId RFB com sufixo": (b) => rfb(b, `rfb:${FACT}:1`),
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    test(`${name} = 400 sem tocar o banco`, async () => {
+      const b = gravado();
+      mutate(b);
+      assert.equal(coherentRun(b), false);
+      assertInvalid(await post(b));
+    });
+  }
+});
+
+describe("detalhe com ponteiro resolvido na leitura", () => {
+  const url = `/internal/v1/reconciliation-findings/${RUN}?${scope}`;
+  const row = (overrides = {}) => ({
+    ...body().findings[0], id: RUN, composicao: {
+      rfb: [{ itemId: `rfb:${FACT}`, valor: "100.00" }],
+      sap: [{ itemId: `sap:${LOT}:7`, valor: "60.00" }, { itemId: `sap:${LOT}:9`, valor: "40.00" }],
+    },
+    runId: RUN, resultHash: VECTOR.resultHash, evidenceKind: "DADOS_GRAVADOS", coverageOrigin: "DERIVADA", rfbItems: 1,
+    sapItems: 2, runCreatedAt: "2026-12-27T12:00:00.000000Z", ...overrides,
+  });
+  const ask = async (...responses) => {
+    const { prisma, issued } = queuedPrisma(...responses);
+    const app = server(prisma);
+    try {
+      return { response: await app.inject({ method: "GET", url, headers: AUTH }), issued };
+    } finally {
+      await app.close();
+    }
+  };
+
+  test("run gravado: lote, aba, linha e sourcePointer, buscados no ambiente e na raiz pedidos", async () => {
+    const rfb = [{ itemId: `rfb:${FACT}`, batchId: BATCH, ordinal: 3, sourcePointer: "/apuracao/0/debitos/2/cbs/apurado" }];
+    const sap = [{ itemId: `sap:${LOT}:7`, importId: LOT, ordinal: 7, sheet: "NFe", line: 8 }];
+    const { response, issued } = await ask([row()], rfb, sap);
+    assert.equal(response.statusCode, 200, response.body);
+    // O item 9 não foi achado no escopo: não volta ponteiro nenhum para ele.
+    assert.deepEqual(response.json().ponteiros, { rfb, sap });
+    assert.deepEqual(response.json().composicao, row().composicao, "a composição gravada não muda");
+    assert.equal(issued.length, 3);
+    for (const { values } of issued.slice(1)) {
+      assert.ok(values.includes("demo") && values.includes("00123456"), "consulta do ponteiro sem escopo");
+    }
+    assert.match(issued[1].sql, /"RfbFactVersion"/);
+    assert.match(issued[2].sql, /"SapFact"[\s\S]*"SapImport"/);
+  });
+
+  test("lado vazio não consulta o banco", async () => {
+    const { response, issued } = await ask([row({ composicao: { rfb: [], sap: [] } })]);
+    assert.deepEqual(response.json().ponteiros, { rfb: [], sap: [] });
+    assert.equal(issued.length, 1);
+  });
+
+  test("run sintético: uma consulta e nenhum campo novo, mesmo com itemId em forma de ponteiro", async () => {
+    const { response, issued } = await ask([row({ evidenceKind: "SINTETICA_SOFTWARE", coverageOrigin: "INJETADA" })]);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.ok(!Object.hasOwn(response.json(), "ponteiros"));
+    assert.equal(issued.length, 1);
+  });
+
+  test("fora do escopo = 404 sem procurar ponteiro", async () => {
+    const { response, issued } = await ask([]);
+    assert.equal(response.statusCode, 404);
+    assert.equal(issued.length, 1);
+  });
+});
+
 test("schema exige todos os campos do run e de cada resultado", () => {
   assert.equal(runBody.additionalProperties, false);
   assert.ok(runBody.required.includes("resultHash") && runBody.required.includes("findingCount"));
   assert.equal(runBody.properties.findings.items.additionalProperties, false);
+});
+
+// SPEC 04A-2b.1 · prontidão: sem o CHECK de par (migration 202612270001) o serviço fica indisponível. O banco real está
+// em migration.db.test.mjs; aqui o Prisma falso só responde às contagens de CHECK, na ordem da rota.
+describe("prontidão exige a migration dos dados gravados", () => {
+  const ready = async (...counts) => {
+    const queue = [...counts];
+    const prisma = new Proxy({}, {
+      get: (_target, property) => (property === "$queryRaw"
+        ? async () => [{ n: queue.shift() }] : { findFirst: async () => null }),
+    });
+    const app = server(prisma);
+    try {
+      const response = await app.inject({ method: "GET", url: "/internal/v1/readiness", headers: AUTH });
+      return [response.statusCode, response.json(), queue.length];
+    } finally {
+      await app.close();
+    }
+  };
+
+  test("todos os CHECKs presentes = 200", async () => {
+    assert.deepEqual(await ready(2, 1, 1), [200, { status: "ready" }, 0]);
+  });
+
+  test("CHECK de par ausente = 503, sem dizer o motivo", async () => {
+    assert.deepEqual(await ready(2, 1, 0), [503, { status: "unavailable" }, 0]);
+  });
 });

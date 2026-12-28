@@ -1,8 +1,9 @@
 """Envelope de erro e correlationId de /api/v1/ (SPEC 02A, ADR 006).
 
 Toda resposta sob /api/v1/ leva X-Correlation-Id. Erros saem como {code, message (pt-BR), correlationId, retryable}
-(+ nextEligibleAt só em QUOTA_EXHAUSTED), inclusive 401/403/404/405 e validação. Rotas legadas /api/... mantêm
-{"detail"}. Nada recebido é ecoado: o código vem do catálogo de cbs.jobs e o correlationId só é aceito no formato seguro.
+(+ nextEligibleAt só em QUOTA_EXHAUSTED e quantidade só em CHAVE_NAO_COMPARAVEL), inclusive 401/403/404/405 e
+validação. Rotas legadas /api/... mantêm {"detail"}. Nada recebido é ecoado: o código vem do catálogo de
+cbs.jobs e o correlationId só é aceito no formato seguro.
 """
 import uuid
 from datetime import datetime
@@ -40,7 +41,7 @@ def correlation_of(request: Request) -> str:
 
 def error_response(
     request: Request, status: int, code: str, next_eligible_at: datetime | None = None,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None, quantidade: int | None = None,
 ) -> JSONResponse:
     correlation = correlation_of(request)
     error = public_error(code, correlation)
@@ -49,6 +50,8 @@ def error_response(
     }
     if error.code == "QUOTA_EXHAUSTED" and next_eligible_at is not None:
         content["nextEligibleAt"] = next_eligible_at.isoformat().replace("+00:00", "Z")
+    if error.code == "CHAVE_NAO_COMPARAVEL" and quantidade is not None:
+        content["quantidade"] = quantidade
     return JSONResponse(content, status_code=status, headers={**(headers or {}), "X-Correlation-Id": correlation})
 
 

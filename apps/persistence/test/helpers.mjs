@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { Prisma } from "../dist/generated/client.js";
 import { buildServer } from "../dist/server.js";
 
 export const TOKEN = "local-demo-test-token-0000000000";
@@ -26,6 +27,28 @@ export function untouchablePrisma() {
     },
   });
   return { prisma, state };
+}
+
+/**
+ * Prisma falso só com $queryRaw: devolve as respostas na ordem e registra {sql, values} de cada consulta. Consulta além
+ * das previstas falha; qualquer outro membro também.
+ */
+export function queuedPrisma(...responses) {
+  const issued = [];
+  const queue = [...responses];
+  const prisma = new Proxy({}, {
+    get(_target, property) {
+      if (property === "then") return undefined;
+      if (property !== "$queryRaw") throw new Error(`Prisma falso não tem ${String(property)}`);
+      return async (strings, ...values) => {
+        const query = Prisma.sql(strings, ...values);
+        issued.push({ sql: query.sql, values: query.values });
+        if (queue.length === 0) throw new Error("consulta não prevista");
+        return queue.shift();
+      };
+    },
+  });
+  return { prisma, issued };
 }
 
 /** opts.quota = {timezone, dailyLimit} (SPEC 02A); ausente = padrão do serviço (America/Sao_Paulo, 2). */

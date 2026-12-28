@@ -217,4 +217,29 @@ describe("02E · leituras RFB · banco", () => {
     const counted = await db(`SELECT count(*)::int AS n FROM "RfbFactVersion" WHERE "batchId" = $1`, [v1.id]);
     assert.equal(counted[0].n, 2, "fatos do lote antigo intactos");
   });
+
+  // SPEC 04A-2b.1 (A5): leitura no corte. A mesma pergunta refeita depois devolve a mesma resposta.
+  test("corte: versão e chave conhecidas depois não entram, nem como cursor; sem corte vale a última", async () => {
+    const root = fresh();
+    const v1 = await promote(root, [fact(1, { amount: "10.00" }), fact(2, { amount: "20.00" })]);
+    const [{ cutoff }] = await db(`SELECT to_char(max("knownAt") AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff,
+      pg_sleep(0.01) FROM "RfbFactVersion" WHERE "baseCnpj" = $1`, [root]);
+    const facts = async (extra = "") => (await get(
+      `/internal/v1/rfb-facts?environment=demo&baseCnpj=${root}&feed=DEBITOS&pa=2026-11${extra}`)).json();
+    const seen = (page) => page.facts.map((row) => [row.itemKey, row.amount, row.versionSeq]);
+    const before = await facts(`&cutoff=${cutoff}`);
+    assert.deepEqual(seen(before), [["K1", "10.00", 1], ["K2", "20.00", 1]]);
+
+    await promote(root, [fact(1, { amount: "11.00", originAt: "2026-12-02T12:00:00.000Z" }), fact(3, { amount: "30.00" })], 1);
+    assert.deepEqual(await facts(`&cutoff=${cutoff}`), before, "o corte congela a leitura");
+    const now = await facts();
+    assert.deepEqual(seen(now), [["K1", "11.00", 2], ["K2", "20.00", 1], ["K3", "30.00", 1]]);
+
+    const first = await facts(`&cutoff=${cutoff}&limit=1`);
+    assert.deepEqual(seen(first), [["K1", "10.00", 1]]);
+    assert.deepEqual(seen(await facts(`&cutoff=${cutoff}&limit=1&after=${first.nextAfter}`)), [["K2", "20.00", 1]]);
+    const late = await get(`/internal/v1/rfb-facts?environment=demo&baseCnpj=${root}&feed=DEBITOS&pa=2026-11&cutoff=${cutoff}&after=${now.facts[0].id}`);
+    assert.deepEqual([late.statusCode, late.json().code], [404, "CURSOR_NOT_FOUND"]);
+    assert.equal(before.facts[0].batchId, v1.id);
+  });
 });

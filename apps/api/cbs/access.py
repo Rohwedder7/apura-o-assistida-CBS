@@ -96,6 +96,7 @@ POLICY: dict[tuple[str, str], Politica] = {
     ("POST", f"{V1}/sincronizacoes"): "ESCOPO_CORPO",
     ("POST", f"{V1}/importacoes"): "ESCOPO_CORPO",
     ("POST", f"{V1}/conciliacoes"): "ESCOPO_CORPO",
+    ("POST", f"{V1}/conciliacoes/dados-gravados"): "ESCOPO_CORPO",
     # ---- ADMIN + escopo
     ("GET", "/api/companies/{company_id}/api-keys"): "ADMIN_ESCOPO",
     ("DELETE", "/api/companies/{company_id}/api-keys/{key_id}"): "ADMIN_ESCOPO",

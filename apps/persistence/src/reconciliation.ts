@@ -14,6 +14,10 @@ import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody 
  * SPEC 04A-2b: cada resultado expõe o id (UUID do finding) e GET /internal/v1/reconciliation-findings/:id devolve uma
  * linha no escopo do run (JOIN com ReconciliationRun, uma query por PK), só leitura; id inexistente e outro escopo
  * recebem o mesmo 404 NOT_FOUND.
+ *
+ * SPEC 04A-2b.1: run DADOS_GRAVADOS (cobertura DERIVADA) tem itemId que é ponteiro: sap:{importId}:{ordinal} e
+ * rfb:{factVersionId}. O detalhe desse run resolve o ponteiro na leitura, só no ambiente e na raiz do run e só para
+ * fato do mesmo PA, métrica e chave do resultado; o que não resolve não volta. O run sintético não muda.
  */
 export const RECONCILIATION_LOCK = 727007;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
@@ -27,6 +31,11 @@ export const FINDING_STATUSES = [
 ] as const;
 const AGGREGATION_RULE = "N1_ITENS_DISTINTOS";
 const METRIC = /^[A-Z_]{1,64}$/;
+const PERSISTED_KIND = "DADOS_GRAVADOS";
+const UUID_TEXT = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const SAP_ITEM = new RegExp(`^sap:(${UUID_TEXT}):([1-9]\\d{0,9})$`);
+const RFB_ITEM = new RegExp(`^rfb:(${UUID_TEXT})$`);
+const MAX_INT4 = 2_147_483_647;
 
 // Nesta fatia só há run de demonstração (ADR 012, D5); o CHECK da migration repete a restrição.
 const environment = { type: "string", enum: ["demo"] } as const;
@@ -117,8 +126,8 @@ export const runBody = {
     // Objeto livre aqui (o removeAdditional não o toca); chaves e valores conferidos em coherentRun.
     agregacao: { type: "object" },
     manifestSha256: sha256, inputSha256: sha256, runKeySha256: sha256, resultHash: sha256,
-    evidenceKind: { type: "string", enum: ["SINTETICA_SOFTWARE"] },
-    coverageOrigin: { type: "string", enum: ["INJETADA"] },
+    evidenceKind: { type: "string", enum: ["SINTETICA_SOFTWARE", "DADOS_GRAVADOS"] },
+    coverageOrigin: { type: "string", enum: ["INJETADA", "DERIVADA"] },
     itemCounts: {
       type: "object", additionalProperties: false, required: ["rfb", "sap"],
       properties: { rfb: count(MAX_ITEMS), sap: count(MAX_ITEMS) },
@@ -144,10 +153,11 @@ const findingsQuery = {
 } as const;
 
 type Money = string | null;
+interface Part { itemId: string; valor: string }
 interface FindingIn {
   ordinal: number; pa: string; natureza: string; modelo: string; origem: string; chave: string; metrica: string;
   status: string; motivo: string | null; ladoObservado: string | null; rfb: Money; sap: Money; delta: Money;
-  efeitoPonte: Money; composicao: { rfb: unknown[]; sap: unknown[] };
+  efeitoPonte: Money; composicao: { rfb: Part[]; sap: Part[] };
 }
 interface Scope { environment: string; baseCnpj: string }
 export interface RunIn extends Scope {
@@ -163,6 +173,24 @@ interface FindingDetailRow extends FindingRow {
   runId: string; resultHash: string; evidenceKind: string; coverageOrigin: string; rfbItems: number; sapItems: number;
   runCreatedAt: string;
 }
+interface RfbPointer { itemId: string; batchId: string; ordinal: number; sourcePointer: string | null }
+interface SapPointer { itemId: string; importId: string; ordinal: number; sheet: string | null; line: number }
+
+function sapItem(itemId: string): { importId: string; ordinal: number } | null {
+  const match = SAP_ITEM.exec(itemId);
+  const ordinal = Number(match?.[2]);
+  return match && ordinal <= MAX_INT4 ? { importId: match[1], ordinal } : null;
+}
+
+const rfbItem = (itemId: string): string | null => RFB_ITEM.exec(itemId)?.[1] ?? null;
+
+/** Só dois pares existem (o CHECK da migration 202612270001 repete); em dados gravados todo itemId é um ponteiro. */
+function coherentEvidence(body: RunIn): boolean {
+  const persisted = body.evidenceKind === PERSISTED_KIND;
+  if (persisted !== (body.coverageOrigin === "DERIVADA")) return false;
+  return !persisted || body.findings.every(({ composicao }) => composicao.rfb.every((p) => rfbItem(p.itemId) !== null)
+    && composicao.sap.every((p) => sapItem(p.itemId) !== null));
+}
 
 /**
  * Coerência mecânica que o JSON Schema não expressa (violação = 400 INVALID). Não recalcula status, delta, ponte
@@ -172,6 +200,7 @@ export function coherentRun(body: RunIn): boolean {
   const n = body.findings.length;
   if (body.findingCount !== n || body.contagens.grupos !== n) return false;
   if (n > body.itemCounts.rfb + body.itemCounts.sap) return false;
+  if (!coherentEvidence(body)) return false;
   const byStatus = Object.values(body.contagens.porStatus).reduce((sum, value) => sum + value, 0);
   if (byStatus !== n) return false;
   const rules = Object.entries(body.agregacao);
@@ -225,6 +254,31 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
       WHERE "id" = ${id}::uuid AND "environment" = ${scope.environment} AND "baseCnpj" = ${scope.baseCnpj}`;
     if (rows.length === 0) throw new JobRejection(404, "NOT_FOUND");
     return rows[0];
+  };
+
+  // Ponteiros de um resultado de dados gravados. O itemId é só uma referência: ambiente, raiz, PA, métrica e chave são
+  // conferidos na consulta, então um ponteiro para outro escopo ou outro documento não resolve.
+  const pointers = async (item: FindingRow, scope: Scope): Promise<{ rfb: RfbPointer[]; sap: SapPointer[] }> => {
+    const facts = item.composicao.rfb.map((p) => rfbItem(p.itemId)).filter((id) => id !== null);
+    const lines = item.composicao.sap.map((p) => sapItem(p.itemId)).filter((ref) => ref !== null);
+    const rfb = facts.length === 0 ? [] : await prisma.$queryRaw<RfbPointer[]>`
+      SELECT 'rfb:' || f."id"::text AS "itemId", f."batchId"::text AS "batchId", f."ordinal", f."sourcePointer"
+      FROM "RfbFactVersion" f
+      WHERE f."id" = ANY(${facts}::uuid[]) AND f."environment" = ${scope.environment}
+        AND f."baseCnpj" = ${scope.baseCnpj} AND f."pa" = ${item.pa} AND f."metric" = ${item.metrica}
+        AND f."documentKey" = ${item.chave}
+      ORDER BY f."id"`;
+    const sap = lines.length === 0 ? [] : await prisma.$queryRaw<SapPointer[]>`
+      SELECT 'sap:' || f."importId"::text || ':' || f."ordinal" AS "itemId", f."importId"::text AS "importId",
+        f."ordinal", f."sheet", f."line"
+      FROM unnest(${lines.map((ref) => ref.importId)}::uuid[], ${lines.map((ref) => ref.ordinal)}::int[])
+        AS p("importId", "ordinal")
+      JOIN "SapFact" f ON f."importId" = p."importId" AND f."ordinal" = p."ordinal"
+      JOIN "SapImport" i ON i."id" = f."importId"
+      WHERE i."environment" = ${scope.environment} AND i."baseCnpj" = ${scope.baseCnpj} AND f."pa" = ${item.pa}
+        AND f."metric" = ${item.metrica} AND f."documentKey" = ${item.chave}
+      ORDER BY f."importId", f."ordinal"`;
+    return { rfb, sap };
   };
 
   server.post<{ Body: RunIn }>(base, {
@@ -302,7 +356,7 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
   }));
 
   // Detalhe por id público: uma query por PK com JOIN no run para filtrar o escopo; devolve só o resumo mínimo do run
-  // (sem manifestSha256, inputSha256 nem runKeySha256).
+  // (sem manifestSha256, inputSha256 nem runKeySha256). Run de dados gravados traz também os ponteiros resolvidos.
   server.get<{ Params: { id: string }; Querystring: Scope }>("/internal/v1/reconciliation-findings/:id", {
     errorHandler: jobErrorHandler,
     preValidation: strictQuery(scopeQuery),
@@ -323,6 +377,7 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
     return {
       ...finding, runId,
       run: { resultHash, evidenceKind, coverageOrigin, rfbItems, sapItems, createdAt: runCreatedAt },
+      ...(evidenceKind === PERSISTED_KIND ? { ponteiros: await pointers(finding, request.query) } : {}),
     };
   }));
 }

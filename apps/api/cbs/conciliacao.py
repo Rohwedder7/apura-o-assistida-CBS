@@ -4,13 +4,17 @@ A FastAPI é dona da regra: valida a evidência (Pydantic estrito, mesma forma d
 `motor_debitos.executar`, calcula `inputSha256` e `runKey` e monta o run. O serviço TypeScript só confere a estrutura
 e grava run + resultados numa transação (lock 727007 + UNIQUE), sem recalcular status nem hash.
 
-- Só `demo`, só evidência sintética declarada (`evidenciaTipo = SINTETICA_SOFTWARE`), cobertura injetada pelo
-  chamador. Toda resposta traz `aprovacaoFiscal = NAO_APROVADA`: isto é revisão de software, não aceite fiscal.
+- Só `demo`. No POST /api/v1/conciliacoes, só evidência sintética declarada (`evidenciaTipo = SINTETICA_SOFTWARE`) e
+  cobertura injetada pelo chamador. Toda resposta traz `aprovacaoFiscal = NAO_APROVADA`: isto é revisão de software, não aceite fiscal.
 - Idempotência por conteúdo, sem Idempotency-Key: mesma entrada (em qualquer ordem) = mesmo runKey = 200 com o run
   existente; runKey existente com outro resultado = 409 RUN_CONFLICT.
 - Resultados paginados por cursor opaco (base64url do JSON canônico {v, r, o, h}); cursor adulterado, de outro run ou
   de outro resultado = 400 CURSOR_INVALID.
-- Não lê fatos persistidos (SapFact/RfbFactVersion) nem a cobertura real (adaptador pendente da 04A-2b).
+- SPEC 04A-2b.1: POST /api/v1/conciliacoes/dados-gravados monta a evidência no servidor a partir dos fatos gravados no
+  corte (cbs.conciliacao_fontes), com `evidenciaTipo = DADOS_GRAVADOS` e cobertura DERIVADA. O chamador só informa
+  escopo e corte; o POST sintético continua sem ler fatos. A chave da execução inclui o tipo da evidência gravada, para
+  uma entrada sintética idêntica nunca tomar o lugar do run. O detalhe resolve o ponteiro na leitura
+  (`rastreabilidade = PONTEIRO_PERSISTIDO`); ponteiro que não está no escopo volta com os campos de origem nulos.
 - SPEC 04A-2b (parcial): cada item da página traz `id` (UUID público do resultado) e GET /api/v1/resultados/{id}
   devolve o detalhe no escopo, com as linhas `{itemId, valor}` de cada lado copiadas da composição e
   `rastreabilidade = ITEM_ID_INJETADO` (o itemId é o declarado pelo chamador sintético; não há ponteiro JSON nem
@@ -30,13 +34,17 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from cbs import access
+from cbs import access, conciliacao_fontes
 from cbs.auth import CurrentUser
 from cbs.batches import Environment, amount_text
 from cbs.conciliacao_runs import (
     COVERAGE_ORIGIN,
+    DERIVED_COVERAGE,
     EVIDENCE_KIND,
     MAX_ITEMS_PER_SIDE,
+    PERSISTED_KIND,
+    CoverageOrigin,
+    EvidenceKind,
     FindingDetailOut,
     FindingOut,
     RunOut,
@@ -59,21 +67,21 @@ from cbs.motor_debitos import (
     Status,
     executar,
 )
-from cbs.persistence import Conflict, NotFound, Persistence, get_persistence
+from cbs.persistence import Conflict, NotFound, Persistence, PersistenceError, get_persistence
 
 router = APIRouter(prefix="/api/v1/conciliacoes")
 resultados_router = APIRouter(prefix="/api/v1/resultados")
 Store = Annotated[Persistence, Depends(get_persistence)]
 SUPPORTED_ENVIRONMENT = "demo"
 APROVACAO_FISCAL = "NAO_APROVADA"
-RASTREABILIDADE = "ITEM_ID_INJETADO"
+RASTREABILIDADE: dict[str, str] = {EVIDENCE_KIND: "ITEM_ID_INJETADO", PERSISTED_KIND: "PONTEIRO_PERSISTIDO"}
 BaseCnpjQuery = Annotated[str, Query(alias="baseCnpj", pattern=r"^[0-9A-Z]{8}$")]
 CURSOR_TEXT = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
 CURSOR_KEYS = frozenset({"v", "r", "o", "h"})
 
 
 class ConciliacaoIn(Entrada):
-    """Entrada do motor + a declaração de que a evidência é sintética (única aceita nesta fatia)."""
+    """Entrada do motor + a declaração de que a evidência é sintética (única que o chamador pode declarar)."""
 
     evidenciaTipo: Literal["SINTETICA_SOFTWARE"]
     rfb: list[Item] = Field(max_length=MAX_ITEMS_PER_SIDE)
@@ -118,18 +126,24 @@ def entrada_canonica(entrada: Entrada, manifesto: ManifestoSaida) -> dict[str, A
             "cobertura": cobertura}
 
 
-def comando_run(entrada: ConciliacaoIn, execucao: Execucao, correlation_id: str | None) -> dict[str, Any]:
-    """Corpo de POST /internal/v1/reconciliation-runs. runKey = sha256({manifesto de saída, inputSha256})."""
+def comando_run(entrada: Entrada, execucao: Execucao, correlation_id: str | None, *,
+                evidence_kind: EvidenceKind = EVIDENCE_KIND,
+                coverage_origin: CoverageOrigin = COVERAGE_ORIGIN) -> dict[str, Any]:
+    """Corpo de POST /internal/v1/reconciliation-runs. runKey = sha256({manifesto de saída, inputSha256}), mais o tipo
+    da evidência quando ela não é a sintética (cujas chaves não mudam)."""
     manifesto = execucao.manifesto.model_dump(mode="json")
     input_sha256 = _sha256(entrada_canonica(entrada, execucao.manifesto))
+    chave = {"manifesto": manifesto, "inputSha256": input_sha256}
+    if evidence_kind != EVIDENCE_KIND:
+        chave["evidencia"] = evidence_kind
     escopo = execucao.manifesto.escopo
     body: dict[str, Any] = {
         "environment": escopo.ambiente, "baseCnpj": escopo.baseCnpj, "pa": escopo.pa,
         "corte": manifesto["corte"], "layout": manifesto["layout"], "regraVersao": manifesto["regraVersao"],
         "tolerancia": manifesto["tolerancia"], "agregacao": manifesto["agregacao"],
         "manifestSha256": _sha256(manifesto), "inputSha256": input_sha256,
-        "runKeySha256": _sha256({"manifesto": manifesto, "inputSha256": input_sha256}),
-        "resultHash": execucao.hash, "evidenceKind": EVIDENCE_KIND, "coverageOrigin": COVERAGE_ORIGIN,
+        "runKeySha256": _sha256(chave),
+        "resultHash": execucao.hash, "evidenceKind": evidence_kind, "coverageOrigin": coverage_origin,
         "itemCounts": {"rfb": len(entrada.rfb), "sap": len(entrada.sap)},
         "contagens": execucao.contagens.model_dump(mode="json"), "ponte": execucao.ponte.model_dump(mode="json"),
         "findingCount": len(execucao.resultados),
@@ -184,8 +198,8 @@ def decode_cursor(text: str, run: RunOut) -> int:
 
 
 class Evidencia(BaseModel):
-    tipo: Literal["SINTETICA_SOFTWARE"]
-    coberturaOrigem: Literal["INJETADA"]
+    tipo: EvidenceKind
+    coberturaOrigem: CoverageOrigin
     rfb: int
     sap: int
 
@@ -222,6 +236,23 @@ class ResultadoItem(BaseModel):
     composicao: Composicao
 
 
+class LinhaRfb(Parte):
+    """Parte da composição + origem no arquivo da Receita; nulos = ponteiro não resolvido neste escopo."""
+
+    batchId: str | None
+    ordinal: int | None
+    sourcePointer: str | None
+
+
+class LinhaSap(Parte):
+    """Parte da composição + linha do arquivo SAP; nulos = ponteiro não resolvido neste escopo."""
+
+    importId: str | None
+    ordinal: int | None
+    sheet: str | None
+    line: int | None
+
+
 class ResultadoDetalhe(BaseModel):
     """Detalhe de um resultado. Sem hashes de entrada/manifesto/runKey nem caminho ou nome de arquivo."""
 
@@ -240,9 +271,9 @@ class ResultadoDetalhe(BaseModel):
     sap: str | None
     delta: str | None
     efeitoPonte: str | None
-    linhasRfb: list[Parte]
-    linhasSap: list[Parte]
-    rastreabilidade: Literal["ITEM_ID_INJETADO"]
+    linhasRfb: list[LinhaRfb | Parte]
+    linhasSap: list[LinhaSap | Parte]
+    rastreabilidade: Literal["ITEM_ID_INJETADO", "PONTEIRO_PERSISTIDO"]
 
 
 class PaginaResultados(ExecucaoResumo):
@@ -282,15 +313,14 @@ def _calcular(body: ConciliacaoIn, correlation: str | None) -> dict[str, Any]:
     return comando_run(body, executar(body), correlation)
 
 
-@router.post("", status_code=201, response_model=ExecucaoCriada)
-async def criar(request: Request, response: Response, body: ConciliacaoIn, user: CurrentUser, store: Store):
-    if body.manifesto.escopo.ambiente != SUPPORTED_ENVIRONMENT:
-        return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
-    # SPEC 06A: escopo do manifesto conferido antes do cálculo e da gravação.
-    await access.exigir(request, store, user, body.manifesto.escopo.baseCnpj, body.manifesto.escopo.ambiente,
-                        escrita=True)
-    correlation = correlation_of(request)
-    command = await run_in_threadpool(_calcular, body, correlation)
+def _calcular_gravados(leitura: conciliacao_fontes.Leitura, correlation: str | None) -> dict[str, Any]:
+    entrada = conciliacao_fontes.montar(leitura)
+    return comando_run(entrada, executar(entrada), correlation, evidence_kind=PERSISTED_KIND,
+                       coverage_origin=DERIVED_COVERAGE)
+
+
+async def _publicar(request: Request, response: Response, store: Persistence, command: dict[str, Any],
+                    correlation: str):
     try:
         run = await store.create_reconciliation_run(command, correlation_id=correlation)
     except Conflict as error:
@@ -302,6 +332,33 @@ async def criar(request: Request, response: Response, body: ConciliacaoIn, user:
     if not run.created:
         response.status_code = 200
     return ExecucaoCriada(**resumo(run), created=run.created)
+
+
+@router.post("", status_code=201, response_model=ExecucaoCriada)
+async def criar(request: Request, response: Response, body: ConciliacaoIn, user: CurrentUser, store: Store):
+    if body.manifesto.escopo.ambiente != SUPPORTED_ENVIRONMENT:
+        return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
+    # SPEC 06A: escopo do manifesto conferido antes do cálculo e da gravação.
+    await access.exigir(request, store, user, body.manifesto.escopo.baseCnpj, body.manifesto.escopo.ambiente,
+                        escrita=True)
+    correlation = correlation_of(request)
+    command = await run_in_threadpool(_calcular, body, correlation)
+    return await _publicar(request, response, store, command, correlation)
+
+
+@router.post("/dados-gravados", status_code=201, response_model=ExecucaoCriada)
+async def criar_dos_gravados(request: Request, response: Response, body: conciliacao_fontes.DadosGravadosIn,
+                             user: CurrentUser, store: Store):
+    if body.environment != SUPPORTED_ENVIRONMENT:
+        return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
+    await access.exigir(request, store, user, body.baseCnpj, body.environment, escrita=True)
+    correlation = correlation_of(request)
+    try:
+        leitura = await conciliacao_fontes.ler(store, body)
+    except conciliacao_fontes.Recusa as recusa:
+        return error_response(request, 422, recusa.code, quantidade=recusa.quantidade)
+    command = await run_in_threadpool(_calcular_gravados, leitura, correlation)
+    return await _publicar(request, response, store, command, correlation)
 
 
 @router.get("/{run_id}/resultados", response_model=PaginaResultados)
@@ -331,6 +388,23 @@ async def resultados(
                             proximoCursor=following)
 
 
+def _linhas(item: FindingDetailOut) -> dict[str, Any]:
+    """Linhas de cada lado: a composição como gravada ou, em run de dados gravados, com a origem de cada item."""
+    rfb, sap = item.composicao.rfb, item.composicao.sap
+    if item.run.evidenceKind != PERSISTED_KIND:
+        return {"linhasRfb": rfb, "linhasSap": sap}
+    if item.ponteiros is None:
+        raise PersistenceError("Detalhe de run gravado sem ponteiros")
+    origem_rfb = {ponteiro.itemId: ponteiro.model_dump() for ponteiro in item.ponteiros.rfb}
+    origem_sap = {ponteiro.itemId: ponteiro.model_dump() for ponteiro in item.ponteiros.sap}
+    sem_rfb = {"batchId": None, "ordinal": None, "sourcePointer": None}
+    sem_sap = {"importId": None, "ordinal": None, "sheet": None, "line": None}
+    return {
+        "linhasRfb": [LinhaRfb(**{**sem_rfb, **origem_rfb.get(p.itemId, {}), **p.model_dump()}) for p in rfb],
+        "linhasSap": [LinhaSap(**{**sem_sap, **origem_sap.get(p.itemId, {}), **p.model_dump()}) for p in sap],
+    }
+
+
 @resultados_router.get("/{finding_id}", response_model=ResultadoDetalhe)
 async def detalhe(
     request: Request, finding_id: UUID, _user: CurrentUser, store: Store,
@@ -350,6 +424,5 @@ async def detalhe(
                             sap=run.sapItems),
         hashResultado=run.resultHash, criadoEm=run.createdAt, ordinal=item.ordinal, identidade=_identidade(item),
         status=item.status, motivo=item.motivo, ladoObservado=item.ladoObservado, rfb=item.rfb, sap=item.sap,
-        delta=item.delta, efeitoPonte=item.efeitoPonte, linhasRfb=list(item.composicao.rfb),
-        linhasSap=list(item.composicao.sap), rastreabilidade=RASTREABILIDADE,
+        delta=item.delta, efeitoPonte=item.efeitoPonte, **_linhas(item), rastreabilidade=RASTREABILIDADE[run.evidenceKind],
     )

@@ -1,7 +1,7 @@
 // SPEC 02E · contrato de entrada das leituras RFB sem banco: o Prisma stub falha se for tocado. Somente dados sintéticos.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { AUTH, server, untouchablePrisma } from "./helpers.mjs";
+import { AUTH, queuedPrisma, server, untouchablePrisma } from "./helpers.mjs";
 
 const LOT = "00000000-0000-4000-8000-0000000000ee";
 const MARKER = "MARCADOR-SINTETICO-02E";
@@ -68,10 +68,51 @@ describe("02E · leituras RFB · validação", () => {
       `/internal/v1/rfb-facts?${scope}&feed=DEBITOS&pa=26-11`,
       `/internal/v1/rfb-facts?${scope}&feed=DEBITOS&pa=2026-11&limit=501`,
       `/internal/v1/rfb-facts?${scope}&feed=DEBITOS&pa=2026-11&after=${MARKER}`,
+      `/internal/v1/rfb-facts?${scope}&feed=DEBITOS&pa=2026-11&cutoff=${MARKER}`,
+      `/internal/v1/rfb-facts?${scope}&feed=DEBITOS&pa=2026-11&cutoff=2026-12-01`,
     ]) {
       const response = await get(url);
       assert.equal(response.statusCode, 400, url);
       assert.ok(!response.body.includes(MARKER), url);
     }
+  });
+});
+
+// SPEC 04A-2b.1 · corte opcional: com corte, a página e o cursor só veem o que já era conhecido; sem corte, a consulta
+// é a de sempre. O filtro real fica provado em rfbReads.db.test.mjs.
+describe("04A-2b.1 · rfb-facts com corte", () => {
+  const CUTOFF = "2026-12-01T12:00:00.123Z";
+  const facts = `/internal/v1/rfb-facts?${scope}&feed=DEBITOS&pa=2026-11`;
+  const ask = async (url, ...responses) => {
+    const { prisma, issued } = queuedPrisma(...responses);
+    const app = server(prisma);
+    try {
+      return { response: await app.inject({ method: "GET", url, headers: AUTH }), issued };
+    } finally {
+      await app.close();
+    }
+  };
+
+  test("sem cutoff a consulta não filtra knownAt", async () => {
+    const { response, issued } = await ask(facts, []);
+    assert.deepEqual(response.json(), { facts: [], nextAfter: null });
+    assert.equal(issued.length, 1);
+    assert.ok(!issued[0].sql.includes(`f."knownAt" <=`));
+  });
+
+  test("com cutoff a página e o cursor filtram knownAt no mesmo corte", async () => {
+    const { response, issued } = await ask(`${facts}&cutoff=${CUTOFF}&after=${LOT}`, [{ id: LOT }], []);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(issued.length, 2);
+    for (const { sql, values } of issued) {
+      assert.ok(sql.includes(`f."knownAt" <= `) && values.includes(CUTOFF), sql);
+    }
+  });
+
+  test("cursor de versão posterior ao corte = 404 CURSOR_NOT_FOUND", async () => {
+    const { response, issued } = await ask(`${facts}&cutoff=${CUTOFF}&after=${LOT}`, []);
+    assert.equal(response.statusCode, 404);
+    assert.equal(response.json().code, "CURSOR_NOT_FOUND");
+    assert.equal(issued.length, 1);
   });
 });

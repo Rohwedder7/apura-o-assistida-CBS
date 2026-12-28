@@ -109,6 +109,18 @@
       "pre_requisitos": {},
       "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "f007589",
         "arquivos": ["docs/specs/SPEC.md", "harness/check_state.py", "harness/test_check_state.py", "harness/README.md"]}
+    },
+    {
+      "id": "C02", "spec": "04A", "estado": "concluida", "depende_de": ["C01"],
+      "escopo": "Fatia 04A-2b.1: conciliar os dados já gravados (SapFact e RfbFactVersion no corte) até a linha de origem, só backend, com as premissas provisórias NAO_APROVADA. Pode mudar: docs/decisions/012-run-conciliacao.md (adendo), a lacuna do contrato em docs/specs/SPEC-04A-motor-debitos.md, a migration aditiva 202612270001_conciliacao_dados_gravados com rollback-0024.sql, em apps/persistence/src rfbReads.ts, reconciliation.ts e server.ts (prontidão), em apps/api/cbs conciliacao_fontes.py (novo), conciliacao.py, conciliacao_runs.py, persistence.py, access.py, jobs.py e envelope.py (códigos e contagem das recusas), os testes dessas partes, harness/smoke_conciliacao.py, a baseline de cobertura (só reduzir) e este arquivo. Não pode mudar: motor, Parte, composição gravada, hashes sintéticos, schema.prisma, apps/web, critérios da SPEC, cbs-local e seus volumes; sem commit, push, PR, dado real, contato com a Receita ou --aceitar-piora.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-27): fatia 04A-2b.1 com as premissas provisórias",
+      "evidencia": {"data": "2026-12-28", "secao": "Fase 04A-2b.1 · conciliação dos dados gravados (2026-12-28)",
+        "identificador": "178fe149838b6e7a41f4e3a640e3461f032fdd1effcc6ccf5ba4d2dfa79c0aac"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {"02C": "Fase 02C · fatos versionados e declaração de cobertura (2026-12-04)",
+        "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "8d6af49",
+        "arquivos": ["apps/api/cbs/access.py", "apps/api/cbs/conciliacao.py", "apps/api/cbs/conciliacao_runs.py", "apps/api/cbs/envelope.py", "apps/api/cbs/jobs.py", "apps/api/cbs/persistence.py", "apps/api/tests/test_acesso_empresa.py", "apps/persistence/src/reconciliation.ts", "apps/persistence/src/rfbReads.ts", "apps/persistence/src/server.ts", "apps/persistence/test/helpers.mjs", "apps/persistence/test/migration.db.test.mjs", "apps/persistence/test/reconciliation.db.test.mjs", "apps/persistence/test/reconciliation.test.mjs", "apps/persistence/test/rfbReads.db.test.mjs", "apps/persistence/test/rfbReads.validation.test.mjs", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json", "harness/smoke_conciliacao.py", "apps/api/cbs/conciliacao_fontes.py", "apps/api/tests/test_conciliacao_gravada.py", "apps/persistence/prisma/migrations/202612270001_conciliacao_dados_gravados/migration.sql", "apps/persistence/test/fixtures/rollback-0024.sql"]}
     }
   ]
 }
@@ -799,3 +811,15 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Limites: tratar a "Entrada" da SPEC como "Depende de" é inferência. 05H foi entregue sem seção de 04B neste arquivo; uma futura tarefa em execução de 05H exigirá evidência de 04B. 05J cita também 05H e 06E na "Entrada", e a tabela traz só 05I e 02F: não corrigido. G0 está só no histórico, sem tarefa no bloco. A pergunta 5 do ensaio de retomada, no README da harness, ainda fala em começar C01.
 - Recuperação: reverter juntos SPEC.md, `check_state.py` e seu teste; não há dado, volume ou migration envolvido.
 - Próxima ação: do usuário, as pendências de H1.5 (push e primeira execução da CI, proteção da branch) e a escolha da próxima fatia de produto. Próximo teste: a CI precisa reproduzir no Linux a baseline de cobertura; ainda não verificado.
+
+## Fase 04A-2b.1 · conciliação dos dados gravados (2026-12-28)
+
+- Entrega: `POST /api/v1/conciliacoes/dados-gravados` concilia no corte os fatos já gravados (SapFact e RfbFactVersion), só `DEBITO_APURADO` e só `demo`; o detalhe do resultado traz lote, aba e linha do SAP e o `sourcePointer` da Receita. Migration aditiva `202612270001` com `rollback-0024.sql`. Contrato, recusas e premissas no adendo do [ADR 012](../decisions/012-run-conciliacao.md).
+- Premissas provisórias, NAO_APROVADA: modelo SAP pela chave, origem SAP 0, N:1 desligada, tolerância 0,00. Origem da Receita diferente de 0 fica COBERTURA_PENDENTE e diverge do ADR 014 D4.
+- Resultados desta execução: vermelho antes (42 testes Python, 14 TypeScript); depois, pytest 2082, persistência 445, web 329 e `test:db` 371 aprovados, sem testes ignorados; `verify.py` e os dois gates aprovados; a baseline de cobertura foi atualizada sem `--aceitar-piora` (linhas descobertas só diminuíram; em `reconciliation.ts`, `rfbReads.ts` e `server.ts` os branches descobertos subiram, o que o verificador aceita no Node).
+- Smoke em projeto Compose descartável, já removido: fluxo de dados gravados e fluxo sintético aprovados; 5000 itens SAP em 1,60 s; 5001 = `ACIMA_DO_LIMITE`.
+- Limites: a evidência comporta 2000 versões da Receita, então acima disso a recusa é `EVIDENCIA_TRUNCADA`; a tela não abre o run de dados gravados; a rota usa o limite de 15 s do nginx; lado único não vira SO_RECEITA nem SO_SAP, porque o SAP nunca é COMPLETA. Nenhum critério da SPEC-04A foi marcado. A CI não rodou.
+- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-090939` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready` com a migration `202612270001` aplicada. A rota nova não foi chamada no `cbs-local`. Commit autorizado pelo usuário, sem push.
+- Atenção: `test_worker_dual_write_sends_history_and_flag_off_reproduces_the_current_body` compara dois horários do relógio e falhou uma vez com o computador suspenso no meio; isolado, passa.
+- Recuperação: `pg_dump`, `rollback-0024.sql` (aborta se houver run DADOS_GRAVADOS) e imagens anteriores da API e da persistência.
+- Próxima ação: do usuário, decidir o push e a próxima fatia; o Fiscal decide as premissas. Próximo teste: a tela precisa abrir um run DADOS_GRAVADOS com a linha de origem; hoje os tipos da web só aceitam `SINTETICA_SOFTWARE`.

@@ -140,6 +140,11 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         WHERE conrelid = '"Job"'::regclass AND conname = 'Job_kind_check'
           AND pg_get_constraintdef(oid) LIKE '%RFB_BACKFILL%' AND pg_get_constraintdef(oid) LIKE '%RFB_REPROCESS%'`;
       if (kinds?.n !== 1) throw new Error("migration 202612200002 ausente");
+      // SPEC 04A-2b.1: run DADOS_GRAVADOS só com o CHECK de par evidência/cobertura (migration 202612270001).
+      const [par] = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS "n" FROM pg_constraint
+        WHERE conrelid = '"ReconciliationRun"'::regclass AND conname = 'ReconciliationRun_evidence_pair_check'`;
+      if (par?.n !== 1) throw new Error("migration 202612270001 ausente");
       // SPEC 06A: vínculos por raiz e trilha de acesso (migration 202612210001).
       await prisma.userCompanyAccess.findFirst({ select: { userId: true, baseCnpj: true, papel: true, grantedAt: true } });
       await prisma.accessAudit.findFirst({

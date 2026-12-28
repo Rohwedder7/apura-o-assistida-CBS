@@ -13,6 +13,11 @@ from cbs.motor_debitos import Composicao, Contagens, Lado, Natureza, Ponte, Stat
 
 EVIDENCE_KIND = "SINTETICA_SOFTWARE"
 COVERAGE_ORIGIN = "INJETADA"
+# SPEC 04A-2b.1: run montado pelo servidor a partir dos fatos persistidos. Só estes dois pares existem (CHECK no banco).
+PERSISTED_KIND = "DADOS_GRAVADOS"
+DERIVED_COVERAGE = "DERIVADA"
+EvidenceKind = Literal["SINTETICA_SOFTWARE", "DADOS_GRAVADOS"]
+CoverageOrigin = Literal["INJETADA", "DERIVADA"]
 MAX_ITEMS_PER_SIDE = 5_000
 MAX_FINDINGS = 2 * MAX_ITEMS_PER_SIDE
 
@@ -39,8 +44,8 @@ class RunOut(_Out):
     inputSha256: Sha256Hex
     runKeySha256: Sha256Hex
     resultHash: Sha256Hex
-    evidenceKind: Literal["SINTETICA_SOFTWARE"]
-    coverageOrigin: Literal["INJETADA"]
+    evidenceKind: EvidenceKind
+    coverageOrigin: CoverageOrigin
     rfbItems: StrictInt
     sapItems: StrictInt
     contagens: Contagens
@@ -79,11 +84,33 @@ class FindingRunSummary(_Out):
     """Resumo mínimo do run no detalhe de um resultado: sem manifestSha256, inputSha256 nem runKeySha256."""
 
     resultHash: Sha256Hex
-    evidenceKind: Literal["SINTETICA_SOFTWARE"]
-    coverageOrigin: Literal["INJETADA"]
+    evidenceKind: EvidenceKind
+    coverageOrigin: CoverageOrigin
     rfbItems: StrictInt
     sapItems: StrictInt
     createdAt: datetime
+
+
+class SapPointer(_Out):
+    itemId: StrictStr
+    importId: Uuid
+    ordinal: StrictInt
+    sheet: StrictStr | None
+    line: StrictInt
+
+
+class RfbPointer(_Out):
+    itemId: StrictStr
+    batchId: Uuid
+    ordinal: StrictInt
+    sourcePointer: StrictStr | None
+
+
+class Pointers(_Out):
+    """Linhas de origem encontradas no ambiente e na raiz do run. Item ausente = ponteiro não resolvido no escopo."""
+
+    rfb: list[RfbPointer]
+    sap: list[SapPointer]
 
 
 class FindingDetailOut(FindingOut):
@@ -91,6 +118,7 @@ class FindingDetailOut(FindingOut):
 
     runId: Uuid
     run: FindingRunSummary
+    ponteiros: Pointers | None = None  # SPEC 04A-2b.1: só em run DADOS_GRAVADOS
 
 
 class FindingPage(_Out):

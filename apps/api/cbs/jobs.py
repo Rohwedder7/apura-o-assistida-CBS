@@ -352,6 +352,19 @@ ERROR_MESSAGES: dict[str, str] = {
     "CURSOR_INVALID": "O cursor de paginação é inválido ou pertence a outra consulta. Recomece da primeira página.",
     # SPEC 04A-2b · detalhe de um resultado da conciliação.
     "RESULTADO_NAO_ENCONTRADO": "Resultado da conciliação não encontrado neste escopo.",
+    # SPEC 04A-2b.1 · recusas da conciliação dos dados gravados (nada é gravado).
+    "CHAVE_NAO_COMPARAVEL": (
+        "Há documentos da Receita cuja chave não tem 44 dígitos. Eles não podem ser comparados com o SAP e a conciliação "
+        "não foi gravada."),
+    "CONFLITO_VERSAO": (
+        "A Receita informou valores diferentes para o mesmo documento no mesmo instante. A conciliação não foi gravada."),
+    "LAYOUTS_SAP_MULTIPLOS": (
+        "Há lotes SAP de layouts diferentes para este período. A conciliação não foi gravada."),
+    "EVIDENCIA_TRUNCADA": (
+        "O período tem mais versões do que a leitura de cobertura comporta. A conciliação não foi gravada."),
+    "ACIMA_DO_LIMITE": "O período tem mais de 5.000 itens em um dos lados. A conciliação não foi gravada.",
+    "SEM_DADOS": "Não há débito apurado gravado para esta matriz, período e corte.",
+    "CORTE_NO_FUTURO": "O corte informado está no futuro.",
     # SPEC 05H · relatórios e conciliação de CBS por documento.
     "RELATORIO_ESCOPO_SEM_DADOS": (
         "Não há dados da Receita Federal para esta matriz e período. Sincronize os feeds de débitos e créditos."),

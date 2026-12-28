@@ -587,11 +587,15 @@ class Persistence:
 
     async def list_rfb_facts(
         self, environment: str, base_cnpj: str, feed: str, pa: str, after: str | None = None, limit: int = 100,
+        cutoff: datetime | None = None,
     ) -> RfbFactPage:
-        """Última versão conhecida por (itemKey, metric). CursorNotFound se `after` não existe no escopo/feed/PA."""
+        """Última versão conhecida por (itemKey, metric), até o corte se informado (SPEC 04A-2b.1). CursorNotFound se
+        `after` não existe no escopo/feed/PA/corte."""
         params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "feed": feed, "pa": pa}
         if after is not None:
             params["after"] = str(UUID(after))
+        if cutoff is not None:
+            params["cutoff"] = utc_text(cutoff)
         params["limit"] = limit
         return RfbFactPage.model_validate(await self._call("GET", "/rfb-facts", params=params))
 

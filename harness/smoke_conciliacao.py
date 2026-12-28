@@ -1,11 +1,17 @@
 """Smoke da conciliação de débitos pela borda nginx (SPEC 04A-2a/04A-2b). Só biblioteca padrão e dados sintéticos.
 
-Uso: python3 harness/smoke_conciliacao.py [http://127.0.0.1:8080]
+Uso: python3 harness/smoke_conciliacao.py [http://127.0.0.1:8080] [--dados-gravados]
 
 Cobre: POST pequeno 201, replay 200, lista com ids, detalhe 200 sem chaves proibidas, outra raiz 404, POST de ~3 MiB
 201 em menos de 45 s (acima do limite padrão de 1 MiB de /api/) e POST acima de 10 MiB recusado com 413 pelo nginx.
 Imprime só status, tamanhos e tempos; nunca o corpo. Só aceita origem de loopback.
+
+--dados-gravados roda, no lugar desses passos, o cenário da SPEC 04A-2b.1: débitos do simulador da Receita e um CSV SAP
+sintético, gravados pelas rotas reais, conciliados por POST /api/v1/conciliacoes/dados-gravados, com o detalhe até a
+linha de origem. É opcional porque gasta 1 das 2 aberturas diárias de DEBITOS do simulador, que o smoke_rfb.py usa. Só
+em projeto Compose descartável e novo: o cenário supõe a raiz sem lote SAP.
 """
+import argparse
 import http.client
 import json
 import sys
@@ -13,6 +19,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 
 BASE_CNPJ = "00123456"
 OTHER_BASE = "00999999"
@@ -21,6 +30,8 @@ SCOPE = {"environment": "demo", "baseCnpj": BASE_CNPJ}
 USER = {"name": "Admin Sintético", "email": "admin@exemplo.test", "password": "senha-sintetica-123"}
 FORBIDDEN_KEYS = {"rawRef", "arquivo", "opcoes", "nomeArquivo", "manifestSha256", "inputSha256", "runKeySha256"}
 LIMIT_BYTES = 10 * 1024 * 1024
+PA_GRAVADO = "2026-08"  # competência dos débitos que o simulador serve
+PRAZO_JOB = 600
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -88,10 +99,10 @@ class Client:
         self.cookie = ""
 
     def call(self, method: str, path: str, body: object | None = None, params: dict | None = None,
-             timeout: float = 60.0) -> tuple[int, dict | None, float]:
+             timeout: float = 60.0, headers: dict | None = None) -> tuple[int, dict | None, float]:
         url = f"{self.base}{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
-        data = None if body is None else encode(body)
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+        data = body if body is None or isinstance(body, bytes) else encode(body)
+        headers = {**({"Content-Type": "application/json"} if data is not None else {}), **(headers or {})}
         if self.cookie:
             headers["Cookie"] = self.cookie
         request = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310 - loopback
@@ -150,11 +161,131 @@ def login(client: Client) -> None:
     check(bool(client.cookie), "sessão sem cookie")
 
 
-def run(base: str) -> None:
+def entrar(base: str) -> Client:
     client = Client(base)
     status, ready, _ = client.call("GET", "/api/ready")
     check(status == 200 and ready == {"status": "ready"}, f"ready: {status}")
     login(client)
+    return client
+
+
+def esperar(client: Client, path: str, pronto) -> dict:
+    prazo = time.monotonic() + PRAZO_JOB
+    while time.monotonic() < prazo:
+        status, body, _ = client.call("GET", path, params=SCOPE)
+        check(status == 200, f"espera: {status}")
+        if pronto(body):
+            return body
+        time.sleep(3)
+    raise SmokeFailure("prazo do smoke esgotado sem desfecho")
+
+
+def chave_nfe(sufixo: str) -> str:
+    """Chave sintética de 44 dígitos da raiz de demonstração, modelo 55, como no simulador."""
+    return f"352701{BASE_CNPJ}00010055001000000{sufixo}"
+
+
+def gravar_receita(client: Client) -> None:
+    status, body, _ = client.call("POST", "/api/v1/sincronizacoes", {**SCOPE, "feed": "DEBITOS"},
+                                  headers={"Idempotency-Key": f"smoke-gravados-{uuid.uuid4()}"})
+    check(status == 202, f"solicitação à Receita simulada: {status}")
+    final = esperar(client, f"/api/v1/sincronizacoes/{body['jobId']}",
+                    lambda b: b["job"]["state"] in ("SUCCEEDED", "FAILED"))
+    check(final["job"]["state"] == "SUCCEEDED", "job da Receita simulada")
+
+
+def gravar_sap(client: Client, linhas: list[tuple[str, str]]) -> None:
+    csv = "cnpj_base;competencia;chave;cbs_valor\n" + "".join(
+        f"{BASE_CNPJ};{PA_GRAVADO};{chave_};{valor}\n" for chave_, valor in linhas)
+    contexto = {**SCOPE, "layoutVersion": "sap-sint-1", "localidade": "pt-BR", "linhaCabecalho": 1, "separador": ";",
+                "mapeamento": {"cnpj_base": "cnpj_base", "competencia": "competencia", "chave_documento": "chave",
+                               "valor": "cbs_valor"}}
+    limite = f"smoke{uuid.uuid4().hex}"
+    corpo = (f'--{limite}\r\nContent-Disposition: form-data; name="contexto"\r\n\r\n{json.dumps(contexto)}\r\n'
+             f'--{limite}\r\nContent-Disposition: form-data; name="arquivo"; filename="saidas.csv"\r\n'
+             f"Content-Type: text/csv\r\n\r\n{csv}\r\n--{limite}--\r\n").encode()
+    status, body, _ = client.call("POST", "/api/v1/importacoes", corpo,
+                                  headers={"Content-Type": f"multipart/form-data; boundary={limite}"})
+    check(status == 202, f"envio SAP: {status}")
+    importacao = f"/api/v1/importacoes/{body['importId']}"
+    previa = esperar(client, f"{importacao}/previa", lambda b: b["situacao"] != "PROCESSANDO")
+    check(previa["podeConfirmar"] is True, f"prévia SAP: {previa['situacao']}")
+    status, _, _ = client.call("POST", f"{importacao}/confirmacoes", {
+        "versaoPrevia": previa["versaoPrevia"], "baseVersao": None, "modo": "SUBSTITUI",
+        "controles": {"linhas": previa["contagens"]["aptas"], "totais": previa["totais"]},
+        "abrangencia": {"competencias": [PA_GRAVADO], "filiais": "TODAS"},
+    }, params=SCOPE, headers={"Idempotency-Key": f"smoke-gravados-{uuid.uuid4()}"})
+    check(status == 201, f"confirmação SAP: {status}")
+
+
+def agora(client: Client) -> datetime:
+    """Relógio do servidor (cabeçalho Date, em segundos): o da VM do Docker pode estar atrás do relógio do host."""
+    with urllib.request.urlopen(f"{client.base}/", timeout=30) as response:
+        return parsedate_to_datetime(response.headers["Date"])
+
+
+def iso(instante: datetime) -> str:
+    return instante.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def run_gravados(base: str) -> None:
+    client = entrar(base)
+    rota = "/api/v1/conciliacoes/dados-gravados"
+    pedido = {**SCOPE, "pa": PA_GRAVADO, "corte": iso(agora(client))}
+    status, body, _ = client.call("POST", rota, pedido)
+    check(status == 422 and body["code"] == "SEM_DADOS", f"escopo sem dados: {status}")
+    print(f"escopo sem dados: {status} SEM_DADOS")
+
+    gravar_receita(client)
+    # 70,00 = igual; 380,00 x 377,80 = divergente; 85,20 só na Receita; 100,00 com duas linhas SAP; última só no SAP.
+    igual, diferente, repetida, so_sap = (chave_nfe(s) for s in (
+        "2011700002010", "2021700002020", "2051700002050", "2991700002990"))
+    gravar_sap(client, [(igual, "70,00"), (diferente, "380,00"), (repetida, "40,00"), (repetida, "60,00"),
+                        (so_sap, "12,34")])
+    print("fatos gravados: Receita simulada e CSV SAP sintético")
+
+    time.sleep(2)
+    pedido["corte"] = iso(agora(client))
+    status, criado, elapsed = client.call("POST", rota, pedido)
+    check(status == 201, f"POST dados gravados: {status} {(criado or {}).get('code')}")
+    check(criado["aprovacaoFiscal"] == "NAO_APROVADA" and criado["evidencia"]["tipo"] == "DADOS_GRAVADOS"
+          and criado["evidencia"]["coberturaOrigem"] == "DERIVADA" and criado["ponte"]["fecha"] is True, "resumo")
+    print(f"POST dados gravados: {status} ({elapsed * 1000:.0f} ms)")
+    status, de_novo, _ = client.call("POST", rota, pedido)
+    check(status == 200 and de_novo["runId"] == criado["runId"] and de_novo["created"] is False, f"repetição: {status}")
+    print(f"repetição: {status}, mesmo run")
+
+    status, pagina, _ = client.call("GET", f"/api/v1/conciliacoes/{criado['runId']}/resultados",
+                                    params={**SCOPE, "limit": 500})
+    check(status == 200, f"lista: {status}")
+    vistos = {item_["identidade"]["chave"]: item_ for item_ in pagina["itens"]}
+    esperado = {igual: ("CONCILIADO", "0.00", None), diferente: ("DIVERGENTE", "2.20", None),
+                chave_nfe("2031700002030"): ("COBERTURA_PENDENTE", None, "RFB"), repetida: ("AMBIGUO", None, None),
+                so_sap: ("COBERTURA_PENDENTE", None, "SAP")}
+    check({c: (i["status"], i["delta"], i["ladoObservado"]) for c, i in vistos.items()} == esperado,
+          f"situações: {sorted((i['status'], i['delta'], i['ladoObservado']) for i in vistos.values())}")
+    print(f"situações: {len(vistos)} grupos como esperado, delta em SAP menos Receita")
+
+    status, detalhe, _ = client.call("GET", f"/api/v1/resultados/{vistos[diferente]['id']}", params=SCOPE)
+    check(status == 200 and detalhe["rastreabilidade"] == "PONTEIRO_PERSISTIDO", f"detalhe: {status}")
+    check(not keys(detalhe) & FORBIDDEN_KEYS, "detalhe com chaves proibidas")
+    [linha], [registro] = detalhe["linhasSap"], detalhe["linhasRfb"]
+    check(linha["importId"] and (linha["ordinal"], linha["line"]) == (2, 3), "linha do arquivo SAP")
+    check(registro["batchId"] and (registro["sourcePointer"] or "").startswith("/"), "ponteiro do arquivo da Receita")
+    print(f"detalhe: {status}, linha SAP e ponteiro da Receita resolvidos")
+
+    status, outra, _ = client.call("GET", f"/api/v1/resultados/{vistos[diferente]['id']}",
+                                   params={"environment": "demo", "baseCnpj": OTHER_BASE})
+    check(status == 404 and outra["code"] == "RESULTADO_NAO_ENCONTRADO", f"outra raiz: {status}")
+    print(f"outra raiz: {status}")
+    futuro = {**pedido, "corte": iso(agora(client) + timedelta(days=1))}
+    status, body, _ = client.call("POST", rota, futuro)
+    check(status == 422 and body["code"] == "CORTE_NO_FUTURO", f"corte no futuro: {status}")
+    print(f"corte no futuro: {status}")
+
+
+def run(base: str) -> None:
+    client = entrar(base)
 
     small = pequeno()
     status, created, elapsed = client.call("POST", "/api/v1/conciliacoes", small)
@@ -202,9 +333,12 @@ def run(base: str) -> None:
 
 
 def main() -> int:
-    base = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
+    parser = argparse.ArgumentParser(description="Smoke da conciliação de débitos (dados sintéticos, loopback)")
+    parser.add_argument("base", nargs="?", default="http://127.0.0.1:8080")
+    parser.add_argument("--dados-gravados", action="store_true", help="cenário da SPEC 04A-2b.1, em projeto descartável")
+    args = parser.parse_args()
     try:
-        run(base)
+        (run_gravados if args.dados_gravados else run)(args.base)
     except SmokeFailure as error:
         print(f"FALHA: {error}", file=sys.stderr)
         return 1

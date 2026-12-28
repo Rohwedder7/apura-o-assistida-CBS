@@ -7,6 +7,8 @@ import { pa } from "./coverage.js";
  * environment + baseCnpj; select explícito, nunca attributes, rawRef, credentialRef, ticket, idempotencyKey ou
  * contentHash. Keyset comparado no SQL contra a linha do cursor relida no mesmo escopo e filtro (timestamptz(6) não
  * passa por JS).
+ * SPEC 04A-2b.1: /rfb-facts aceita `cutoff` opcional; só versões com knownAt <= cutoff entram na eleição, na página e
+ * no cursor (a mesma visibilidade da evidência de cobertura).
  */
 const environment = { type: "string", enum: ["demo", "homologacao", "producao"] } as const;
 const baseCnpj = { type: "string", pattern: "^[0-9A-Z]{8}$" } as const;
@@ -125,17 +127,23 @@ export function registerRfbReadRoutes(server: FastifyInstance, prisma: PrismaCli
     },
   );
 
-  server.get<{ Querystring: Scope & { feed: string; pa: string; after?: string; limit: number } }>(`${base}/rfb-facts`, {
+  server.get<{
+    Querystring: Scope & { feed: string; pa: string; after?: string; cutoff?: string; limit: number };
+  }>(`${base}/rfb-facts`, {
     schema: {
       querystring: {
         type: "object", required: ["environment", "baseCnpj", "feed", "pa"],
-        properties: { ...scope, feed, pa, after: uuid, limit: { type: "integer", minimum: 1, maximum: 500, default: 100 } },
+        properties: {
+          ...scope, feed, pa, after: uuid, cutoff: { type: "string", format: "date-time" },
+          limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+        },
       },
     },
   }, async (request, reply) => {
-    const { environment: env, baseCnpj: root, feed: only, pa: period, after, limit } = request.query;
+    const { environment: env, baseCnpj: root, feed: only, pa: period, after, cutoff, limit } = request.query;
+    const known = cutoff ? Prisma.sql`AND f."knownAt" <= ${cutoff}::timestamptz` : Prisma.empty;
     const scoped = Prisma.sql`f."environment" = ${env} AND f."baseCnpj" = ${root} AND f."feed" = ${only}::"Feed"
-      AND f."pa" = ${period}`;
+      AND f."pa" = ${period} ${known}`;
     let keyset = Prisma.empty;
     if (after) {
       const cursor = await prisma.$queryRaw<{ id: string }[]>`

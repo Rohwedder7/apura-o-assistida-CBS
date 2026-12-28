@@ -3,13 +3,17 @@
 // resultados parciais recusados, append-only (UPDATE, DELETE, TRUNCATE), CHECKs e keyset por ordinal com mais de
 // 1200 resultados. Somente dados sintéticos.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import { PrismaClient } from "../dist/generated/client.js";
-import { ADMIN_URL, AUTH, FIXTURES_DIR, createDatabase, prismaCli, server, sha, withClient } from "./helpers.mjs";
+import {
+  ADMIN_URL, AUTH, FIXTURES_DIR, batchBody, claim, createDatabase, prismaCli, sapDraftBody, sapDraftOp, sapRow, server,
+  sha, withClient,
+} from "./helpers.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const VECTOR = JSON.parse(readFileSync(path.join(FIXTURES_DIR, "reconciliation-run-ae.json"), "utf8"));
@@ -274,6 +278,117 @@ describe("detalhe do resultado por id", () => {
     const body = vector();
     const run = (await post(body)).json();
     assert.equal((await detail(run.id, body)).statusCode, 404);
+  });
+});
+
+// SPEC 04A-2b.1 · run de dados gravados: o itemId é só uma referência; o detalhe resolve lote, aba, linha e
+// sourcePointer nos fatos reais, sempre no ambiente e na raiz do run (A4 e A8).
+describe("ponteiro do run de dados gravados", () => {
+  const PA = "2027-01";
+  const KEY = `${"3".repeat(20)}55${"1".repeat(22)}`;
+  const OTHER_KEY = `${"3".repeat(20)}55${"2".repeat(22)}`;
+  const POINTER = "/apuracao/0/debitos/0/cbs/apurado";
+
+  /** Lote SAP promovido pela rota real; devolve o importId. */
+  async function sapLot(baseCnpj, rows) {
+    const created = await sapDraftOp(app, "POST", "", sapDraftBody({ baseCnpj, rawSha256: sha(`${baseCnpj}-gravado`) }));
+    assert.equal(created.statusCode, 201, created.body);
+    const { draftId } = created.json();
+    const job = (await claim(app, { workerId: "sap-worker-gravado", kinds: ["SAP_IMPORT"], environment: "demo", baseCnpj,
+      leaseSeconds: 120 })).json();
+    const lease = { environment: "demo", baseCnpj, leaseOwner: job.leaseOwner, version: job.version };
+    const items = rows.map(({ key, amount, sheet = null }, index) => sapRow(index + 1, {
+      cnpjBase: baseCnpj, pa: PA, documentKey: key, amount, sheet, line: index + 5 }));
+    const appended = await sapDraftOp(app, "POST", `/${draftId}/rows`, { ...lease, items });
+    assert.equal(appended.statusCode, 200, appended.body);
+    const done = await sapDraftOp(app, "POST", `/${draftId}/finalize`, { ...lease, rowCount: rows.length, issueCount: 0,
+      ignored: {}, stagingSha256: sha(`${baseCnpj}-gravado-staging`) });
+    assert.equal(done.statusCode, 200, done.body);
+    const draft = done.json();
+    const promoted = await sapDraftOp(app, "POST", `/${draftId}/promote`, {
+      environment: "demo", baseCnpj, idempotencyKey: `gravado-${randomUUID()}`, stagingSha256: draft.stagingSha256,
+      baseVersion: null, mode: "SUBSTITUI", controls: { rows: draft.acceptedCount, totals: draft.totals },
+      coverage: { competencias: [PA], branches: "TODAS" },
+    });
+    assert.equal(promoted.statusCode, 201, promoted.body);
+    const [lot] = await db(`SELECT "id"::text AS id FROM "SapImport" WHERE "baseCnpj" = $1`, [baseCnpj]);
+    return lot.id;
+  }
+
+  /** Débito oficial da Receita pela rota real; devolve {id, batchId, ordinal}. */
+  async function rfbFact(baseCnpj, key, amount) {
+    const requestId = randomUUID();
+    await db(`INSERT INTO "SyncRequest" ("id","environment","credentialRef","baseCnpj","feed","idempotencyKey","state",
+      "openedAt","updatedAt") VALUES ($1,'demo','cred-sintetica-01',$2,'DEBITOS',$3,'SOLICITADA',now(),now())`,
+    [requestId, baseCnpj, randomUUID()]);
+    const response = await app.inject({ method: "POST", url: "/internal/v1/source-batches", headers: AUTH,
+      payload: batchBody({
+        requestId, baseCnpj, sha256: sha(`${baseCnpj}-rfb`), recordCount: 1, rawRef: "rfb/demo/sintetico.json", rawBytes: 99,
+        items: [{ ordinal: 1, key: `of1:0:55:${key}`, amount, pa: PA, metric: "DEBITO_APURADO",
+          originAt: "2026-12-01T12:00:00.000Z", originSource: "ATUALIZADO_EM", valueSource: "INFORMADO", origem: 0,
+          documento: 55, documentKey: key, sourcePointer: POINTER,
+          attributes: { emissao: "2026-11-03T04:53:58Z", registro: "2026-12-01T12:00:00Z" } }],
+        coverage: { state: "INDETERMINADA", reasons: ["SEM_BASELINE"], rulesVersion: "cobertura-02c.1", baselineRef: null,
+          reviewer: null, basedOnSeq: null },
+      }) });
+    assert.equal(response.statusCode, 201, response.body);
+    const [row] = await db(`SELECT "id"::text AS id, "batchId"::text AS "batchId", "ordinal" FROM "RfbFactVersion"
+      WHERE "baseCnpj" = $1`, [baseCnpj]);
+    return row;
+  }
+
+  /** Run gravado de um grupo com a composição pedida. */
+  const savedRun = (baseCnpj, rfb, sap) => {
+    const body = syntheticRun(1, { baseCnpj, evidenceKind: "DADOS_GRAVADOS", coverageOrigin: "DERIVADA",
+      itemCounts: { rfb: rfb.length, sap: sap.length } });
+    Object.assign(body.findings[0], { chave: KEY, composicao: {
+      rfb: rfb.map((itemId) => ({ itemId, valor: "1.00" })), sap: sap.map((itemId) => ({ itemId, valor: "1.00" })) } });
+    return body;
+  };
+  const firstDetail = async (body) => {
+    const run = await post(body);
+    assert.equal(run.statusCode, 201, run.body);
+    assert.deepEqual([run.json().evidenceKind, run.json().coverageOrigin], ["DADOS_GRAVADOS", "DERIVADA"]);
+    const [item] = await allFindings(run.json().id, body, 10);
+    const response = await detail(item.id, body);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+
+  test("lote, aba, linha e sourcePointer da raiz do run; ponteiro de outra raiz ou de outro documento não resolve", async () => {
+    const mine = freshBase();
+    const other = freshBase();
+    const myLot = await sapLot(mine, [{ key: KEY, amount: "1.00", sheet: "NFe" }, { key: KEY, amount: "2.00" },
+      { key: OTHER_KEY, amount: "3.00" }]);
+    const otherLot = await sapLot(other, [{ key: KEY, amount: "1.00", sheet: "NFe" }]);
+    const myFact = await rfbFact(mine, KEY, "1.00");
+    const otherFact = await rfbFact(other, KEY, "1.00");
+
+    const good = await firstDetail(savedRun(mine, [`rfb:${myFact.id}`], [`sap:${myLot}:1`, `sap:${myLot}:2`]));
+    assert.deepEqual(good.ponteiros, {
+      rfb: [{ itemId: `rfb:${myFact.id}`, batchId: myFact.batchId, ordinal: 1, sourcePointer: POINTER }],
+      sap: [{ itemId: `sap:${myLot}:1`, importId: myLot, ordinal: 1, sheet: "NFe", line: 5 },
+        { itemId: `sap:${myLot}:2`, importId: myLot, ordinal: 2, sheet: null, line: 6 }],
+    });
+
+    const forged = await firstDetail(savedRun(mine, [`rfb:${otherFact.id}`],
+      [`sap:${otherLot}:1`, `sap:${myLot}:3`, `sap:${myLot}:99`]));
+    assert.deepEqual(forged.ponteiros, { rfb: [], sap: [] }, "outra raiz, outro documento e linha inexistente");
+    assert.equal(forged.composicao.sap.length, 3, "a composição gravada continua visível");
+    // O mesmo ponteiro resolve para o dono dele: a recusa acima é do escopo, não do dado.
+    const theirs = await firstDetail(savedRun(other, [`rfb:${otherFact.id}`], [`sap:${otherLot}:1`]));
+    assert.deepEqual([theirs.ponteiros.rfb.length, theirs.ponteiros.sap.length], [1, 1]);
+  });
+
+  test("run gravado é idempotente; run sintético segue sem ponteiros", async () => {
+    const body = savedRun(freshBase(), [`rfb:${randomUUID()}`], [`sap:${randomUUID()}:1`]);
+    const first = await post(body);
+    const again = await post(structuredClone(body));
+    assert.deepEqual([first.statusCode, again.statusCode, again.json().id], [201, 200, first.json().id]);
+    const plain = vector();
+    const run = (await post(plain)).json();
+    const [item] = await allFindings(run.id, plain, 10);
+    assert.ok(!Object.hasOwn((await detail(item.id, plain)).json(), "ponteiros"));
   });
 });
 

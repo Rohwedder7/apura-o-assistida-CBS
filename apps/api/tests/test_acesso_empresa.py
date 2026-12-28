@@ -269,6 +269,9 @@ def test_escritas_pelo_corpo_com_raiz_de_b_404_sem_gravar(ambiente):
     entrada["manifesto"]["escopo"]["baseCnpj"] = RAIZ_B
     concil = admin.call("POST", "/api/v1/conciliacoes", json={"evidenciaTipo": "SINTETICA_SOFTWARE", **entrada})
     assert concil.status_code == 404, concil.text
+    gravados = admin.call("POST", "/api/v1/conciliacoes/dados-gravados", json={
+        "environment": "demo", "baseCnpj": RAIZ_B, "pa": "2026-08", "corte": "2026-09-10T00:00:00Z"})
+    assert gravados.status_code == 404 and gravados.json()["code"] == "NOT_FOUND", gravados.text
     contexto = {"environment": "demo", "baseCnpj": RAIZ_B, "layoutVersion": "sap-sint-1", "localidade": "pt-BR",
                 "mapeamento": {"chave": "chave"}, "linhaCabecalho": 1, "separador": ";"}
     from sap_fixtures import MAPPING
