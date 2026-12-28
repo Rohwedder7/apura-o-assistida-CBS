@@ -1,6 +1,6 @@
 """Smoke da conciliação de débitos pela borda nginx (SPEC 04A-2a/04A-2b/04A-2b.4). Só biblioteca padrão e dados sintéticos.
 
-Uso: python3 harness/smoke_conciliacao.py [http://127.0.0.1:8080] [--dados-gravados]
+Uso: python3 harness/smoke_conciliacao.py [http://127.0.0.1:8080] [--dados-gravados | --aceite]
 
 Cobre: POST pequeno 201, replay 200, lista com ids, detalhe 200 sem chaves proibidas, outra raiz 404, POST de ~3 MiB
 201 em menos de 45 s (acima do limite padrão de 1 MiB de /api/), lista de execuções da raiz e do PA por cursor e POST
@@ -12,6 +12,10 @@ sintético, gravados pelas rotas reais, conciliados por POST /api/v1/conciliacoe
 linha de origem. Depois, na raiz 99900001 do simulador, a chave da Receita fora de 44 dígitos (SPEC 04A-2b.5). É opcional
 porque gasta as 2 aberturas diárias de DEBITOS do simulador, que o smoke_rfb.py usa. Só em projeto Compose descartável e
 novo: o cenário supõe a raiz sem lote SAP.
+
+--aceite roda, no lugar desses passos, o roteiro dos critérios 1 e 2 da SPEC 04A: o caso A–E, o item de A repetido e C e D
+sem prova de cobertura. É o único modo que imprime valores (todos sintéticos), em tabela, para o Fiscal conferir. Grava
+três execuções na raiz de demonstração: use em projeto Compose descartável.
 """
 import argparse
 import http.client
@@ -347,6 +351,129 @@ def conferir_chave_fora(client: Client, rota: str) -> None:
     print("chave fora de 44 dígitos: 201, 2 grupos não comparáveis, valor fora dos totais e ponteiro resolvido")
 
 
+# ---- Roteiro de aceite (SPEC 04A, critérios 1 e 2) ----
+
+ROTULOS = {chave(numero): letra for numero, letra in enumerate("ABCDE", start=1)}
+CAMPOS_LINHA = ("sap", "rfb", "delta", "efeitoPonte", "status", "motivo")
+CAMPOS_PONTE = ("totalSap", "totalRfb", "diferencaTotais", "somaDeltasPares", "somaSoSap", "somaSoReceita",
+                "ponteCalculada")
+CAMPOS_CONTAGEM = ("grupos", "pares", "conciliados", "divergentes", "unilaterais")
+CAMPOS_FORA = ("status", "grupos", "itensSap", "itensRfb", "somaItensSap", "somaItensRfb")
+
+
+def item_de_a_repetido() -> dict:
+    data = pequeno()
+    data["sap"].append(dict(data["sap"][0]))
+    return data
+
+
+def sem_cobertura_em_c_e_d() -> dict:
+    data = pequeno()
+    alvo = [next(i for i in data["sap"] if i["chave"] == chave(3)), next(i for i in data["rfb"] if i["chave"] == chave(4))]
+    grupos = [{"identidade": {k: v for k, v in i.items() if k not in ("itemId", "valor")}, "comprovada": False}
+              for i in alvo]
+    data["cobertura"] = {lado: {"comprovada": True, "grupos": grupos} for lado in ("rfb", "sap")}
+    return data
+
+
+# Valores esperados escritos à mão, a partir da SPEC. Se a API divergir, o roteiro falha; não ajuste aqui sem decisão.
+LINHA_A = ("100.00", "100.00", "0.00", "0.00", "CONCILIADO", None)
+LINHA_B = ("80.10", "80.00", "0.10", "0.10", "DIVERGENTE", None)
+LINHA_C = ("35.00", None, None, "35.00", "SO_SAP", None)
+LINHA_D = (None, "50.00", None, "-50.00", "SO_RECEITA", None)
+LINHA_E = ("20.00", "20.00", "0.00", "0.00", "CONCILIADO", None)
+PENDENTE = ("COBERTURA_PENDENTE", "COBERTURA_NAO_COMPROVADA")
+CENARIOS_ACEITE = (
+    {"titulo": "Cenário 1 · caso A–E", "entrada": pequeno, "nota": None,
+     "linhas": {"A": LINHA_A, "B": LINHA_B, "C": LINHA_C, "D": LINHA_D, "E": LINHA_E},
+     "contagens": (5, 3, 2, 1, 2),
+     "ponte": ("235.10", "250.00", "-14.90", "0.10", "35.00", "-50.00", "-14.90"), "fora": []},
+    {"titulo": "Cenário 2 · o mesmo item de A enviado duas vezes (mesmo itemId)", "entrada": item_de_a_repetido,
+     "nota": "A saiu da comparação e a ponte continua -14,90 porque a diferença de A no cenário 1 era zero.",
+     "linhas": {"A": (None, "100.00", None, None, "AMBIGUO", "ITEM_REPETIDO"), "B": LINHA_B, "C": LINHA_C,
+                "D": LINHA_D, "E": LINHA_E},
+     "contagens": (5, 2, 1, 1, 2),
+     "ponte": ("135.10", "150.00", "-14.90", "0.10", "35.00", "-50.00", "-14.90"),
+     "fora": [("AMBIGUO", 1, 3, 1, "160.00", "100.00")]},
+    {"titulo": "Cenário 3 · C e D sem prova de cobertura", "entrada": sem_cobertura_em_c_e_d, "nota": None,
+     "linhas": {"A": LINHA_A, "B": LINHA_B, "C": ("35.00", None, None, None, *PENDENTE),
+                "D": (None, "50.00", None, None, *PENDENTE), "E": LINHA_E},
+     "contagens": (5, 3, 2, 1, 0),
+     "ponte": ("200.10", "200.00", "0.10", "0.10", "0.00", "0.00", "0.10"),
+     "fora": [("COBERTURA_PENDENTE", 2, 1, 1, "35.00", "50.00")]},
+)
+
+
+def conferir_aceite(cenario: dict, pagina: dict) -> None:
+    """Compara a resposta de /resultados com os literais do cenário. Pura: sem rede nem impressão."""
+    titulo, ponte = cenario["titulo"], pagina["ponte"]
+    linhas = [(ROTULOS.get(i["identidade"]["chave"]), tuple(i[c] for c in CAMPOS_LINHA)) for i in pagina["itens"]]
+    check(linhas == list(cenario["linhas"].items()), f"{titulo}: linhas {linhas}")
+    contagens = tuple(pagina["contagens"][c] for c in CAMPOS_CONTAGEM)
+    check(contagens == cenario["contagens"], f"{titulo}: contagens {contagens}")
+    totais = tuple(ponte[c] for c in CAMPOS_PONTE)
+    check(totais == cenario["ponte"] and ponte["fecha"] is True, f"{titulo}: ponte {totais}, fecha {ponte['fecha']}")
+    fora = [tuple(bloco[c] for c in CAMPOS_FORA) for bloco in ponte["naoElegiveis"]]
+    check(fora == cenario["fora"], f"{titulo}: fora da comparação {fora}")
+    check(pagina["aprovacaoFiscal"] == "NAO_APROVADA", f"{titulo}: aprovação fiscal")
+
+
+def reais(valor: str | None, sinal: bool = False) -> str:
+    if valor is None:
+        return "—"
+    return ("+" if sinal and valor != "0.00" and not valor.startswith("-") else "") + valor.replace(".", ",")
+
+
+def imprimir_aceite(titulo: str, nota: str | None, pagina: dict) -> None:
+    """Tabela e rodapé só com o que a API respondeu."""
+    ponte, contagens = pagina["ponte"], pagina["contagens"]
+    tabela = [("Item", "SAP", "Receita", "Delta SAP−Receita", "Efeito na ponte", "Situação", "Motivo")]
+    tabela += [(ROTULOS[i["identidade"]["chave"]], reais(i["sap"]), reais(i["rfb"]), reais(i["delta"], True),
+                reais(i["efeitoPonte"], True), i["status"], i["motivo"] or "—") for i in pagina["itens"]]
+    larguras = [max(len(linha[n]) for linha in tabela) for n in range(len(tabela[0]))]
+    print(f"\n{titulo}\n")
+    for posicao, linha in enumerate(tabela):
+        print("  ".join(texto.rjust(largura) if 1 <= n <= 4 else texto.ljust(largura)
+                        for n, (texto, largura) in enumerate(zip(linha, larguras, strict=True))).rstrip())
+        if posicao == 0:
+            print("  ".join("-" * largura for largura in larguras))
+    print()
+    for i in pagina["itens"]:
+        partes = i["composicao"]["sap"]
+        if len(partes) > 1:
+            print(f"Itens SAP de {ROTULOS[i['identidade']['chave']]}: "
+                  + "; ".join(f"{parte['itemId']} = {reais(parte['valor'])}" for parte in partes))
+    print("Contagens: " + ", ".join(f"{contagens[c]} {c}" for c in CAMPOS_CONTAGEM))
+    print(f"Totais comparados: SAP {reais(ponte['totalSap'])}; Receita {reais(ponte['totalRfb'])}; "
+          f"diferença {reais(ponte['diferencaTotais'], True)}")
+    print(f"Ponte: {reais(ponte['somaDeltasPares'], True)} (pares) {reais(ponte['somaSoSap'], True)} (só SAP) "
+          f"{reais(ponte['somaSoReceita'], True)} (só Receita) = {reais(ponte['ponteCalculada'], True)}; "
+          f"{'fecha' if ponte['fecha'] else 'NÃO fecha'} com a diferença dos totais")
+    for bloco in ponte["naoElegiveis"]:
+        print(f"Fora da comparação ({bloco['status']}, {bloco['grupos']} grupo(s)): "
+              f"SAP {reais(bloco['somaItensSap'])} em {bloco['itensSap']} item(ns); "
+              f"Receita {reais(bloco['somaItensRfb'])} em {bloco['itensRfb']} item(ns)")
+    if not ponte["naoElegiveis"]:
+        print("Fora da comparação: nenhum valor")
+    if nota:
+        print(f"Observação: {nota}")
+
+
+def run_aceite(base: str) -> None:
+    client = entrar(base)
+    print("Roteiro de aceite da SPEC 04A, critérios 1 e 2. Dados sintéticos; sem aprovação fiscal.")
+    for cenario in CENARIOS_ACEITE:
+        titulo = cenario["titulo"]
+        status, criado, _ = client.call("POST", "/api/v1/conciliacoes", cenario["entrada"]())
+        check(status in (201, 200), f"{titulo}: POST {status}")
+        status, pagina, _ = client.call("GET", f"/api/v1/conciliacoes/{criado['runId']}/resultados",
+                                        params={**SCOPE, "limit": 500})
+        check(status == 200, f"{titulo}: resultados {status}")
+        conferir_aceite(cenario, pagina)
+        imprimir_aceite(titulo, cenario["nota"], pagina)
+    print("\nOs três cenários bateram com os valores esperados da SPEC.")
+
+
 def run(base: str) -> None:
     client = entrar(base)
 
@@ -400,10 +527,12 @@ def run(base: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Smoke da conciliação de débitos (dados sintéticos, loopback)")
     parser.add_argument("base", nargs="?", default="http://127.0.0.1:8080")
-    parser.add_argument("--dados-gravados", action="store_true", help="cenário da SPEC 04A-2b.1, em projeto descartável")
+    modo = parser.add_mutually_exclusive_group()
+    modo.add_argument("--dados-gravados", action="store_true", help="cenário da SPEC 04A-2b.1, em projeto descartável")
+    modo.add_argument("--aceite", action="store_true", help="roteiro de aceite da SPEC 04A, em projeto descartável")
     args = parser.parse_args()
     try:
-        (run_gravados if args.dados_gravados else run)(args.base)
+        (run_gravados if args.dados_gravados else run_aceite if args.aceite else run)(args.base)
     except SmokeFailure as error:
         print(f"FALHA: {error}", file=sys.stderr)
         return 1

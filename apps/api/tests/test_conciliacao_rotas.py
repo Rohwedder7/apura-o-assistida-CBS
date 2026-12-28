@@ -227,6 +227,62 @@ def test_ae_results_page_with_same_rows_as_the_motor(client):
     assert (d["status"], d["sap"], d["delta"], d["efeitoPonte"]) == ("SO_RECEITA", None, None, "-50.00")
 
 
+def _aceite(http, payload) -> tuple[dict, list[tuple]]:
+    """Cria o run e devolve o resumo e as linhas (sap, rfb, delta, efeito, status, motivo) na ordem A–E."""
+    response = post(http, payload)
+    assert response.status_code == 201, response.text
+    data = response.json()
+    items = results(http, data["runId"], limit=500).json()["itens"]
+    assert [item["identidade"]["chave"] for item in items] == [fx.KEYS[letra] for letra in "ABCDE"]
+    return data, [(i["sap"], i["rfb"], i["delta"], i["efeitoPonte"], i["status"], i["motivo"]) for i in items]
+
+
+def test_ae_item_repetido_em_a_nao_e_somado(client):
+    """SPEC 04A, critério 2: o mesmo itemId duas vezes em A impede a soma. Valores literais, não os do motor."""
+    payload = body()
+    payload["sap"].append(fx.item("A", "sap-A-1", "60.00"))
+    data, linhas = _aceite(client, payload)
+    assert linhas == [
+        (None, "100.00", None, None, "AMBIGUO", "ITEM_REPETIDO"),
+        ("80.10", "80.00", "0.10", "0.10", "DIVERGENTE", None),
+        ("35.00", None, None, "35.00", "SO_SAP", None),
+        (None, "50.00", None, "-50.00", "SO_RECEITA", None),
+        ("20.00", "20.00", "0.00", "0.00", "CONCILIADO", None),
+    ]
+    assert data["ponte"] == {
+        "totalSap": "135.10", "totalRfb": "150.00", "diferencaTotais": "-14.90", "somaDeltasPares": "0.10",
+        "somaSoSap": "35.00", "somaSoReceita": "-50.00", "ponteCalculada": "-14.90", "fecha": True,
+        "naoElegiveis": [{"status": "AMBIGUO", "grupos": 1, "itensSap": 3, "itensRfb": 1,
+                          "somaItensSap": "160.00", "somaItensRfb": "100.00"}],
+    }
+    contagens = data["contagens"]
+    assert (contagens["grupos"], contagens["pares"], contagens["conciliados"], contagens["divergentes"],
+            contagens["unilaterais"], contagens["porStatus"]["AMBIGUO"]) == (5, 2, 1, 1, 2, 1)
+
+
+def test_ae_sem_prova_de_cobertura_c_e_d_ficam_pendentes(client):
+    """SPEC 04A, critério 2: sem prova de cobertura, C e D deixam de ser unilaterais. Valores literais."""
+    grupos = [{"identidade": fx.identidade(letra), "comprovada": False} for letra in "CD"]
+    payload = body(cobertura={lado: {"comprovada": True, "grupos": grupos} for lado in ("rfb", "sap")})
+    data, linhas = _aceite(client, payload)
+    assert linhas == [
+        ("100.00", "100.00", "0.00", "0.00", "CONCILIADO", None),
+        ("80.10", "80.00", "0.10", "0.10", "DIVERGENTE", None),
+        ("35.00", None, None, None, "COBERTURA_PENDENTE", "COBERTURA_NAO_COMPROVADA"),
+        (None, "50.00", None, None, "COBERTURA_PENDENTE", "COBERTURA_NAO_COMPROVADA"),
+        ("20.00", "20.00", "0.00", "0.00", "CONCILIADO", None),
+    ]
+    assert data["ponte"] == {
+        "totalSap": "200.10", "totalRfb": "200.00", "diferencaTotais": "0.10", "somaDeltasPares": "0.10",
+        "somaSoSap": "0.00", "somaSoReceita": "0.00", "ponteCalculada": "0.10", "fecha": True,
+        "naoElegiveis": [{"status": "COBERTURA_PENDENTE", "grupos": 2, "itensSap": 1, "itensRfb": 1,
+                          "somaItensSap": "35.00", "somaItensRfb": "50.00"}],
+    }
+    contagens = data["contagens"]
+    assert (contagens["grupos"], contagens["pares"], contagens["conciliados"], contagens["divergentes"],
+            contagens["unilaterais"], contagens["porStatus"]["COBERTURA_PENDENTE"]) == (5, 3, 2, 1, 0, 2)
+
+
 def test_results_summary_matches_creation_and_reports_total(client):
     created = post(client, body()).json()
     page = results(client, created["runId"], limit=500).json()

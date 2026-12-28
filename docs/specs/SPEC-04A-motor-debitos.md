@@ -40,8 +40,8 @@ Fontes: [débitos](referencias/api-rfb/02-debitos.md) e [schema](referencias/api
 
 ## Critérios de aceite
 
-- [ ] Caso A–E: cinco grupos, três pares, dois conciliados, um divergente, dois unilaterais. Ponte +0,10 +35,00 −50,00 = −14,90.
-- [ ] Duplicar o mesmo item de A impede soma automática. Retirar prova de cobertura de C/D muda suas classes para pendência.
+- [x] Caso A–E: cinco grupos, três pares, dois conciliados, um divergente, dois unilaterais. Ponte +0,10 +35,00 −50,00 = −14,90. *Aceite do Fiscal em 2026-12-28, pela tabela do `smoke_conciliacao.py --aceite`, com dados sintéticos; a regra N:1 é injetada na entrada e não fica aprovada para produção. Evidência: `test_motor_debitos.py` e `test_conciliacao_rotas.py`.*
+- [x] Duplicar o mesmo item de A impede soma automática. Retirar prova de cobertura de C/D muda suas classes para pendência. *Aceite do Fiscal em 2026-12-28, pela tabela do `smoke_conciliacao.py --aceite`, com dados sintéticos; a duplicação é reconhecida pelo `itemId`. Evidência: `test_ae_item_repetido_em_a_nao_e_somado` e `test_ae_sem_prova_de_cobertura_c_e_d_ficam_pendentes`.*
 - [x] Documento oficial com chave que não tem 44 dígitos aparece como não comparável, sem sumir dos totais. *Aceite do Fiscal em 2026-12-28, com o valor fora dos totais comparados e mostrado à parte (ADR 012, seção da 04A-2b.5, D1). Evidência: `test_conciliacao_gravada.py`, `reconciliation.db.test.mjs` e o smoke `--dados-gravados`.*
 
 ## Passagem para a próxima etapa
