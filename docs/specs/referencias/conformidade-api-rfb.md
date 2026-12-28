@@ -20,7 +20,7 @@ Cada regra do pacote [api-rfb](api-rfb/00-indice.md) (consulta de 06/12/2026, re
 | Quatro schemas fechados, com `format` | 12–15 | [02D](../SPEC-02D-contrato-oficial.md) | feito; débito e crédito republicados em 11/12/2026 adotados na 02G (banco aceita a união das tabelas 5.1); exemplo oficial de pagamentos falha no schema |
 | Token OAuth2 em `POST /token`, 1 hora, 2 por hora, renovação única | 11 | [02D](../SPEC-02D-contrato-oficial.md) | parcial: formato da requisição não confirmado; modo real desligado |
 | Datas, fornecedor e chave de DF-e visíveis na conferência | 02, 04, 05 | [02E](../SPEC-02E-leitura-rfb.md) | parcial: gravados, não expostos |
-| Chave de documento de 1 a 100 caracteres | 12, 13 | [03A](../SPEC-03A-leitura-sap.md), [04A](../SPEC-04A-motor-debitos.md) | parcial: gravada na ingestão; SAP e motor aceitam só 44 dígitos |
+| Chave de documento de 1 a 100 caracteres | 12, 13 | [03A](../SPEC-03A-leitura-sap.md), [04A](../SPEC-04A-motor-debitos.md) | parcial: gravada na ingestão; na conciliação dos dados gravados, fora de 44 dígitos fica não comparável, com o valor visível (04A-2b.5); SAP aceita só 44 dígitos |
 | Métricas de débito e origem como dimensão | 02, 12 | [04A](../SPEC-04A-motor-debitos.md) | parcial: gravadas; motor ainda não lê os fatos oficiais |
 | Estágios do crédito | 03, 13 | [04B](../SPEC-04B-creditos.md) | parcial: gravados; sem comparação |
 | Composição por DARF, sequencial e perspectiva | 04, 05, 14, 15 | [04C](../SPEC-04C-financeiro.md) | parcial: gravada; sem comparação |

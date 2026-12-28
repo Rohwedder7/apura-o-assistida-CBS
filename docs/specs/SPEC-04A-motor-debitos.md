@@ -36,7 +36,7 @@ Fontes: [débitos](referencias/api-rfb/02-debitos.md) e [schema](referencias/api
 - Opcional omitido equivale a zero por convenção da fonte e deve continuar indicado como tal.
 - `origem` é dimensão: devolução ou cancelamento pode repetir a chave de uma operação normal.
 - Conservar `emissao`, `registro` e `atualizacao` e o ponteiro de cada valor.
-- `chave` tem de 1 a 100 caracteres. **O motor atual aceita só 44 dígitos**; documento fora disso deve virar pendência visível, nunca ser descartado.
+- `chave` tem de 1 a 100 caracteres. Na conciliação dos dados gravados, documento fora de 44 dígitos fica `NAO_COMPARAVEL` (`CHAVE_FORA_DO_FORMATO_44`), fora dos totais da comparação e com o valor no grupo (04A-2b.5, ADR 012); só o registro sem chave recusa a execução. Lacuna: o POST sintético e o SAP seguem só com 44 dígitos, e a tela não mostra a soma desses valores.
 
 ## Critérios de aceite
 

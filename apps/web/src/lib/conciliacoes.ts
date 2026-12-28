@@ -190,7 +190,8 @@ function premissas({ regraVersao, tolerancia }: PaginaResultados["manifesto"]): 
   if (regraVersao !== REGRA_DESCRITA) return `Esta execução usa a regra ${regraVersao}, e esta tela não descreve as premissas dela.`;
   return "Só o débito apurado é comparado. O modelo do SAP vem das posições 21 e 22 da chave, e a origem do SAP é considerada 0. "
     + `Duas ou mais linhas do SAP para o mesmo documento não são somadas: o grupo fica Ambíguo. Tolerância de ${formatMoney(tolerancia)}. `
-    + "A cobertura do SAP nunca é considerada completa; por isso, documento presente em um só lado fica em Cobertura pendente.";
+    + "A cobertura do SAP nunca é considerada completa; por isso, documento presente em um só lado fica em Cobertura pendente. "
+    + "Documento com chave fora do formato de 44 dígitos não é comparado: fica Não comparável, fora dos totais da comparação, com o valor registrado no grupo.";
 }
 
 /**
@@ -397,6 +398,7 @@ const MOTIVO: Record<string, string> = {
   MULTIPLOS_FATOS_RFB: "Mais de um registro da Receita para o mesmo documento",
   MULTIPLOS_ITENS_SEM_REGRA_N1: "Mais de um item do SAP sem regra de agregação",
   METRICA_SEM_EQUIVALENCIA: "Métrica sem equivalência", NATUREZA_SEM_EQUIVALENCIA: "Natureza sem equivalência",
+  CHAVE_FORA_DO_FORMATO_44: "Chave da Receita fora do formato de 44 dígitos",
 };
 const LADO: Record<string, string> = { RFB: "Receita", SAP: "SAP" };
 export const RASTREABILIDADE_TEXTO: Record<ResultadoDetalhe["rastreabilidade"], string> = {

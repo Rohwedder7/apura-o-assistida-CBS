@@ -263,9 +263,9 @@ test("A6 cada recusa do envio tem título, texto, links e nunca oferece repetir"
   }
 });
 
-test("A6 a quantidade de chaves fora do padrão aparece quando o servidor a informa", async () => {
+test("A6 a quantidade de registros sem chave aparece quando o servidor a informa", async () => {
   const texto = async (extra: object) => gravada.recusa((await falhar(COM_CORTE, erro(422, "CHAVE_NAO_COMPARAVEL", extra))).falha).erro.message;
-  assert.equal(await texto({ quantidade: 3 }), `${servidorDisse("CHAVE_NAO_COMPARAVEL")} Documentos com chave fora do padrão: 3.`);
+  assert.equal(await texto({ quantidade: 3 }), `${servidorDisse("CHAVE_NAO_COMPARAVEL")} Registros sem chave: 3.`);
   // Quantidade fora do formato é descartada sem perder a mensagem do servidor.
   assert.equal(await texto({ quantidade: "3" }), servidorDisse("CHAVE_NAO_COMPARAVEL"));
 });

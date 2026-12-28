@@ -332,14 +332,75 @@ def test_a6_mesmo_corte_e_dados_devolvem_o_mesmo_run(client, store):
     assert len(store.runs) == 1
 
 
+# ---- SPEC 04A-2b.5 · chave da Receita fora de 44 dígitos ----
+
+CHAVES_FORA = {
+    "curta": "SINTETICA-NFE-0002", "43": "1" * 43, "45": "1" * 45, "100": "1" * 100, "espaco": " NFE 0002 ",
+    "unicode": "é-ção-\U0001f9fe", "quebra": "1" * 20 + "\n" + "1" * 23, "44-e-quebra": "1" * 44 + "\n",
+}
+
+
+@pytest.mark.parametrize("fora", CHAVES_FORA.values(), ids=CHAVES_FORA)
+def test_chave_fora_de_44_vira_grupo_nao_comparavel_com_valor_e_origem(client, store, fora):
+    store.fato_rfb(1, "100.00")
+    fato = store.fato_rfb(2, "30.00", chave_doc=fora)
+    store.lote_sap((1, "100.10"))
+    resposta = criar(client)
+    assert resposta.status_code == 201, resposta.text
+    dados = resposta.json()
+    assert dados["aprovacaoFiscal"] == "NAO_APROVADA" and dados["manifesto"]["regraVersao"] == "debito-apurado-gravado-v1"
+    assert dados["evidencia"]["rfb"] == 2 and dados["totalGrupos"] == 2
+    assert dados["contagens"]["porStatus"]["NAO_COMPARAVEL"] == 1 and dados["contagens"]["porStatus"]["DIVERGENTE"] == 1
+    ponte = dados["ponte"]
+    assert (ponte["totalRfb"], ponte["totalSap"], ponte["diferencaTotais"], ponte["fecha"]) == (
+        "100.00", "100.10", "0.10", True)
+    assert ponte["naoElegiveis"] == [{"status": "NAO_COMPARAVEL", "grupos": 1, "itensSap": 0, "itensRfb": 1,
+                                      "somaItensSap": "0.00", "somaItensRfb": "30.00"}]
+    [linha] = [i for i in itens(client, dados["runId"]) if i["identidade"]["chave"] == fora]
+    assert (linha["status"], linha["motivo"], linha["rfb"], linha["sap"], linha["delta"]) == (
+        "NAO_COMPARAVEL", "CHAVE_FORA_DO_FORMATO_44", "30.00", None, None)
+    resultado = detalhe(client, linha["id"])
+    assert resultado.status_code == 200, resultado.text
+    assert resultado.json()["identidade"]["chave"] == fora
+    assert resultado.json()["linhasRfb"] == [{
+        "itemId": f"rfb:{fato['id']}", "valor": "30.00", "batchId": LOTE_RFB, "ordinal": 2,
+        "sourcePointer": "/apuracao/0/debitos/1/cbs/apurado"}]
+    repetida = criar(client)
+    assert (repetida.status_code, repetida.json()["runId"], repetida.json()["created"]) == (200, dados["runId"], False)
+
+
+def test_chave_fora_de_44_prevalece_sobre_origem_diferente_de_zero(client, store):
+    store.fato_rfb(chave_doc="CURTA", valor="30.00", origem=20)
+    store.fato_rfb(2, "5.00", origem=20)
+    linhas = itens(client, criar(client).json()["runId"])
+    assert {i["identidade"]["chave"]: (i["status"], i["motivo"]) for i in linhas} == {
+        "CURTA": ("NAO_COMPARAVEL", "CHAVE_FORA_DO_FORMATO_44"),
+        chave(2): ("COBERTURA_PENDENTE", "COBERTURA_NAO_COMPROVADA")}
+
+
+def test_chave_fora_de_44_de_outra_raiz_nao_entra_e_o_detalhe_e_404(client, store):
+    store.fato_rfb(chave_doc="CURTA-MINHA", valor="30.00")
+    store.fato_rfb(chave_doc="CURTA-ALHEIA", valor="555.00", raiz=OUTRA)
+    [linha] = itens(client, criar(client).json()["runId"])
+    assert (linha["identidade"]["chave"], linha["rfb"]) == ("CURTA-MINHA", "30.00")
+    assert_error(detalhe(client, linha["id"], OUTRA), 404, "RESULTADO_NAO_ENCONTRADO")
+
+
 # ---- A7 · recusas sem gravar ----
 
 
-def _chave(store):
+def _sem_chave(store):
+    """Só a chave nula recusa o run; a chave fora de 44 dígitos do mesmo período não entra na quantidade."""
     store.fato_rfb(1)
-    store.fato_rfb(2, chave_doc="SINTETICA-NFE-0002")
-    store.fato_rfb(3, chave_doc="1" * 43)
+    for numero in (2, 3):
+        store.fato_rfb(numero)["documentKey"] = None
+    store.fato_rfb(4, chave_doc="SINTETICA-NFE-0002")
+    store.fato_rfb(5, chave_doc="1" * 43)
     store.lote_sap((1, "100.00"))
+
+
+def _so_sem_chave(store):
+    store.fato_rfb(1)["documentKey"] = None
 
 
 def _conflito(store):
@@ -386,7 +447,8 @@ def _sem_solicitacao(store):
 
 
 @pytest.mark.parametrize(("preparar", "campos", "codigo", "extra"), [
-    (_chave, {}, "CHAVE_NAO_COMPARAVEL", {"quantidade": 2}),
+    (_sem_chave, {}, "CHAVE_NAO_COMPARAVEL", {"quantidade": 2}),
+    (_so_sem_chave, {}, "CHAVE_NAO_COMPARAVEL", {"quantidade": 1}),
     (_conflito, {}, "CONFLITO_VERSAO", {}),
     (_layouts, {}, "LAYOUTS_SAP_MULTIPLOS", {}),
     (_truncada_rfb, {}, "EVIDENCIA_TRUNCADA", {}),
@@ -438,6 +500,7 @@ def _restrita(store, papel):
     store.vinculos[usuario] = {raiz: papel} if papel else {}
     store.sincronizados.add(("demo", raiz))
     store.fato_rfb(1, raiz=raiz)
+    store.fato_rfb(chave_doc="CURTA", raiz=raiz)  # 04A-2b.5: chave fora de 44 não abre atalho no acesso
     return raiz
 
 

@@ -2,6 +2,8 @@
 
 - Full outer join por identidade (PA, natureza, modelo, origem, chave, métrica) dentro do escopo do manifesto.
 - Só (DEBITO, DEBITO_APURADO) é comparável; o resto vira NAO_COMPARAVEL com os valores disponíveis.
+- Chave de 1 a 100 caracteres (contrato oficial), usada como veio, sem normalizar. Fora de 44 dígitos (04A-2b.5) o
+  grupo também é NAO_COMPARAVEL, antes de AMBIGUO e da cobertura: valor na linha, fora dos totais da comparação.
 - Item repetido (mesmo itemId no mesmo lado) = AMBIGUO, nunca somado. Vários itens distintos no lado SAP só são somados
   com a regra N:1 injetada no manifesto (`agregacao`); o padrão é desligado (vários itens = AMBIGUO). Vários fatos RFB
   na mesma identidade são sempre AMBIGUO.
@@ -12,6 +14,7 @@
 Premissas declaradas e pendentes do Fiscal no ADR 011. É módulo paralelo: cbs/reconcile.py (demo) não muda.
 """
 import hashlib
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import datetime
@@ -39,6 +42,7 @@ from cbs.rfb_feeds import PA_PATTERN
 ZERO = Decimal("0.00")
 METRICA_COMPARAVEL = "DEBITO_APURADO"
 NATUREZA_COMPARAVEL = "DEBITO"
+CHAVE_44 = re.compile(r"[0-9]{44}")  # sempre com fullmatch: `$` aceitaria uma quebra de linha no fim
 
 
 class Status(StrEnum):
@@ -84,7 +88,7 @@ Corte = Annotated[AwareDatetime, BeforeValidator(_corte)]
 Pa = Annotated[StrictStr, Field(pattern=PA_PATTERN)]
 Codigo = Annotated[StrictStr, Field(pattern=r"^[0-9A-Z_]{1,32}$")]
 Metrica = Annotated[StrictStr, Field(pattern=r"^[A-Z_]{1,64}$")]
-Chave = Annotated[StrictStr, Field(pattern=r"^[0-9]{44}$")]
+Chave = Annotated[StrictStr, Field(min_length=1, max_length=100)]
 Rotulo = Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
 ItemId = Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 Natureza = Literal["DEBITO", "CREDITO", "PAGAMENTO", "RECOLHIMENTO"]
@@ -287,6 +291,14 @@ def _partes(itens: list[Item]) -> list[Parte]:
     return [Parte(itemId=item.itemId, valor=_texto(item.valor)) for item in ordenados]
 
 
+def _motivo_nao_comparavel(identidade: Identidade) -> str | None:
+    if identidade.metrica != METRICA_COMPARAVEL:
+        return "METRICA_SEM_EQUIVALENCIA"
+    if identidade.natureza != NATUREZA_COMPARAVEL:
+        return "NATUREZA_SEM_EQUIVALENCIA"
+    return None if CHAVE_44.fullmatch(identidade.chave) else "CHAVE_FORA_DO_FORMATO_44"
+
+
 def _classificar(entrada: Entrada, chave: IdTuple, rfb: list[Item], sap: list[Item]) -> Resultado:
     manifesto = entrada.manifesto
     identidade = (rfb or sap)[0].identidade()
@@ -299,8 +311,8 @@ def _classificar(entrada: Entrada, chave: IdTuple, rfb: list[Item], sap: list[It
                          rfb=_opcional(valor_rfb), sap=_opcional(valor_sap), delta=_opcional(delta),
                          efeitoPonte=_opcional(efeito), composicao=composicao)
 
-    if identidade.metrica != METRICA_COMPARAVEL or identidade.natureza != NATUREZA_COMPARAVEL:
-        motivo = "METRICA_SEM_EQUIVALENCIA" if identidade.metrica != METRICA_COMPARAVEL else "NATUREZA_SEM_EQUIVALENCIA"
+    motivo = _motivo_nao_comparavel(identidade)
+    if motivo:
         unico_rfb = rfb[0].valor if len(rfb) == 1 else None
         unico_sap = sap[0].valor if len(sap) == 1 else None
         return linha(Status.NAO_COMPARAVEL, motivo=motivo, valor_rfb=unico_rfb, valor_sap=unico_sap)

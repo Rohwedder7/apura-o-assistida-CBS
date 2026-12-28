@@ -353,9 +353,7 @@ ERROR_MESSAGES: dict[str, str] = {
     # SPEC 04A-2b · detalhe de um resultado da conciliação.
     "RESULTADO_NAO_ENCONTRADO": "Resultado da conciliação não encontrado neste escopo.",
     # SPEC 04A-2b.1 · recusas da conciliação dos dados gravados (nada é gravado).
-    "CHAVE_NAO_COMPARAVEL": (
-        "Há documentos da Receita cuja chave não tem 44 dígitos. Eles não podem ser comparados com o SAP e a conciliação "
-        "não foi gravada."),
+    "CHAVE_NAO_COMPARAVEL": "Há registros da Receita sem a chave do documento. A conciliação não foi gravada.",
     "CONFLITO_VERSAO": (
         "A Receita informou valores diferentes para o mesmo documento no mesmo instante. A conciliação não foi gravada."),
     "LAYOUTS_SAP_MULTIPLOS": (

@@ -145,6 +145,11 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         SELECT count(*)::int AS "n" FROM pg_constraint
         WHERE conrelid = '"ReconciliationRun"'::regclass AND conname = 'ReconciliationRun_evidence_pair_check'`;
       if (par?.n !== 1) throw new Error("migration 202612270001 ausente");
+      // SPEC 04A-2b.5: chave fora de 44 dígitos só com a coluna maior e o CHECK de formato (migration 202612280001).
+      const [formato] = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS "n" FROM pg_constraint
+        WHERE conrelid = '"ReconciliationFinding"'::regclass AND conname = 'ReconciliationFinding_key_format_check'`;
+      if (formato?.n !== 1) throw new Error("migration 202612280001 ausente");
       // SPEC 06A: vínculos por raiz e trilha de acesso (migration 202612210001).
       await prisma.userCompanyAccess.findFirst({ select: { userId: true, baseCnpj: true, papel: true, grantedAt: true } });
       await prisma.accessAudit.findFirst({

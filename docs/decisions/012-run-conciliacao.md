@@ -60,7 +60,7 @@ Status: implementado com premissas provisórias. Nenhuma aprovação fiscal deco
 
 ### Recusas
 
-Todas respondem `422` sem gravar; nada é truncado nem descartado: `CORTE_NO_FUTURO`, `AMBIENTE_NAO_SUPORTADO`, `SEM_DADOS` (inclui raiz sem solicitação à Receita), `EVIDENCIA_TRUNCADA`, `LAYOUTS_SAP_MULTIPLOS`, `CONFLITO_VERSAO`, `ACIMA_DO_LIMITE` (mais de 5000 itens em um lado) e `CHAVE_NAO_COMPARAVEL` (com `quantidade`). Leitura que não bate com a evidência responde `503`, também sem gravar.
+Todas respondem `422` sem gravar; nada é truncado nem descartado: `CORTE_NO_FUTURO`, `AMBIENTE_NAO_SUPORTADO`, `SEM_DADOS` (inclui raiz sem solicitação à Receita), `EVIDENCIA_TRUNCADA`, `LAYOUTS_SAP_MULTIPLOS`, `CONFLITO_VERSAO`, `ACIMA_DO_LIMITE` (mais de 5000 itens em um lado) e `CHAVE_NAO_COMPARAVEL` (com `quantidade`; desde a 04A-2b.5, só para registro sem chave). Leitura que não bate com a evidência responde `503`, também sem gravar.
 
 A evidência traz no máximo 2000 versões da Receita por consulta. Por isso, do lado da Receita, o limite prático é `EVIDENCIA_TRUNCADA` acima de 2000 versões, antes dos 5000 itens.
 
@@ -84,6 +84,24 @@ A evidência traz no máximo 2000 versões da Receita por consulta. Por isso, do
 - O cursor é o base64url de `{v, e, b, p, a}` (versão, ambiente, raiz, PA e último run) e só vale nesse escopo. Adulterado, de outro escopo ou de run inexistente = `400 CURSOR_INVALID`. Parâmetro inválido = `422`; raiz real sem vínculo = `404`.
 - Na persistência, `GET /internal/v1/reconciliation-runs` usa keyset, sem `OFFSET`, e relê o cursor no escopo. Sem essa rota (versão anterior), a API responde `503`. Deploy: persistência, API e web; rollback na ordem inversa.
 - Sem migration nem índice novo. Medido em 2026-12-28, em PostgreSQL 17 local com 2000 runs no mesmo PA: cerca de 2 ms por página no banco. Se o volume crescer, o candidato é um índice em `(environment, baseCnpj, pa, createdAt DESC, id DESC)`.
+
+### Chave oficial fora de 44 dígitos (04A-2b.5)
+
+Decisões do usuário, que é o Fiscal, em 2026-12-28. O run segue `NAO_APROVADA`.
+
+- **D1.** O documento da Receita com chave de 1 a 100 caracteres fora de 44 dígitos vira grupo `NAO_COMPARAVEL`, motivo `CHAVE_FORA_DO_FORMATO_44`. Fica fora dos totais da comparação e aparece na linha, em `contagens.porStatus` e em `ponte.naoElegiveis`.
+- **D2.** Essa situação prevalece sobre `AMBIGUO` e sobre a origem diferente de 0. Com mais de um item no lado, o valor do lado é nulo e a composição lista todos.
+- **D3.** A chave é usada como veio, sem normalizar nem cortar espaços.
+- **D4.** Registro sem chave (nula) continua recusando o run inteiro com `422 CHAVE_NAO_COMPARAVEL`; `quantidade` conta só esses registros. É a única causa desse código a partir desta fatia.
+- **D5.** `regraVersao` continua `debito-apurado-gravado-v1`, com sentido ampliado: antes, a v1 recusava esses períodos. Nenhum run já gravado muda, porque nenhum tinha chave fora de 44, e o hash de entradas só com 44 dígitos está fixado em teste.
+- **D6.** A tela mostra o motivo e a premissa, mas não a ponte nem a soma dos valores fora da comparação.
+- **D7.** O rollback aborta se houver resultado com chave fora de 44 dígitos.
+
+O POST sintético segue exigindo 44 dígitos em `rfb`, `sap` e nos grupos de cobertura (`422 INVALID`). Na persistência, `coherentRun` aceita chave fora de 44 só em `DADOS_GRAVADOS` com `NAO_COMPARAVEL`; o CHECK do banco repete a situação, mas não vê o tipo do run.
+
+- **Migration `202612280001_conciliacao_chave_oficial`.** Amplia `ReconciliationFinding.chave` para 100 caracteres, tira o formato da chave de `ReconciliationFinding_identity_check` e cria `ReconciliationFinding_key_format_check`. Nenhuma linha muda. O `ALTER` trava a tabela enquanto confere os CHECKs: 0,26 s com 50 mil resultados, em PostgreSQL 17 local (2026-12-28). A readiness passa a exigir o CHECK novo.
+- **Rollback.** `apps/persistence/test/fixtures/rollback-0025.sql`, antes do `rollback-0024.sql`. Se abortar, não há volta sem perder o run: corrija para frente.
+- **Deploy:** persistência (com a migration), API e web; a volta é na ordem inversa. Versões misturadas: a API nova com a persistência antiga responde `503` para o período com chave fora de 44, sem gravar; a API antiga com a persistência nova recusa o período como antes, mas não lê um run que já tenha essa chave; a web antiga mostra "Motivo não reconhecido".
 
 ### Pendências
 

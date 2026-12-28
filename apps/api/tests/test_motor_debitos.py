@@ -62,6 +62,19 @@ def test_mesmo_hash_com_entrada_embaralhada():
         assert outro.model_dump() == base.model_dump()
 
 
+def test_hash_fixo_para_entrada_so_com_chaves_de_44_digitos():
+    """Escrito antes da 04A-2b.5: aceitar chave fora de 44 não pode mudar o hash de um run já gravado."""
+    assert executar(entrada()).hash == "beacb1a03cd2c7bd8eaf8c0c36f9eb194da023b9c5b395d293d14f664ac3d574"
+    dados = entrada()
+    dados["manifesto"]["agregacao"] = {}
+    dados["cobertura"]["sap"]["comprovada"] = False
+    dados["rfb"].append({**dados["rfb"][0], "itemId": "rfb-A-9", "origem": "20", "valor": "7.00"})
+    resultado = executar(dados)
+    assert {linha.status for linha in resultado.resultados} == {
+        Status.AMBIGUO, Status.DIVERGENTE, Status.COBERTURA_PENDENTE, Status.CONCILIADO}
+    assert resultado.hash == "ded871b12e3446a94b780f4365b61fe45afb9035f68dabecf20296cc08e6c465"
+
+
 def test_tolerancia_injetada_classifica_dentro_da_tolerancia():
     dados = entrada()
     dados["manifesto"]["tolerancia"] = "0.10"
@@ -231,13 +244,65 @@ def test_corte_com_outro_fuso_normaliza_para_utc():
 
 @pytest.mark.parametrize(
     ("campo", "valor"),
-    [("chave", "123"), ("chave", 3527010012345600010055001), ("itemId", ""), ("pa", "2027-13"), ("natureza", "DEB")],
+    [("chave", ""), ("chave", "1" * 101), ("chave", 3527010012345600010055001), ("itemId", ""), ("pa", "2027-13"), ("natureza", "DEB")],
 )
 def test_identidade_invalida_e_rejeitada(campo, valor):
     dados = entrada()
     dados["rfb"][0][campo] = valor
     with pytest.raises(ValidationError):
         executar(dados)
+
+
+# ---- SPEC 04A-2b.5 · chave da Receita fora de 44 dígitos ----
+
+CHAVES_FORA = ["1", "1" * 43, "1" * 45, "1" * 100, "NFE 0001 ", "é-ção-\U0001f9fe", "1" * 20 + "\n" + "1" * 23,
+               "1" * 44 + "\n", "\u0661" * 44]
+
+
+def fora(chave, *partes, **campos):
+    return [{**item("A", item_id, valor), "chave": chave, **campos} for item_id, valor in partes]
+
+
+@pytest.mark.parametrize("chave", CHAVES_FORA)
+def test_chave_fora_de_44_digitos_nao_e_comparavel_e_mantem_o_valor(chave):
+    dados = entrada()
+    dados["rfb"] += fora(chave, ("rfb-fora", "7.00"))
+    base, resultado = executar(entrada()), executar(dados)
+    [linha] = [linha for linha in resultado.resultados if linha.identidade.chave == chave]
+    assert (linha.status, linha.motivo, linha.ladoObservado) == (
+        Status.NAO_COMPARAVEL, "CHAVE_FORA_DO_FORMATO_44", None)
+    assert (linha.rfb, linha.sap, linha.delta, linha.efeitoPonte) == ("7.00", None, None, None)
+    assert resultado.contagens.porStatus["NAO_COMPARAVEL"] == 1 and resultado.contagens.grupos == 6
+    [bloco] = resultado.ponte.naoElegiveis
+    assert (bloco.status, bloco.grupos, bloco.itensRfb, bloco.somaItensRfb) == (Status.NAO_COMPARAVEL, 1, 1, "7.00")
+    # Fora dos totais da comparação; os demais grupos ficam iguais.
+    assert resultado.ponte.model_dump(exclude={"naoElegiveis"}) == base.ponte.model_dump(exclude={"naoElegiveis"})
+    assert [linha for linha in resultado.resultados if linha.identidade.chave != chave] == base.resultados
+
+
+def test_chave_fora_de_44_prevalece_sobre_ambiguo_e_lista_todos_os_itens():
+    dados = entrada()
+    dados["rfb"] += fora("CURTA", ("rfb-1", "7.00"), ("rfb-2", "3.00"))
+    dados["sap"] += fora("CURTA", ("sap-1", "5.00"))
+    [linha] = [linha for linha in executar(dados).resultados if linha.identidade.chave == "CURTA"]
+    assert (linha.status, linha.motivo) == (Status.NAO_COMPARAVEL, "CHAVE_FORA_DO_FORMATO_44")
+    assert (linha.rfb, linha.sap, linha.delta) == (None, "5.00", None)
+    assert [parte.valor for parte in linha.composicao.rfb] == ["7.00", "3.00"]
+
+
+def test_chave_fora_de_44_prevalece_sobre_origem_diferente_de_zero_e_cobertura():
+    dados = entrada()
+    dados["rfb"] += fora("CURTA", ("rfb-1", "7.00")) + fora("CURTA", ("rfb-2", "3.00"), origem="20")
+    linhas = [linha for linha in executar(dados).resultados if linha.identidade.chave == "CURTA"]
+    assert [(linha.identidade.origem, linha.motivo) for linha in linhas] == [
+        ("0", "CHAVE_FORA_DO_FORMATO_44"), ("20", "CHAVE_FORA_DO_FORMATO_44")]
+
+
+def test_metrica_sem_equivalencia_mantem_o_proprio_motivo_com_chave_fora_de_44():
+    dados = entrada()
+    dados["rfb"] += fora("CURTA", ("rfb-1", "7.00"), metrica="DEBITO_SALDO")
+    [linha] = [linha for linha in executar(dados).resultados if linha.identidade.chave == "CURTA"]
+    assert linha.motivo == "METRICA_SEM_EQUIVALENCIA"
 
 
 def test_item_fora_do_pa_do_escopo_e_rejeitado():

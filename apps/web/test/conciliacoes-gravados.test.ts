@@ -168,6 +168,18 @@ test("A5 detalhe: rastreabilidade e pendências seguem o tipo do run", async () 
   assert.deepEqual(extra.linhasSap, composicao.sap);
 });
 
+test("04A-2b.5 chave fora de 44 dígitos: motivo em palavras, chave como veio, valor e origem no detalhe", async () => {
+  const fora = {
+    ...detalhe, status: "NAO_COMPARAVEL", motivo: "CHAVE_FORA_DO_FORMATO_44", sap: null, delta: null, efeitoPonte: null,
+    identidade: { ...identidade, chave: "SINTETICA-NFE-0001" }, linhasSap: [],
+  };
+  const aberto = await view(fora);
+  assert.equal(aberto.motivo, "Chave da Receita fora do formato de 44 dígitos");
+  assert.deepEqual([aberto.chave, aberto.status, aberto.rfb, aberto.sap],
+    ["SINTETICA-NFE-0001", { label: "Não comparável" }, detalhe.rfb, null]);
+  assert.equal(aberto.linhasRfb.length, 1);
+});
+
 test("A5 cabeçalho do run gravado: textos aprovados e nenhum texto sintético", () => {
   const header = runs.runHeader(RUN, stateWith(pagina));
   assert.equal(header.titulo, "Execução sobre dados gravados");
@@ -177,7 +189,9 @@ test("A5 cabeçalho do run gravado: textos aprovados e nenhum texto sintético",
   assert.equal(header.aviso?.destaque, "Premissas provisórias, não aprovadas.");
   assert.equal(header.aviso?.texto, "Só o débito apurado é comparado. O modelo do SAP vem das posições 21 e 22 da chave, e a origem do SAP é "
     + "considerada 0. Duas ou mais linhas do SAP para o mesmo documento não são somadas: o grupo fica Ambíguo. Tolerância de R$ 0,00. "
-    + "A cobertura do SAP nunca é considerada completa; por isso, documento presente em um só lado fica em Cobertura pendente.");
+    + "A cobertura do SAP nunca é considerada completa; por isso, documento presente em um só lado fica em Cobertura pendente. "
+    + "Documento com chave fora do formato de 44 dígitos não é comparado: fica Não comparável, fora dos totais da comparação, "
+    + "com o valor registrado no grupo.");
   const evidencia = runs.evidenciaView(pagina as unknown as PaginaResultados);
   assert.deepEqual(evidencia, { tipo: "Dados gravados", cobertura: "Derivada dos dados gravados", corte: "14/09/2026, 22:30:00 (horário de Brasília)" });
   assert.doesNotMatch(JSON.stringify([header, evidencia]), /sint[ée]tic|injetad/i);

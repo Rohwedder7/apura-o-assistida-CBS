@@ -56,6 +56,7 @@ from cbs.coverage import iso_z
 from cbs.envelope import correlation_of, error_response
 from cbs.jobs import CanonicalError, canonical_json
 from cbs.motor_debitos import (
+    CHAVE_44,
     Composicao,
     Contagens,
     Entrada,
@@ -96,6 +97,15 @@ class ConciliacaoIn(Entrada):
     def _limite_cobertura(self) -> "ConciliacaoIn":
         if max(len(self.cobertura.rfb.grupos), len(self.cobertura.sap.grupos)) > MAX_ITEMS_PER_SIDE:
             raise ValueError("Cobertura com grupos acima do limite")
+        return self
+
+    @model_validator(mode="after")
+    def _chaves_de_44_digitos(self) -> "ConciliacaoIn":
+        """O motor aceita chave de 1 a 100 caracteres (04A-2b.5) só para os dados gravados; aqui são 44 dígitos."""
+        grupos = [*self.cobertura.rfb.grupos, *self.cobertura.sap.grupos]
+        identidades = [*self.rfb, *self.sap, *(grupo.identidade for grupo in grupos)]
+        if not all(CHAVE_44.fullmatch(identidade.chave) for identidade in identidades):
+            raise ValueError("Chave precisa ter 44 dígitos")
         return self
 
 

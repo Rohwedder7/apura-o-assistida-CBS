@@ -556,7 +556,8 @@ model ReconciliationFinding {
   natureza      String            @db.VarChar(16)
   modelo        String            @db.VarChar(32)
   origem        String            @db.VarChar(32)
-  chave         String            @db.VarChar(44)
+  /// Como veio, de 1 a 100 caracteres. Fora de 44 dígitos, só NAO_COMPARAVEL (CHECK da migration 202612280001).
+  chave         String            @db.VarChar(100)
   metrica       String            @db.VarChar(64)
   status        String            @db.VarChar(24)
   motivo        String?           @db.VarChar(64)

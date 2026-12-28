@@ -97,6 +97,7 @@ describe("POST /internal/v1/reconciliation-runs recusa sem tocar o banco", () =>
     "valor com vírgula": (b) => { b.findings[0].sap = "100,00"; },
     "chave numérica": (b) => { b.findings[0].chave = 35270100123456000100550010000000011000000010; },
     "chave curta": (b) => { b.findings[0].chave = "123"; },
+    "chave vazia": (b) => { b.findings[0].chave = ""; },
     "CNPJ numérico": (b) => { b.baseCnpj = 123456; },
     "corte sem fuso": (b) => { b.corte = "2027-02-10T12:00:00"; },
     "tolerância negativa": (b) => { b.tolerancia = "-0.10"; },
@@ -222,6 +223,33 @@ describe("run de dados gravados: coerência", () => {
       assertInvalid(await post(b));
     });
   }
+});
+
+// SPEC 04A-2b.5 · chave da Receita fora de 44 dígitos: só em dados gravados e só NAO_COMPARAVEL.
+describe("chave fora de 44 dígitos: coerência", () => {
+  const FORA = { curta: "SINTETICA-NFE-0001", 43: "1".repeat(43), 45: "1".repeat(45), 100: "1".repeat(100),
+    "44 e quebra de linha": `${"1".repeat(44)}\n`, "44 dígitos não ASCII": "\u0661".repeat(44) };
+  const com = (chave, status, run = gravado()) => {
+    Object.assign(run.findings[0], { chave, status });
+    return run;
+  };
+
+  for (const [name, chave] of Object.entries(FORA)) {
+    test(`${name}: NAO_COMPARAVEL em dados gravados é coerente; outra situação ou run sintético = 400`, async () => {
+      assert.equal(coherentRun(com(chave, "NAO_COMPARAVEL")), true);
+      for (const recusado of [com(chave, "CONCILIADO"), com(chave, "COBERTURA_PENDENTE"),
+        com(chave, "NAO_COMPARAVEL", body())]) {
+        assert.equal(coherentRun(recusado), false);
+        assertInvalid(await post(recusado));
+      }
+    });
+  }
+
+  test("o tamanho é contado em caracteres, como no banco: 101 emojis = 400", async () => {
+    // 100 emojis (200 unidades UTF-16) são aceitos: prova em reconciliation.db.test.mjs.
+    assertInvalid(await post(com("\u{1f9fe}".repeat(101), "NAO_COMPARAVEL")));
+    assertInvalid(await post(com("", "NAO_COMPARAVEL")));
+  });
 });
 
 describe("detalhe com ponteiro resolvido na leitura", () => {
@@ -385,10 +413,14 @@ describe("prontidão exige a migration dos dados gravados", () => {
   };
 
   test("todos os CHECKs presentes = 200", async () => {
-    assert.deepEqual(await ready(2, 1, 1), [200, { status: "ready" }, 0]);
+    assert.deepEqual(await ready(2, 1, 1, 1), [200, { status: "ready" }, 0]);
   });
 
   test("CHECK de par ausente = 503, sem dizer o motivo", async () => {
     assert.deepEqual(await ready(2, 1, 0), [503, { status: "unavailable" }, 0]);
+  });
+
+  test("CHECK do formato da chave ausente = 503 (migration 202612280001)", async () => {
+    assert.deepEqual(await ready(2, 1, 1, 0), [503, { status: "unavailable" }, 0]);
   });
 });

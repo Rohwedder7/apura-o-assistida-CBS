@@ -21,6 +21,9 @@ import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody 
  *
  * SPEC 04A-2b.4: GET /internal/v1/reconciliation-runs lista os runs de ambiente + raiz + PA, do mais recente para o mais
  * antigo, só com campos de resumo. O cursor é o id do último run e é relido no mesmo escopo (404 CURSOR_NOT_FOUND).
+ *
+ * SPEC 04A-2b.5: a chave tem de 1 a 100 caracteres, gravada como veio; fora de 44 dígitos, só em run DADOS_GRAVADOS e só
+ * com NAO_COMPARAVEL.
  */
 export const RECONCILIATION_LOCK = 727007;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
@@ -34,6 +37,7 @@ export const FINDING_STATUSES = [
   "NAO_COMPARAVEL",
 ] as const;
 const AGGREGATION_RULE = "N1_ITENS_DISTINTOS";
+const KEY_44 = /^[0-9]{44}$/;
 const METRIC = /^[A-Z_]{1,64}$/;
 const PERSISTED_KIND = "DADOS_GRAVADOS";
 const UUID_TEXT = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -71,7 +75,8 @@ const finding = {
     natureza: { type: "string", enum: ["DEBITO", "CREDITO", "PAGAMENTO", "RECOLHIMENTO"] },
     modelo: { type: "string", pattern: "^[0-9A-Z_]{1,32}$" },
     origem: { type: "string", pattern: "^[0-9A-Z_]{1,32}$" },
-    chave: { type: "string", pattern: "^[0-9]{44}$" },
+    // Contrato oficial, em caracteres (o ajv conta como o char_length do banco). Formato conferido em coherentKey.
+    chave: { type: "string", minLength: 1, maxLength: 100 },
     metrica: { type: "string", pattern: METRIC.source },
     status,
     motivo: { type: ["string", "null"], pattern: "^[A-Z0-9_]{1,64}$" },
@@ -204,6 +209,10 @@ function coherentEvidence(body: RunIn): boolean {
     && composicao.sap.every((p) => sapItem(p.itemId) !== null));
 }
 
+/** Chave fora de 44 dígitos: o CHECK da migration 202612280001 repete a situação; o tipo do run, só aqui. */
+const coherentKey = (body: RunIn, item: FindingIn): boolean => KEY_44.test(item.chave)
+  || (body.evidenceKind === PERSISTED_KIND && item.status === "NAO_COMPARAVEL");
+
 /**
  * Coerência mecânica que o JSON Schema não expressa (violação = 400 INVALID). Não recalcula status, delta, ponte
  * nem hash: só confere que o run é internamente consistente e completo.
@@ -219,7 +228,7 @@ export function coherentRun(body: RunIn): boolean {
   if (rules.length > 64 || !rules.every(([metric, rule]) => METRIC.test(metric) && rule === AGGREGATION_RULE)) {
     return false;
   }
-  return body.findings.every((item, index) => item.ordinal === index + 1 && item.pa === body.pa
+  return body.findings.every((item, index) => item.ordinal === index + 1 && item.pa === body.pa && coherentKey(body, item)
     && (item.delta === null || (item.rfb !== null && item.sap !== null)));
 }
 

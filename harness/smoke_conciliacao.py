@@ -9,8 +9,9 @@ Imprime só status, tamanhos e tempos; nunca o corpo. Só aceita origem de loopb
 
 --dados-gravados roda, no lugar desses passos, o cenário da SPEC 04A-2b.1: débitos do simulador da Receita e um CSV SAP
 sintético, gravados pelas rotas reais, conciliados por POST /api/v1/conciliacoes/dados-gravados, com o detalhe até a
-linha de origem. É opcional porque gasta 1 das 2 aberturas diárias de DEBITOS do simulador, que o smoke_rfb.py usa. Só
-em projeto Compose descartável e novo: o cenário supõe a raiz sem lote SAP.
+linha de origem. Depois, na raiz 99900001 do simulador, a chave da Receita fora de 44 dígitos (SPEC 04A-2b.5). É opcional
+porque gasta as 2 aberturas diárias de DEBITOS do simulador, que o smoke_rfb.py usa. Só em projeto Compose descartável e
+novo: o cenário supõe a raiz sem lote SAP.
 """
 import argparse
 import http.client
@@ -33,6 +34,9 @@ FORBIDDEN_KEYS = {"rawRef", "arquivo", "opcoes", "nomeArquivo", "manifestSha256"
 LIST_KEYS = {"runId", "evidenciaTipo", "corte", "criadoEm", "totalGrupos", "contagens"}
 LIMIT_BYTES = 10 * 1024 * 1024
 PA_GRAVADO = "2026-08"  # competência dos débitos que o simulador serve
+# Raiz do simulador cujo débito vem com chave fora de 44 dígitos, nas origens 0 e 20.
+SCOPE_FORA = {"environment": "demo", "baseCnpj": "99900001"}
+PA_FORA, CHAVE_FORA = "2026-11", "SIMULADA-NFE-DEBITO-0001"
 PRAZO_JOB = 600
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -197,10 +201,10 @@ def conferir_lista(client: Client, pa: str, esperados: dict[str, str]) -> None:
     print(f"lista de execuções: 200, {len(vistos)} lidas; outra raiz vazia")
 
 
-def esperar(client: Client, path: str, pronto) -> dict:
+def esperar(client: Client, path: str, pronto, escopo: dict = SCOPE) -> dict:
     prazo = time.monotonic() + PRAZO_JOB
     while time.monotonic() < prazo:
-        status, body, _ = client.call("GET", path, params=SCOPE)
+        status, body, _ = client.call("GET", path, params=escopo)
         check(status == 200, f"espera: {status}")
         if pronto(body):
             return body
@@ -213,12 +217,12 @@ def chave_nfe(sufixo: str) -> str:
     return f"352701{BASE_CNPJ}00010055001000000{sufixo}"
 
 
-def gravar_receita(client: Client) -> None:
-    status, body, _ = client.call("POST", "/api/v1/sincronizacoes", {**SCOPE, "feed": "DEBITOS"},
+def gravar_receita(client: Client, escopo: dict = SCOPE) -> None:
+    status, body, _ = client.call("POST", "/api/v1/sincronizacoes", {**escopo, "feed": "DEBITOS"},
                                   headers={"Idempotency-Key": f"smoke-gravados-{uuid.uuid4()}"})
     check(status == 202, f"solicitação à Receita simulada: {status}")
     final = esperar(client, f"/api/v1/sincronizacoes/{body['jobId']}",
-                    lambda b: b["job"]["state"] in ("SUCCEEDED", "FAILED"))
+                    lambda b: b["job"]["state"] in ("SUCCEEDED", "FAILED"), escopo)
     check(final["job"]["state"] == "SUCCEEDED", "job da Receita simulada")
 
 
@@ -311,6 +315,36 @@ def run_gravados(base: str) -> None:
     status, body, _ = client.call("POST", rota, futuro)
     check(status == 422 and body["code"] == "CORTE_NO_FUTURO", f"corte no futuro: {status}")
     print(f"corte no futuro: {status}")
+    conferir_chave_fora(client, rota)
+
+
+def conferir_chave_fora(client: Client, rota: str) -> None:
+    """SPEC 04A-2b.5: chave da Receita fora de 44 dígitos vira grupo NAO_COMPARAVEL, com valor e linha de origem."""
+    gravar_receita(client, SCOPE_FORA)
+    time.sleep(2)
+    pedido = {**SCOPE_FORA, "pa": PA_FORA, "corte": iso(agora(client))}
+    status, criado, _ = client.call("POST", rota, pedido)
+    check(status == 201, f"POST com chave fora de 44: {status} {(criado or {}).get('code')}")
+    ponte = criado["ponte"]
+    check(criado["contagens"]["porStatus"]["NAO_COMPARAVEL"] == criado["totalGrupos"] == 2, "contagem não comparável")
+    check((ponte["totalRfb"], ponte["fecha"]) == ("0.00", True), "totais da comparação")
+    check([(b["status"], b["grupos"], b["somaItensRfb"]) for b in ponte["naoElegiveis"]]
+          == [("NAO_COMPARAVEL", 2, "1234.56")], "valor fora da comparação")
+    status, de_novo, _ = client.call("POST", rota, pedido)
+    check(status == 200 and de_novo["runId"] == criado["runId"], f"repetição com chave fora de 44: {status}")
+    status, pagina, _ = client.call("GET", f"/api/v1/conciliacoes/{criado['runId']}/resultados",
+                                    params={**SCOPE_FORA, "limit": 500})
+    check(status == 200, f"lista com chave fora de 44: {status}")
+    vistos = {(i["identidade"]["chave"], i["identidade"]["origem"], i["motivo"], i["rfb"]) for i in pagina["itens"]}
+    check(vistos == {(CHAVE_FORA, "0", "CHAVE_FORA_DO_FORMATO_44", "1234.56"),
+                     (CHAVE_FORA, "20", "CHAVE_FORA_DO_FORMATO_44", "0.00")}, "grupos com chave fora de 44")
+    alvo = f"/api/v1/resultados/{pagina['itens'][0]['id']}"
+    status, detalhe, _ = client.call("GET", alvo, params=SCOPE_FORA)
+    check(status == 200 and (detalhe["linhasRfb"][0]["sourcePointer"] or "").startswith("/"),
+          f"ponteiro da chave fora de 44: {status}")
+    status, _, _ = client.call("GET", alvo, params=SCOPE)
+    check(status == 404, f"chave fora de 44 em outra raiz: {status}")
+    print("chave fora de 44 dígitos: 201, 2 grupos não comparáveis, valor fora dos totais e ponteiro resolvido")
 
 
 def run(base: str) -> None:

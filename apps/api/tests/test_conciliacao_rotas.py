@@ -354,6 +354,24 @@ def test_invalid_body_is_422_without_echo_and_nothing_sent(client, store, mutate
     assert store.sent == []
 
 
+CHAVES_FORA = {"43": "1" * 43, "45": "1" * 45, "44-e-quebra": "1" * 44 + "\n", "texto": "SINTETICA-NFE-0001"}
+
+
+@pytest.mark.parametrize("fora", CHAVES_FORA.values(), ids=CHAVES_FORA)
+@pytest.mark.parametrize("lugar", ["rfb", "sap", "cobertura.rfb", "cobertura.sap"])
+def test_post_sintetico_segue_exigindo_chave_de_44_digitos(client, store, lugar, fora):
+    """SPEC 04A-2b.5: só o run de dados gravados aceita chave fora de 44; o contrato sintético não mudou."""
+    data = body()
+    if lugar in ("rfb", "sap"):
+        data[lugar][0]["chave"] = fora
+    else:
+        identidade = {**fx.identidade("A"), "chave": fora}
+        data["cobertura"][lugar.split(".")[1]]["grupos"] = [{"identidade": identidade, "comprovada": True}]
+    response = post(client, data)
+    assert_error(response, 422, "INVALID")
+    assert fora.strip() not in response.text and store.sent == []
+
+
 def test_requires_session(store):
     response = Client().call("POST", URL, json=body())
     assert_error(response, 401, "UNAUTHENTICATED")

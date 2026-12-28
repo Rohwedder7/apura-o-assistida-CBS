@@ -149,7 +149,7 @@ const POR_CODIGO: Record<string, (error: ApiError) => Texto> = {
   }),
   CHAVE_NAO_COMPARAVEL: ({ message, quantidade }) => ({
     titulo: "Chaves que não podem ser comparadas",
-    texto: quantidade === undefined ? message : `${message} Documentos com chave fora do padrão: ${quantidade}.`,
+    texto: quantidade === undefined ? message : `${message} Registros sem chave: ${quantidade}.`,
   }),
   CONFLITO_VERSAO: ({ message }) => ({
     titulo: "Versões em conflito na Receita", texto: `${message} Um corte anterior ao conflito pode ser conciliado.`,

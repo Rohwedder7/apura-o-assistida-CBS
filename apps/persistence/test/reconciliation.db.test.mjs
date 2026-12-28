@@ -501,6 +501,27 @@ describe("ponteiro do run de dados gravados", () => {
     assert.deepEqual([theirs.ponteiros.rfb.length, theirs.ponteiros.sap.length], [1, 1]);
   });
 
+  test("chave fora de 44 dígitos: o ponteiro da Receita resolve só na raiz e no documento do resultado", async () => {
+    const mine = freshBase();
+    const other = freshBase();
+    const CURTA = "SINTETICA NFE\n0001";
+    const myFact = await rfbFact(mine, CURTA, "1.00");
+    const otherFact = await rfbFact(other, CURTA, "1.00");
+    const curta = (baseCnpj, factId, chave = CURTA) => {
+      const body = savedRun(baseCnpj, [`rfb:${factId}`], []);
+      Object.assign(body.findings[0], { chave, status: "NAO_COMPARAVEL", sap: null, delta: null, efeitoPonte: null });
+      Object.assign(body, { runKeySha256: sha(randomUUID()) });
+      return body;
+    };
+    const good = await firstDetail(curta(mine, myFact.id));
+    assert.deepEqual([good.chave, good.ponteiros], [CURTA, {
+      rfb: [{ itemId: `rfb:${myFact.id}`, batchId: myFact.batchId, ordinal: 1, sourcePointer: POINTER }], sap: [] }]);
+    assert.equal((await detail(good.id, { environment: "demo", baseCnpj: other })).statusCode, 404);
+    assert.deepEqual((await firstDetail(curta(mine, otherFact.id))).ponteiros.rfb, [], "fato de outra raiz");
+    // Sem normalizar: a mesma chave sem a quebra de linha é outro documento.
+    assert.deepEqual((await firstDetail(curta(mine, myFact.id, CURTA.replace("\n", " ")))).ponteiros.rfb, []);
+  });
+
   test("run gravado é idempotente; run sintético segue sem ponteiros", async () => {
     const body = savedRun(freshBase(), [`rfb:${randomUUID()}`], [`sap:${randomUUID()}:1`]);
     const first = await post(body);
@@ -510,6 +531,53 @@ describe("ponteiro do run de dados gravados", () => {
     const run = (await post(plain)).json();
     const [item] = await allFindings(run.id, plain, 10);
     assert.ok(!Object.hasOwn((await detail(item.id, plain)).json(), "ponteiros"));
+  });
+});
+
+// SPEC 04A-2b.5 · chave da Receita fora de 44 dígitos, gravada como veio.
+describe("chave fora de 44 dígitos", () => {
+  /** Run de dados gravados só com NAO_COMPARAVEL, um por chave. */
+  const semComparacao = (chaves) => {
+    const body = syntheticRun(chaves.length, { evidenceKind: "DADOS_GRAVADOS", coverageOrigin: "DERIVADA",
+      itemCounts: { rfb: chaves.length, sap: 0 } });
+    Object.assign(body.contagens, { pares: 0, conciliados: 0 });
+    Object.assign(body.contagens.porStatus, { CONCILIADO: 0, NAO_COMPARAVEL: chaves.length });
+    body.findings.forEach((item, index) => Object.assign(item, { chave: chaves[index], status: "NAO_COMPARAVEL",
+      motivo: "CHAVE_FORA_DO_FORMATO_44", sap: null, delta: null, efeitoPonte: null,
+      composicao: { rfb: [{ itemId: `rfb:${randomUUID()}`, valor: "1.00" }], sap: [] } }));
+    return body;
+  };
+
+  test("espaço, Unicode, quebra de linha e 100 emojis voltam idênticos; repetir = 200", async () => {
+    const chaves = ["1", "1".repeat(43), "1".repeat(45), " NFE 0002 ", "é-ção", `${"1".repeat(44)}\n`, "\u{1f9fe}".repeat(100)];
+    const body = semComparacao(chaves);
+    const response = await post(body);
+    assert.equal(response.statusCode, 201, response.body);
+    const items = await allFindings(response.json().id, body, 3);
+    assert.deepEqual(items.map((item) => item.chave), chaves);
+    assert.ok(items.every((item) => item.rfb === "1.00" && item.sap === null && item.motivo === "CHAVE_FORA_DO_FORMATO_44"));
+    const again = await post(structuredClone(body));
+    assert.deepEqual([again.statusCode, again.json().id], [200, response.json().id]);
+  });
+
+  test("2000 resultados com chave de 100 caracteres (teto de versões da Receita) em uma gravação", async () => {
+    const body = semComparacao(Array.from({ length: 2000 }, (_, index) => String(index).padStart(100, "K")));
+    const response = await post(body);
+    assert.equal(response.statusCode, 201, response.body);
+    const items = await allFindings(response.json().id, body, 500);
+    assert.deepEqual([items.length, items.at(-1).chave.length], [2000, 100]);
+  });
+
+  test("outra situação ou run sintético = 400 e nada é gravado", async () => {
+    const outra = semComparacao(["CURTA"]);
+    outra.findings[0].status = "COBERTURA_PENDENTE";
+    const sintetico = { ...semComparacao(["CURTA"]), evidenceKind: "SINTETICA_SOFTWARE", coverageOrigin: "INJETADA" };
+    for (const body of [outra, sintetico]) {
+      const response = await post(body);
+      assert.equal(response.statusCode, 400, response.body);
+      assert.ok(!response.body.includes("CURTA"));
+      assert.deepEqual(await counts(body.baseCnpj), { runs: 0, findings: 0 });
+    }
   });
 });
 
@@ -648,13 +716,13 @@ describe("guardas do banco", () => {
   };
   const insertFinding = (runId, ordinal, overrides = {}) => {
     const value = { pa: "2027-01", status: "CONCILIADO", chave: "1".padStart(44, "0"), rfb: "1.00", sap: "1.00",
-      delta: "0.00", ...overrides };
+      delta: "0.00", metrica: "DEBITO_APURADO", ...overrides };
     return {
       sql: `INSERT INTO "ReconciliationFinding" ("id", "runId", "ordinal", "pa", "natureza", "modelo", "origem", "chave",
         "metrica", "status", "rfb", "sap", "delta", "composicao")
-        VALUES (gen_random_uuid(), $1::uuid, $2, $3, 'DEBITO', '55', '0', $4, 'DEBITO_APURADO', $5, $6, $7, $8,
+        VALUES (gen_random_uuid(), $1::uuid, $2, $3, 'DEBITO', '55', '0', $4, $9, $5, $6, $7, $8,
         '{"rfb":[],"sap":[]}'::jsonb)`,
-      params: [runId, ordinal, value.pa, value.chave, value.status, value.rfb, value.sap, value.delta],
+      params: [runId, ordinal, value.pa, value.chave, value.status, value.rfb, value.sap, value.delta, value.metrica],
     };
   };
 
@@ -746,9 +814,14 @@ describe("guardas do banco", () => {
       }
       const valid = id(99);
       assert.equal(await attempt(insertRun(valid)), null);
+      const SEM_SAP = { sap: null, delta: null };
       const findingCases = [
         [{ status: "OK" }, "ReconciliationFinding_status_check"],
-        [{ chave: "A".repeat(44) }, "ReconciliationFinding_identity_check"],
+        [{ chave: "A".repeat(44) }, "ReconciliationFinding_key_format_check"],
+        [{ chave: `${"1".repeat(44)}\n` }, "ReconciliationFinding_key_format_check"],
+        [{ ...SEM_SAP, chave: "CURTA", status: "COBERTURA_PENDENTE" }, "ReconciliationFinding_key_format_check"],
+        [{ ...SEM_SAP, chave: "", status: "NAO_COMPARAVEL" }, "ReconciliationFinding_key_format_check"],
+        [{ metrica: "debito" }, "ReconciliationFinding_identity_check"],
         [{ rfb: null, delta: "0.00" }, "ReconciliationFinding_delta_check"],
         [{ delta: "0.01" }, "ReconciliationFinding_delta_check"],
       ];
@@ -757,6 +830,8 @@ describe("guardas do banco", () => {
         assert.equal(error?.code, "23514", constraint);
         assert.equal(error.constraint, constraint);
       }
+      // O CHECK não vê o tipo do run: num run sintético, quem recusa a chave fora de 44 é só o coherentRun.
+      assert.equal(await attempt(insertFinding(valid, 1, { ...SEM_SAP, chave: "CURTA", status: "NAO_COMPARAVEL" })), null);
       const duplicate = insertRun(id(98));
       duplicate.params[2] = "94999999";
       assert.equal(await attempt(duplicate), null);

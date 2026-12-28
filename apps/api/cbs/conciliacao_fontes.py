@@ -9,9 +9,10 @@ Premissas provisórias, sem aprovação do Fiscal (NAO_APROVADA):
 - só DEBITO_APURADO dos dois lados; as demais métricas ficam fora da comparação;
 - modelo SAP = posições 21 e 22 da chave; modelo da Receita = `documento`; origem SAP = "0". Origem da Receita
   diferente de 0 forma grupo próprio e fica COBERTURA_PENDENTE (diverge do ADR 014 D4);
-- N:1 desligada, tolerância 0,00 e lado comprovado só com situação COMPLETA (o SAP nunca é).
+- N:1 desligada, tolerância 0,00 e lado comprovado só com situação COMPLETA (o SAP nunca é);
+- chave da Receita fora de 44 dígitos segue como veio e o motor a deixa NAO_COMPARAVEL, qualquer que seja a origem
+  (04A-2b.5). Só registro sem chave recusa o run inteiro.
 """
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -31,7 +32,6 @@ REGRA_VERSAO = "debito-apurado-gravado-v1"
 SEM_LOTE_SAP = "SEM_LOTE_SAP"
 ORIGEM_NORMAL = "0"
 PAGINA = 500
-CHAVE = re.compile(r"[0-9]{44}")
 
 
 class DadosGravadosIn(BaseModel):
@@ -143,9 +143,9 @@ async def ler(store: Persistence, escopo: DadosGravadosIn) -> Leitura:
     cadeia = effective_sap_chain(evidencia.sap.lots)
     _conferir(evidencia, visao, cadeia)
     rfb = await _fatos_rfb(store, escopo, visao)
-    fora = sum(1 for fato in rfb if not CHAVE.fullmatch(fato.documentKey or ""))
-    if fora:
-        raise Recusa("CHAVE_NAO_COMPARAVEL", fora)
+    sem_chave = sum(1 for fato in rfb if fato.documentKey is None)
+    if sem_chave:
+        raise Recusa("CHAVE_NAO_COMPARAVEL", sem_chave)
     sap = [(lote.id, fato) for lote in cadeia for fato in await _fatos_sap(store, escopo, lote)]
     cobertura = assess(evidencia)
     return Leitura(
