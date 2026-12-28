@@ -233,17 +233,17 @@ test("modo e filiais começam sem escolha, e o texto diz o que cada um faz de ve
   assert.match(tela, /useState<Escolha>\(\{ modo: "", filiais: "" \}\)/);
   assert.match(tela, /todas as filiais, Saídas e Entradas/i);
   assert.match(tela, /ConfirmRootDialog/);
-  assert.match(tela, /ainda não concilia/i);
+  assert.match(tela, /não concilia sozinho/i);
   assert.match(tela, /dados fictícios/i);
   assert.doesNotMatch(tela, /sumDecimals|parseCents|#[0-9a-fA-F]{6}\b|border-dashed/);
 });
 
-test("a tela avisa sobre dados fictícios e que gravar o lote ainda não concilia", () => {
+test("a tela avisa sobre dados fictícios e que gravar o lote não concilia sozinho", () => {
   const page = ["index", "envio", "previa"].map((nome) => read(`../src/pages/imports/${nome}.tsx`)).join("\n");
   assert.match(page, /só arquivos com dados fictícios/i);
   assert.doesNotMatch(page, /ainda não está disponível/i);
   assert.match(page, /type="file"/);
   assert.match(page, /\/configuracoes\/empresas/);
   assert.doesNotMatch(page, /#[0-9a-fA-F]{6}\b|border-dashed/);
-  assert.match(PENDING.importacaoSap.text, /ainda não concilia/i);
+  assert.match(PENDING.importacaoSap.text, /não concilia sozinho/i);
 });

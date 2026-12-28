@@ -182,7 +182,7 @@ export function LoteGravado({ raiz, loteId, gravado }: { raiz: string; loteId: s
         <Item termo="Modo escolhido">{MODO_LABEL[lote.modo]}</Item>
         <Item termo="Filiais declaradas">{FILIAIS_LABEL[lote.abrangencia.filiais]}</Item>
       </dl>
-      <Alert tone="info">Gravar o lote ainda não concilia: a comparação destas notas com a Receita será ligada na próxima etapa. Use só dados fictícios.</Alert>
+      <Alert tone="info">Gravar o lote não concilia sozinho. A conciliação é criada em Execuções e exige débitos da Receita gravados para a raiz; a demonstração não simula a raiz de uma empresa real cadastrada. Use só dados fictícios.</Alert>
     </>}
   </Panel></div>;
 }

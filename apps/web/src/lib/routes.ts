@@ -9,8 +9,8 @@ export const PAGES: readonly PageDef[] = [
   { id: "sincronizacoes", path: "/sincronizacoes", title: "Sincronização", capability: "fiscal.view", fiscal: false },
   // SPEC 03C: modelo da planilha SAP; ainda sem envio, então sem escopo nem faixa de contexto.
   { id: "importacoes", path: "/importacoes", title: "Importação SAP", capability: "fiscal.view", fiscal: false },
-  // Execução do motor com evidência sintética injetada (ADR 012): escopo próprio da fixture A–E, sem a barra da demonstração.
-  { id: "execucoes", path: "/execucoes", title: "Execução sintética", capability: "fiscal.view", fiscal: false },
+  // Execuções do motor (ADR 012), sobre dados gravados ou o caso A–E: escopo próprio, sem a barra da demonstração.
+  { id: "execucoes", path: "/execucoes", title: "Execuções", capability: "fiscal.view", fiscal: false },
   // Relatórios (05H): faixa de contexto própria com matriz, PA, corte e cobertura do escopo filtrado (RF-01).
   { id: "relatorios", path: "/relatorios", title: "Relatórios", capability: "fiscal.view", fiscal: false },
   // SPEC 05M: dashboards com faixa de contexto própria (ambiente, matriz, PA, janela, corte e cobertura).

@@ -79,6 +79,6 @@ A evidência traz no máximo 2000 versões da Receita por consulta. Por isso, do
 
 ### Pendências
 
-- A tela `/execucoes` abre o run de dados gravados pelo endereço, com a origem de cada linha (04A-2b.2, 2026-12-28). Falta criar e listar esse run pela tela; hoje ela só cria o sintético.
+- A tela `/execucoes` abre o run de dados gravados pelo endereço, com a origem de cada linha (04A-2b.2, 2026-12-28), e o cria com raiz, PA e corte (04A-2b.3, 2026-12-28). Com o corte em branco, a tela lê o relógio do servidor em `GET /api/v1/cobertura` antes de enviar, e repetir usa o mesmo corte. Falta listar os runs.
 - A rota passa pela location `/api/` do nginx, com `proxy_read_timeout` de 15 s; a de `/api/v1/conciliacoes` tem 45 s. Medido em 2026-12-28, em Compose local: 5000 itens SAP e 4 da Receita em 1,60 s; 5001 itens SAP = `422 ACIMA_DO_LIMITE`. O pior caso com 2000 versões da Receita não foi medido.
 - Sinal e estorno (D4), outras métricas, outros ambientes e as premissas acima dependem do Fiscal.

@@ -19,13 +19,16 @@ import {
   toDetailView, toRow,
 } from "@/lib/conciliacoes";
 import { abbreviateKey, formatPa, splitKey } from "@/lib/demo";
+import { avancar, emCurso, type EnvioGravado, iniciar, repetir } from "@/lib/execucao-gravada";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
 import { Link, navigate, useSearch } from "@/lib/router";
 import { useResource } from "@/lib/use-resource";
 import { DEFAULT_RUN_SCOPE, mergeScopeOptions, parseRunScope, raizFromCnpj, type RunScope, runScopeKey } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
+import { CriarGravado } from "./criar-gravado";
 import { type DetailStatus, RunDetail } from "./detail";
 
+/** Envio do caso A–E. O do run de dados gravados é o EnvioGravado de lib/execucao-gravada.ts. */
 type Send =
   | { kind: "idle" }
   | { kind: "sending"; body: RunBody }
@@ -56,6 +59,7 @@ export default function RunsPage() {
   const param = parseResultadoParam(search);
   const resultado = param.kind === "ok" ? param.id : undefined;
   const [send, setSend] = useState<Send>({ kind: "idle" });
+  const [envio, setEnvio] = useState<EnvioGravado>({ kind: "idle" });
   const [state, dispatch] = useReducer(resultsReducer, initialResults);
   // Cursores das páginas anteriores desta navegação e escopo (vazio após reload; "Primeira página" continua disponível).
   const [back, setBack] = useState<{ run?: string; scope?: string; stack: (string | undefined)[] }>({ stack: [] });
@@ -95,6 +99,22 @@ export default function RunsPage() {
       });
     return () => controller.abort();
   }, [sending]);
+
+  // Run de dados gravados: um passo por estado (ler o corte, depois enviar). O corte já está no corpo quando o POST
+  // sai, então refazer o efeito nunca troca o corte; o resultado cancelado não volta (avancar devolve undefined).
+  const passo = emCurso(envio) ? envio : undefined;
+  useEffect(() => {
+    if (!passo) return;
+    const controller = new AbortController();
+    void avancar(passo, controller.signal).then((proximo) => {
+      if (!proximo) return;
+      setEnvio(proximo);
+      if (proximo.kind !== "pronto") return;
+      navigate(`${PATH}${buildRunSearch({ run: proximo.run, scope: proximo.scope })}`);
+      focusResults();
+    });
+    return () => controller.abort();
+  }, [passo]);
 
   // Leitura por execução, escopo e cursor. Trocar o escopo descarta os totais antes do refetch (reducer); a resposta
   // de um escopo anterior é abortada e, se chegar mesmo assim, ignorada.
@@ -166,8 +186,18 @@ export default function RunsPage() {
     : detail.detail && detail.detail.identidade.pa !== scope.pa ? { kind: "otherPa", pa: detail.detail.identidade.pa }
     : { kind: "loaded", view: toDetailView(detail.detail!) };
 
-  const execute = () => { setSend({ kind: "sending", body: buildRunBody() }); };
-  const retry = (body: RunBody) => { setSend({ kind: "sending", body }); };
+  // Um envio por vez nos dois painéis. Começar um tira o aviso de sucesso do outro, que fala da lista anterior.
+  const busy = send.kind === "sending" || passo !== undefined;
+  const execute = (body: RunBody) => {
+    if (busy) return;
+    setEnvio((atual) => atual.kind === "pronto" ? { kind: "idle" } : atual);
+    setSend({ kind: "sending", body });
+  };
+  const criar = (inicio: EnvioGravado) => {
+    if (busy) return;
+    setSend((atual) => atual.kind === "done" ? { kind: "idle" } : atual);
+    setEnvio(inicio);
+  };
   const go = (next: string | undefined, nextStack: (string | undefined)[]) => {
     setBack({ run, scope: scopeKey, stack: nextStack });
     navigate(`${PATH}${buildRunSearch({ run, cursor: next, scope })}`);
@@ -180,7 +210,6 @@ export default function RunsPage() {
     if (runScopeKey(next) === scopeKey) { focusResults(); return; }
     navigate(`${PATH}${changeScopeSearch(search, next)}`);
   };
-  const busy = send.kind === "sending";
   const header = runHeader(run, state);
 
   return <>
@@ -194,30 +223,35 @@ export default function RunsPage() {
       <Button variant="ghost" size="sm" onClick={() => setInvalid(undefined)}>Dispensar</Button>
     </Alert>}
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start">
-      <Panel title="Nova execução sintética" headingId="nova-execucao-heading"
-        description="Ambiente Demonstração. A mesma evidência sempre produz a mesma execução.">
-        <div className="grid gap-4">
-          <dl className="m-0 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-1">
-            <Item term="Evidência">Caso A–E, sintético</Item>
-            <Item term="Raiz do CNPJ"><span className="font-mono">00123456</span></Item>
-            <Item term="Período de apuração"><span className="tabular">2027-01</span></Item>
-            <Item term="Itens">
-              <span className="tabular">4</span> da Receita e <span className="tabular">5</span> do SAP, todos sintéticos
-            </Item>
-          </dl>
-          <div><Button onClick={execute} disabled={busy}>{busy ? "Executando" : "Executar run sintético"}</Button></div>
-          {send.kind === "sending" && <LoadingState label="Executando o motor sobre a evidência sintética" lines={2} />}
-          {send.kind === "error" && (send.error.status === 403
-            ? <RestrictedState title="Execução não permitida para o seu perfil" />
-            : <ErrorState title="Não foi possível executar" error={send.error} onRetry={() => retry(send.body)} />)}
-          {send.kind === "done" && <Alert tone="success">
-            {send.created ? "Execução registrada." : "Execução já existente reaproveitada: a mesma evidência produz a mesma execução."}
-            {send.movedTo && <> A lista passou para a raiz <span className="font-mono">{send.movedTo.raiz}</span> e o PA{" "}
-              <span className="tabular">{formatPa(send.movedTo.pa)}</span>, os da evidência.</>}
-            {" "}Isto é evidência de software, não aprovação fiscal.
-          </Alert>}
-        </div>
-      </Panel>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+        <CriarGravado raizInicial={scope.raiz} envio={envio} ocupado={busy}
+          onEnviar={(pedido) => criar(iniciar(pedido))} onRepetir={(falha) => criar(repetir(falha))} />
+        <Panel title="Caso de demonstração A–E" headingId="caso-ae-heading"
+          description="Evidência sintética fixa, que não vem do lote SAP enviado. A mesma evidência sempre produz a mesma execução.">
+          <div className="grid gap-4">
+            <dl className="m-0 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-1">
+              <Item term="Evidência">Caso A–E, sintético</Item>
+              <Item term="Raiz do CNPJ"><span className="font-mono">00123456</span></Item>
+              <Item term="Período de apuração"><span className="tabular">2027-01</span></Item>
+              <Item term="Itens">
+                <span className="tabular">4</span> da Receita e <span className="tabular">5</span> do SAP, todos sintéticos
+              </Item>
+            </dl>
+            <div><Button variant="outline" onClick={() => execute(buildRunBody())} aria-disabled={busy || undefined}>
+              {send.kind === "sending" ? "Executando" : "Executar run sintético"}</Button></div>
+            {send.kind === "sending" && <LoadingState label="Executando o motor sobre a evidência sintética" lines={2} />}
+            {send.kind === "error" && (send.error.status === 403
+              ? <RestrictedState title="Execução não permitida para o seu perfil" />
+              : <ErrorState title="Não foi possível executar" error={send.error} onRetry={() => execute(send.body)} />)}
+            {send.kind === "done" && <Alert tone="success">
+              {send.created ? "Execução registrada." : "Execução já existente reaproveitada: a mesma evidência produz a mesma execução."}
+              {send.movedTo && <> A lista passou para a raiz <span className="font-mono">{send.movedTo.raiz}</span> e o PA{" "}
+                <span className="tabular">{formatPa(send.movedTo.pa)}</span>, os da evidência.</>}
+              {" "}Isto é evidência de software, não aprovação fiscal.
+            </Alert>}
+          </div>
+        </Panel>
+      </div>
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
         <Panel title="Resultados" headingId={RESULTS_HEADING}
           description="Um grupo por documento e métrica. Valores exatos, sem arredondamento." bodyClassName="p-0">
@@ -238,7 +272,7 @@ export default function RunsPage() {
 
 /**
  * Escopo da lista. Aplicar é explícito (botão), para trocar de opção com o teclado não mudar o contexto a cada seta
- * (WCAG 3.2.2). As opções são só valores existentes; o PA tem uma única evidência sintética, dita em texto.
+ * (WCAG 3.2.2). As opções são só valores existentes: os da demonstração, os das empresas e os já vistos na página.
  */
 function ScopeForm({ scope, raizOptions, paOptions, companiesFailed, onApply }: {
   scope: RunScope; raizOptions: string[]; paOptions: string[]; companiesFailed: boolean; onApply(scope: RunScope): void;
@@ -249,12 +283,12 @@ function ScopeForm({ scope, raizOptions, paOptions, companiesFailed, onApply }: 
   return <form onSubmit={submit} aria-label="Escopo dos resultados"
     className="grid gap-3 border-b border-regua px-gutter py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
     <Field label="Raiz do CNPJ"
-      hint={companiesFailed ? "Empresas cadastradas indisponíveis agora; a lista pode estar incompleta." : "Raiz da evidência sintética e das empresas cadastradas."}>
+      hint={companiesFailed ? "Empresas cadastradas indisponíveis agora; a lista pode estar incompleta." : "Raízes já usadas nesta página e das empresas cadastradas."}>
       {(props) => <Select {...props} name="raiz" value={raiz} onChange={(event) => setRaiz(event.target.value)} className="font-mono">
         {raizOptions.map((value) => <option key={value} value={value}>{value}</option>)}
       </Select>}
     </Field>
-    <Field label="Período de apuração (PA)" hint={`Ambiente Demonstração. A evidência sintética existe só para ${formatPa(DEFAULT_RUN_SCOPE.pa)}.`}>
+    <Field label="Período de apuração (PA)" hint="Ambiente Demonstração. A lista traz os períodos já vistos nesta página.">
       {(props) => <Select {...props} name="pa" value={pa} onChange={(event) => setPa(event.target.value)} className="tabular">
         {paOptions.map((value) => <option key={value} value={value}>{formatPa(value)}</option>)}
       </Select>}
@@ -270,7 +304,7 @@ function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onSco
 }) {
   if (!run) {
     return <EmptyState embedded title="Nenhuma execução selecionada">
-      Selecione Executar run sintético. Os resultados aparecem aqui e o endereço da página guarda a execução.
+      Crie uma execução sobre os dados gravados ou execute o caso A–E. Os resultados aparecem aqui e o endereço da página guarda a execução.
     </EmptyState>;
   }
   if (state.error) {
@@ -286,7 +320,7 @@ function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onSco
         </EmptyState>;
       }
       return <NotFoundState embedded title="Execução não encontrada"
-        action={<Link to={PATH} className="text-sm font-medium text-brand underline underline-offset-4">Voltar para Execução sintética</Link>}>
+        action={<Link to={PATH} className="text-sm font-medium text-brand underline underline-offset-4">Voltar para Execuções</Link>}>
         Não há execução com este identificador no ambiente Demonstração e na raiz <span className="font-mono">{scope.raiz}</span>.
       </NotFoundState>;
     }

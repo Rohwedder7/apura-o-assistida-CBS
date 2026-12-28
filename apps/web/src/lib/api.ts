@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-type ErrorExtra = { code?: string; correlationId?: string; retryable?: boolean };
+type ErrorExtra = { code?: string; correlationId?: string; retryable?: boolean; quantidade?: number };
 
 /** Erro de API nos dois formatos: legado `{detail, fields}` e envelope v1 `{code, message, correlationId, retryable}`. */
 export class ApiError extends Error {
@@ -9,6 +9,8 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly correlationId?: string;
   readonly retryable?: boolean;
+  /** Documentos envolvidos; o servidor só informa em CHAVE_NAO_COMPARAVEL. */
+  readonly quantidade?: number;
   constructor(status: number, message: string, fields: Record<string, string> = {}, extra: ErrorExtra = {}) {
     super(message);
     this.status = status;
@@ -16,6 +18,7 @@ export class ApiError extends Error {
     this.code = extra.code;
     this.correlationId = extra.correlationId;
     this.retryable = extra.retryable;
+    this.quantidade = extra.quantidade;
   }
 }
 
@@ -30,6 +33,8 @@ const errorBody = z.object({
   detail: z.string().optional(), fields: z.record(z.string(), z.string()).optional(),
   code: z.string().regex(/^[A-Z0-9_]{1,64}$/).optional(), message: z.string().max(500).optional(),
   correlationId: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/).optional(), retryable: z.boolean().optional(),
+  // Acessória: fora do formato, é descartada sem perder a mensagem do servidor.
+  quantidade: z.number().int().nonnegative().optional().catch(undefined),
 });
 
 async function errorFrom(response: Response, path: string): Promise<ApiError> {
@@ -38,7 +43,7 @@ async function errorFrom(response: Response, path: string): Promise<ApiError> {
   if (response.status === 401 && !path.startsWith("/auth/")) onUnauthorized();
   return new ApiError(response.status, detail.message ?? detail.detail ?? "Algo deu errado. Tente novamente.", detail.fields, {
     code: detail.code, correlationId: detail.correlationId ?? response.headers.get("X-Correlation-Id") ?? undefined,
-    retryable: detail.retryable,
+    retryable: detail.retryable, quantidade: detail.quantidade,
   });
 }
 

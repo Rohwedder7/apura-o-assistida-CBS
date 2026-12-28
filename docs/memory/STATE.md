@@ -133,6 +133,18 @@
         "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
       "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "06e36f6",
         "arquivos": ["apps/web/src/lib/conciliacoes.ts", "apps/web/src/pages/runs/detail.tsx", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md"]}
+    },
+    {
+      "id": "C04", "spec": "04A", "estado": "concluida", "depende_de": ["C03"],
+      "escopo": "Fatia 04A-2b.3 (U2, só apps/web): criar o run de dados gravados pela tela /execucoes, com raiz, PA e corte, recusas em pt-BR e repetição com o mesmo corte. Pode mudar: apps/web/src/lib/conciliacoes.ts, api.ts, routes.ts, capabilities.ts e execucao-gravada.ts (novo); apps/web/src/pages/runs/index.tsx e criar-gravado.tsx (novo); apps/web/src/pages/imports/confirmacao.tsx (um texto); apps/web/test/execucao-gravada.test.ts (novo) e, só nas asserções de textos que ficam falsos, conciliacoes-gravados, importacao-sap-03c e routes; a frase da lacuna em docs/specs/SPEC-04A-motor-debitos.md; a pendência da tela em docs/decisions/012-run-conciliacao.md; harness/coverage-baseline.json (só reduzir) e este arquivo. Não pode mudar: apps/api, apps/persistence, migrations, motor, nginx, DESIGN.md, tokens, critérios da SPEC, premissas fiscais, volumes do cbs-local; sem listar runs, prévia de cobertura, outros ambientes ou métricas, dependência nova, commit, push, PR, dado real ou --aceitar-piora.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-28): fatia 04A-2b.3, seus textos e decisões; na mesma data, --aceitar-piora só para criar-gravado.tsx",
+      "evidencia": {"data": "2026-12-28", "secao": "Fase 04A-2b.3 · criar o run de dados gravados pela tela (2026-12-28)",
+        "identificador": "e541c6104ad60b0ac6e563fc76eefe5f1682a1887883375d12517ae033138925"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {"02C": "Fase 02C · fatos versionados e declaração de cobertura (2026-12-04)",
+        "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "ad765d8",
+        "arquivos": ["apps/web/src/lib/api.ts", "apps/web/src/lib/capabilities.ts", "apps/web/src/lib/conciliacoes.ts", "apps/web/src/lib/execucao-gravada.ts", "apps/web/src/lib/routes.ts", "apps/web/src/pages/imports/confirmacao.tsx", "apps/web/src/pages/runs/criar-gravado.tsx", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "apps/web/test/execucao-gravada.test.ts", "apps/web/test/importacao-sap-03c.test.ts", "apps/web/test/routes.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json"]}
     }
   ]
 }
@@ -844,6 +856,19 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Navegador: projeto Compose descartável, já removido, com `smoke_conciliacao.py --dados-gravados` aprovado e login feito pelo usuário. Chromium do Playwright por CDP, sem executar script na página: de 390 a 1440 px sem rolagem horizontal da página; os 5 grupos com a origem certa; foco, Enter em Fechar e Voltar corretos; outro PA, outra raiz e run sintético conferidos; console sem erro novo.
 - Limites: premissas seguem NAO_APROVADA; o aviso só descreve a regra `debito-apurado-gravado-v1`; o run só abre pelo endereço; origem não encontrada e aba de Excel cobertas só por teste unitário; páginas `.tsx` sem teste de renderização; auditoria axe/Lighthouse não executada (sem Google Chrome para o MCP). Nenhum critério da SPEC-04A foi marcado. A CI não rodou.
 - Pendências de texto, para o Fiscal: a frase para versão de regra desconhecida não estava no plano; "1 conciliados" e "1 divergentes" sem concordância; o link "Voltar para Execução sintética" e o atalho para a raiz 00123456 aparecem também em run gravado não encontrado.
-- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-100626` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready`. A tela nova não foi aberta nele. Sem commit.
+- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-100626` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready`. A tela nova não foi aberta nele. Commit `ad765d8`, sem push.
 - Recuperação: reverter os arquivos da tarefa C03 para `06e36f6` e reconstruir a web; não há migration nem dado envolvido.
 - Próxima ação: do usuário, decidir commit e push e autorizar a próxima fatia, criar o run de dados gravados pela tela com raiz, PA e corte. Próximo teste: criar esse run pela tela e ver cada recusa `422` em texto pt-BR; hoje a tela só cria o sintético.
+
+## Fase 04A-2b.3 · criar o run de dados gravados pela tela (2026-12-28)
+
+- Entrega: `/execucoes` cria o run `DADOS_GRAVADOS` com raiz, PA e corte opcional e abre o resultado no escopo dele. Só `apps/web`; textos aprovados pelo Fiscal. Com o corte em branco, a tela lê o relógio do servidor em `GET /api/v1/cobertura` e só então envia; repetir reenvia o mesmo corpo. O corte digitado segue com -03:00.
+- Recusas: cada código do servidor tem título, texto e protocolo; nenhuma 4xx oferece repetir. Vínculo de Leitura na raiz impede o envio, com o motivo em texto.
+- Resultados desta execução: vermelho antes (25 de 26 testes novos; o outro é garantido pelo `tsc`); 12 mutações mortas; web 372, pytest 2082 e persistência 445 aprovados; `verify.py` e os dois gates aprovados. `test:db` não executado (sem mudança em API, persistência ou banco).
+- Cobertura: baseline atualizada com `--aceitar-piora` por decisão do usuário, só para `criar-gravado.tsx`, que nenhum teste carrega. Em `conciliacoes.ts`, linhas descobertas 2→0, funções 1→0 e branches 2→3; o verificador aceita.
+- Navegador: projeto Compose descartável, já removido, com `smoke_conciliacao.py --dados-gravados` aprovado e login feito pelo usuário. Conferidos: campos inválidos sem envio, PA e raiz sem dados, corte futuro, 31/02, corte em branco, corte repetido abrindo o mesmo run, API parada (504) com repetição de corpo idêntico, painel A–E; página sem rolagem horizontal em 390, 768, 1024 e 1440 px.
+- Limites: premissas NAO_APROVADA; só `demo` e `DEBITO_APURADO`; a tela não lista runs nem mostra prévia de cobertura; vínculo de Leitura e as demais recusas cobertos só por teste unitário; `.tsx` sem teste de renderização; se a repetição falha de novo, o foco vai para a página (o Tab seguinte volta a "Tentar novamente"); a confirmação anterior continua visível junto do erro de campo de um novo envio; pior caso com 2000 versões não medido contra os 15 s do nginx; axe/Lighthouse não executados. Nenhum critério da SPEC-04A foi marcado. A CI não rodou.
+- Pendências de texto, para o Fiscal: "corte em branco" na linha da tentativa; "Se voltar a falhar, avise o suporte. Nada foi gravado."; "A execução pode ter sido gravada." sem botão de repetir; "1 grupos" sem concordância.
+- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-103707` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready` e serve a tela nova, que não foi aberta nele. Commit autorizado pelo usuário, sem push.
+- Recuperação: reverter os arquivos da tarefa C04 para `ad765d8` e reconstruir a web; não há migration. Runs criados permanecem.
+- Próxima ação: do usuário, decidir o push e a próxima fatia; sugestão, listar os runs em `/execucoes`. Próximo teste: a tela precisa mostrar os runs já gravados de uma raiz e PA; hoje um run só reabre pelo endereço ou repetindo o mesmo corte.

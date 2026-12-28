@@ -125,7 +125,7 @@ test("A2 detalhe: rastreabilidade, evidência e formato das linhas não se mistu
   }
 });
 
-test("A2 o POST da tela só cria run sintético: resposta gravada é recusada", async () => {
+test("A2 o POST do run sintético recusa resposta gravada", async () => {
   respond(201, { ...resumo, created: true });
   await assert.rejects(runs.createRun(runs.buildRunBody()), unexpected);
 });
@@ -192,14 +192,14 @@ test("A5 aviso: a tolerância vem do run e regra desconhecida não recebe premis
   assert.doesNotMatch(outra?.texto ?? "", /Tolerância|posições 21 e 22/);
 });
 
-test("A5 cabeçalho: sem execução e run A–E mantêm os textos atuais; carregando, em erro ou de outro run fica neutro", () => {
-  const vazio = runs.runHeader(undefined, runs.initialResults);
-  assert.equal(vazio.titulo, "Execução sintética");
-  assert.equal(vazio.selo, "Evidência de software, não aprovação fiscal");
-  assert.match(vazio.descricao ?? "", /^Executa o motor de conciliação sobre a evidência sintética fixa do caso de demonstração A–E/);
-  assert.equal(vazio.aviso?.destaque, "Esta evidência não vem do lote SAP enviado.");
+test("A5 cabeçalho: run A–E mantém os textos atuais e sem execução ele não vale; carregando, em erro ou de outro run fica neutro", () => {
   const sintetica = { ...pagina, evidencia: SINTETICA };
-  assert.deepEqual(runs.runHeader(RUN, stateWith(sintetica)), vazio);
+  const header = runs.runHeader(RUN, stateWith(sintetica));
+  assert.equal(header.titulo, "Execução sintética");
+  assert.equal(header.selo, "Evidência de software, não aprovação fiscal");
+  assert.match(header.descricao ?? "", /^Executa o motor de conciliação sobre a evidência sintética fixa do caso de demonstração A–E/);
+  assert.equal(header.aviso?.destaque, "Esta evidência não vem do lote SAP enviado.");
+  assert.notDeepEqual(runs.runHeader(undefined, runs.initialResults), header);
   assert.deepEqual(runs.evidenciaView(sintetica as unknown as PaginaResultados),
     { tipo: "Sintética, de software", cobertura: "Injetada junto com a evidência sintética" });
   const neutro = { titulo: "Execução de conciliação" };
@@ -210,17 +210,17 @@ test("A5 cabeçalho: sem execução e run A–E mantêm os textos atuais; carreg
 
 test("A6 contagens: as parcelas do run gravado somam o total de grupos", () => {
   assert.equal(runs.contagensTexto(contagens),
-    "5 grupos: 1 conciliados, 1 divergentes, 0 dentro da tolerância, 0 presentes em um só lado, 2 com cobertura pendente e 1 ambíguo.");
+    "5 grupos: 1 conciliado, 1 divergente, 0 dentro da tolerância, 0 presentes em um só lado, 2 com cobertura pendente e 1 ambíguo.");
 });
 
 test("A6 contagens: caso A–E idêntico ao atual, sem contar os unilaterais duas vezes", () => {
   assert.equal(runs.contagensTexto(contagensAE),
-    "5 grupos: 2 conciliados, 1 divergentes, 0 dentro da tolerância e 2 presentes em um só lado.");
+    "5 grupos: 2 conciliados, 1 divergente, 0 dentro da tolerância e 2 presentes em um só lado.");
 });
 
 test("A6 contagens: situação desconhecida vai para 'em outra situação' e a soma continua igual ao total", () => {
   const texto = runs.contagensTexto({ ...contagens, grupos: 12, porStatus: { ...porStatusGravado, AMBIGUO: 2, NAO_COMPARAVEL: 3, SITUACAO_NOVA: 3 } });
-  assert.equal(texto, "12 grupos: 1 conciliados, 1 divergentes, 0 dentro da tolerância, 0 presentes em um só lado, 2 com cobertura pendente, "
+  assert.equal(texto, "12 grupos: 1 conciliado, 1 divergente, 0 dentro da tolerância, 0 presentes em um só lado, 2 com cobertura pendente, "
     + "2 ambíguos, 3 não comparáveis e 3 em outra situação.");
   const [total, ...parcelas] = (texto.match(/\d+/g) ?? []).map(Number);
   assert.equal(parcelas.reduce((soma, parcela) => soma + parcela, 0), total);

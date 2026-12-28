@@ -10,8 +10,9 @@ import { parseRunScope, type RunScope, scopeParams, type Situacao } from "./url-
  * Execução (run) do motor de débitos (SPEC 04A, ADR 012; tela da 05A). Lógica pura e testável: corpo do POST, leitura
  * paginada por cursor opaco, mapeamento para linha de tabela, textos por tipo de run, erros e estado por execução.
  *
- * - A tela cria só o run sintético: a fixture A–E injetada, desacoplada do lote SAP enviado. O run de dados gravados
- *   (04A-2b.1) é criado fora da tela e aqui só é lido. Nada aqui deriva natureza, modelo, origem, sinal ou cobertura.
+ * - A tela cria os dois runs, cada um com o próprio corpo e a própria resposta: o sintético (a fixture A–E injetada,
+ *   desacoplada do lote SAP enviado) e o de dados gravados (04A-2b.3; campos, estados e recusas em execucao-gravada.ts).
+ *   Nada aqui deriva natureza, modelo, origem, sinal ou cobertura.
  * - Idempotência é por conteúdo (ADR 012 D3): o servidor não aceita Idempotency-Key nesta rota; mesma evidência =
  *   mesmo runKey = 200 com a execução existente. Repetir a intenção é reenviar o mesmo corpo.
  * - Dinheiro é string decimal do contrato; nunca Number, parseFloat ou toFixed. Chave e raiz são texto.
@@ -67,9 +68,11 @@ const resumoSchema = z.object({
   criadoEm: z.string(),
 });
 
-/** Resposta do POST da tela, que só cria run sintético. */
+/** Resposta de cada POST: a criação de um tipo de run recusa a resposta do outro. */
 export const execucaoSchema = resumoSchema.extend({ evidencia: evidenciaSinteticaSchema, created: z.boolean() });
 export type ExecucaoCriada = z.infer<typeof execucaoSchema>;
+export const execucaoGravadaSchema = resumoSchema.extend({ evidencia: evidenciaGravadaSchema, created: z.boolean() });
+export type ExecucaoGravadaCriada = z.infer<typeof execucaoGravadaSchema>;
 
 export const resultadoItemSchema = z.object({
   id: z.string().min(1), ordinal: z.number().int(), identidade: identidadeSchema,
@@ -89,6 +92,13 @@ export type PaginaResultados = z.infer<typeof paginaSchema>;
 /** Sem Idempotency-Key: a rota é idempotente por conteúdo (ADR 012 D3). */
 export function createRun(body: RunBody, signal?: AbortSignal): Promise<ExecucaoCriada> {
   return api("POST", "/v1/conciliacoes", execucaoSchema, body, signal);
+}
+
+/** Concilia o que já está gravado até o corte. O corte é obrigatório: sem ele, repetir criaria outra execução. */
+export type CorpoGravado = { environment: "demo"; baseCnpj: string; pa: string; corte: string };
+
+export function createRunGravado(body: CorpoGravado, signal?: AbortSignal): Promise<ExecucaoGravadaCriada> {
+  return api("POST", "/v1/conciliacoes/dados-gravados", execucaoGravadaSchema, body, signal);
 }
 
 /**
@@ -156,6 +166,10 @@ export function statusView(status: string): { situacao?: Situacao; label: string
 
 export type RunHeader = { titulo: string; selo?: string; descricao?: string; aviso?: { destaque: string; texto: string } };
 
+const HEADER_SEM_RUN: RunHeader = {
+  titulo: "Execuções de conciliação",
+  descricao: "Crie uma execução sobre os dados gravados ou execute o caso de demonstração A–E. Abrir uma execução pelo endereço não recalcula nada nem consulta a Receita Federal.",
+};
 const HEADER_SINTETICO: RunHeader = {
   titulo: "Execução sintética",
   selo: "Evidência de software, não aprovação fiscal",
@@ -182,7 +196,7 @@ function premissas({ regraVersao, tolerancia }: PaginaResultados["manifesto"]): 
  * trocar de run, o texto é neutro, para não descrever um run com o texto de outro.
  */
 export function runHeader(run: string | undefined, state: ResultsState): RunHeader {
-  if (run === undefined) return HEADER_SINTETICO;
+  if (run === undefined) return HEADER_SEM_RUN;
   const page = state.runId === run ? state.page : undefined;
   if (!page) return HEADER_NEUTRO;
   if (page.evidencia.tipo === "SINTETICA_SOFTWARE") return HEADER_SINTETICO;
@@ -208,12 +222,14 @@ export function evidenciaView(page: PaginaResultados): { tipo: string; cobertura
  */
 export function contagensTexto({ grupos, porStatus }: PaginaResultados["contagens"]): string {
   const de = (status: string) => porStatus[status] ?? 0;
+  const unilaterais = de("SO_RECEITA") + de("SO_SAP");
   const pendentes = de("COBERTURA_PENDENTE");
   const ambiguos = de("AMBIGUO");
   const naoComparaveis = de("NAO_COMPARAVEL");
   const fixas: [number, string][] = [
-    [de("CONCILIADO"), "conciliados"], [de("DIVERGENTE"), "divergentes"], [de("DENTRO_DA_TOLERANCIA"), "dentro da tolerância"],
-    [de("SO_RECEITA") + de("SO_SAP"), "presentes em um só lado"],
+    [de("CONCILIADO"), de("CONCILIADO") === 1 ? "conciliado" : "conciliados"],
+    [de("DIVERGENTE"), de("DIVERGENTE") === 1 ? "divergente" : "divergentes"], [de("DENTRO_DA_TOLERANCIA"), "dentro da tolerância"],
+    [unilaterais, unilaterais === 1 ? "presente em um só lado" : "presentes em um só lado"],
   ];
   const eventuais: [number, string][] = [
     [pendentes, "com cobertura pendente"], [ambiguos, ambiguos === 1 ? "ambíguo" : "ambíguos"],
