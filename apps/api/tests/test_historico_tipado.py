@@ -6,6 +6,7 @@ oficial é copiado.
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -237,7 +238,17 @@ def _promote(tmp_path: Path, historico_tipado: bool):
     return batch
 
 
-def test_worker_dual_write_sends_history_and_flag_off_reproduces_the_current_body(tmp_path, caplog):
+class RelogioFixo(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 4, 13, 0, tzinfo=UTC).astimezone(tz)
+
+
+def test_worker_dual_write_sends_history_and_flag_off_reproduces_the_current_body(tmp_path, caplog, monkeypatch):
+    # O simulador grava geradoEm com o relógio do processo: sem fixá-lo, a virada do segundo muda o arquivo (e o sha256).
+    # O download confere a validade do link com o próprio relógio, por isso os dois módulos usam o mesmo instante.
+    for modulo in ("cbs.rfb_simulator", "cbs.rfb_download"):
+        monkeypatch.setattr(f"{modulo}.datetime", RelogioFixo)
     caplog.set_level(logging.DEBUG)
     on = _promote(tmp_path / "on", True)
     off = _promote(tmp_path / "off", False)
@@ -247,6 +258,7 @@ def test_worker_dual_write_sends_history_and_flag_off_reproduces_the_current_bod
     def body(batch):
         return {key: value for key, value in batch.payload().items() if key not in ("historico", "requestId")}
 
+    assert on.generatedAt == RelogioFixo.now(UTC)
     assert body(on) == body(off)
     assert on.historico.registros and on.historico.niConsumidor not in caplog.text
 
