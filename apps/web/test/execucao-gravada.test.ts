@@ -341,7 +341,7 @@ test("A7 vínculo de Leitura na raiz digitada impede o envio, com o motivo", () 
 test("A8 cabeçalho sem execução: título e descrição aprovados, sem selo nem aviso", () => {
   assert.deepEqual(runs.runHeader(undefined, runs.initialResults), {
     titulo: "Execuções de conciliação",
-    descricao: "Crie uma execução sobre os dados gravados ou execute o caso de demonstração A–E. Abrir uma execução pelo endereço não recalcula nada nem consulta a Receita Federal.",
+    descricao: "Crie uma execução sobre os dados gravados, execute o caso de demonstração A–E ou abra uma execução registrada. Abrir uma execução não recalcula nada nem consulta a Receita Federal.",
   });
 });
 
@@ -350,9 +350,9 @@ test("A8 a tela monta os dois painéis, com os textos aprovados e a evidência A
   const painel = read("pages/runs/criar-gravado.tsx");
   for (const texto of ["Caso de demonstração A–E",
     "Evidência sintética fixa, que não vem do lote SAP enviado. A mesma evidência sempre produz a mesma execução.",
-    "Crie uma execução sobre os dados gravados ou execute o caso A–E. Os resultados aparecem aqui e o endereço da página guarda a execução.",
-    "Raízes já usadas nesta página e das empresas cadastradas.",
-    "Ambiente Demonstração. A lista traz os períodos já vistos nesta página.",
+    "Abra uma execução registrada, crie uma sobre os dados gravados ou execute o caso A–E. Os resultados aparecem aqui e o endereço da página guarda a execução.",
+    "8 caracteres da matriz. Sugestões das empresas cadastradas indisponíveis agora.",
+    "Mês e ano, por exemplo 08/2026. Ambiente Demonstração.",
     "Voltar para Execuções", "<CriarGravado"]) assert.ok(pagina.includes(texto), `index.tsx sem ${texto}`);
   for (const texto of ["Conciliar dados gravados",
     "Ambiente Demonstração. Compara o débito apurado já gravado da Receita (simulador) com o SAP. Premissas provisórias, sem aprovação fiscal.",

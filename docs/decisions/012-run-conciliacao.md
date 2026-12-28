@@ -77,8 +77,16 @@ A evidência traz no máximo 2000 versões da Receita por consulta. Por isso, do
 - A migration `202612270001_conciliacao_dados_gravados` é aditiva: amplia os CHECKs de evidência e de cobertura e cria `ReconciliationRun_evidence_pair_check`, que só admite os pares (`SINTETICA_SOFTWARE`, `INJETADA`) e (`DADOS_GRAVADOS`, `DERIVADA`). Nenhuma linha muda. A readiness da persistência passa a exigir o CHECK novo.
 - Rollback manual testado em `apps/persistence/test/fixtures/rollback-0024.sql`, antes do `rollback-0023.sql`. Ele aborta se houver run `DADOS_GRAVADOS`, porque o run é append-only e a versão anterior não sabe lê-lo.
 
+### Lista das execuções (04A-2b.4)
+
+- `GET /api/v1/conciliacoes?environment&baseCnpj&pa&limit&cursor`: os três primeiros são obrigatórios; `limit` de 1 a 50, padrão 10. Traz os dois tipos de run, do mais recente para o mais antigo por `(createdAt, id)`.
+- Resposta: `{aprovacaoFiscal: "NAO_APROVADA", itens: [{runId, evidenciaTipo, corte, criadoEm, totalGrupos, contagens}], proximoCursor}`, sem hashes, tolerância nem ponte. Escopo sem execuções = `200` com lista vazia. Não há total.
+- O cursor é o base64url de `{v, e, b, p, a}` (versão, ambiente, raiz, PA e último run) e só vale nesse escopo. Adulterado, de outro escopo ou de run inexistente = `400 CURSOR_INVALID`. Parâmetro inválido = `422`; raiz real sem vínculo = `404`.
+- Na persistência, `GET /internal/v1/reconciliation-runs` usa keyset, sem `OFFSET`, e relê o cursor no escopo. Sem essa rota (versão anterior), a API responde `503`. Deploy: persistência, API e web; rollback na ordem inversa.
+- Sem migration nem índice novo. Medido em 2026-12-28, em PostgreSQL 17 local com 2000 runs no mesmo PA: cerca de 2 ms por página no banco. Se o volume crescer, o candidato é um índice em `(environment, baseCnpj, pa, createdAt DESC, id DESC)`.
+
 ### Pendências
 
-- A tela `/execucoes` abre o run de dados gravados pelo endereço, com a origem de cada linha (04A-2b.2, 2026-12-28), e o cria com raiz, PA e corte (04A-2b.3, 2026-12-28). Com o corte em branco, a tela lê o relógio do servidor em `GET /api/v1/cobertura` antes de enviar, e repetir usa o mesmo corte. Falta listar os runs.
+- A tela `/execucoes` abre o run de dados gravados pelo endereço, com a origem de cada linha (04A-2b.2, 2026-12-28), e o cria com raiz, PA e corte (04A-2b.3, 2026-12-28). Com o corte em branco, a tela lê o relógio do servidor em `GET /api/v1/cobertura` antes de enviar, e repetir usa o mesmo corte. Lista os runs da raiz e do PA escolhidos e reabre qualquer um sem recalcular (04A-2b.4, 2026-12-28).
 - A rota passa pela location `/api/` do nginx, com `proxy_read_timeout` de 15 s; a de `/api/v1/conciliacoes` tem 45 s. Medido em 2026-12-28, em Compose local: 5000 itens SAP e 4 da Receita em 1,60 s; 5001 itens SAP = `422 ACIMA_DO_LIMITE`. O pior caso com 2000 versões da Receita não foi medido.
 - Sinal e estorno (D4), outras métricas, outros ambientes e as premissas acima dependem do Fiscal.

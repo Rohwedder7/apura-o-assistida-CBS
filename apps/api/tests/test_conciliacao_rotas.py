@@ -25,10 +25,10 @@ from test_auth_companies import Client, register
 from test_auth_companies import FakeStore as AuthFakeStore
 
 from cbs import auth
-from cbs.conciliacao_runs import FindingDetailOut, FindingPage, RunOut, RunRegistration
+from cbs.conciliacao_runs import FindingDetailOut, FindingPage, RunOut, RunRegistration, RunSummaryPage
 from cbs.main import app
 from cbs.motor_debitos import executar
-from cbs.persistence import Conflict, NotFound, Persistence, PersistenceError, get_persistence
+from cbs.persistence import Conflict, CursorNotFound, NotFound, Persistence, PersistenceError, get_persistence
 
 URL = "/api/v1/conciliacoes"
 ENVELOPE = {"code", "message", "correlationId", "retryable"}
@@ -46,6 +46,7 @@ class FakeRunStore(Persistence):
         self.findings: dict[str, list[dict[str, Any]]] = {}
         self.sent: list[dict[str, Any]] = []
         self.runs_down = False
+        self.list_calls: list[tuple[Any, ...]] = []
 
     def _runs_check(self) -> None:
         if self.runs_down:
@@ -87,6 +88,21 @@ class FakeRunStore(Persistence):
         return FindingPage.model_validate({
             "items": page, "nextAfterOrdinal": page[-1]["ordinal"] if len(rows) > limit else None})
 
+    async def list_reconciliation_runs(self, environment, base_cnpj, pa, after_id=None, limit=10):
+        """Espelha GET /internal/v1/reconciliation-runs: escopo, (createdAt, id) decrescente e cursor relido no escopo."""
+        self._runs_check()
+        self.list_calls.append((environment, base_cnpj, pa, after_id, limit))
+        rows = sorted((run for run in self.runs.values()
+                       if (run["environment"], run["baseCnpj"], run["pa"]) == (environment, base_cnpj, pa)),
+                      key=lambda run: (run["createdAt"], run["id"]), reverse=True)
+        if after_id is not None:
+            ids = [run["id"] for run in rows]
+            if str(after_id) not in ids:
+                raise CursorNotFound()
+            rows = rows[ids.index(str(after_id)) + 1:]
+        page = rows[:limit]
+        return RunSummaryPage.model_validate({
+            "items": page, "nextAfterId": page[-1]["id"] if len(rows) > limit else None})
 
     async def get_reconciliation_finding(self, finding_id, environment, base_cnpj):
         """Espelha GET /internal/v1/reconciliation-findings/:id: JOIN no run pelo escopo; 404 igual para os dois casos."""
@@ -532,6 +548,173 @@ def test_detail_is_read_only(client):
     finding_id = results(client, run_id).json()["itens"][0]["id"]
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         assert_error(client.call(method, f"{DETAIL_URL}/{finding_id}", params=SCOPE), 405, "METHOD_NOT_ALLOWED")
+
+
+# ---- SPEC 04A-2b.4 · lista GET /api/v1/conciliacoes ----
+
+LIST_SCOPE = {**SCOPE, "pa": fx.PA}
+ITEM_KEYS = {"runId", "evidenciaTipo", "corte", "criadoEm", "totalGrupos", "contagens"}
+
+
+def listing(http, **params):
+    return http.call("GET", URL, params={**LIST_SCOPE, **params})
+
+
+def seed(store, client, n, **overrides) -> list[str]:
+    """n cópias do run A–E, todas com o mesmo createdAt; devolve os ids na ordem da lista."""
+    base = store.runs[post(client, body()).json()["runId"]]
+    store.runs.clear()
+    for _ in range(n):
+        run = {**copy.deepcopy(base), "id": str(uuid4()), **overrides}
+        store.runs[run["id"]] = run
+    return sorted(store.runs, reverse=True)
+
+
+def test_list_runs_returns_both_kinds_without_hashes(client, store):
+    first = post(client, body()).json()
+    run = store.runs[first["runId"]]
+    gravado = {**copy.deepcopy(run), "id": str(uuid4()), "evidenceKind": "DADOS_GRAVADOS", "coverageOrigin": "DERIVADA",
+               "corte": "2027-02-11T12:00:00.123456Z", "createdAt": "2027-02-11T12:00:01.000000Z"}
+    store.runs[gravado["id"]] = gravado
+    response = listing(client)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert set(data) == {"aprovacaoFiscal", "itens", "proximoCursor"}
+    assert (data["aprovacaoFiscal"], data["proximoCursor"]) == ("NAO_APROVADA", None)
+    assert data["itens"] == [
+        {"runId": gravado["id"], "evidenciaTipo": "DADOS_GRAVADOS", "corte": "2027-02-11T12:00:00.123456Z",
+         "criadoEm": "2027-02-11T12:00:01Z", "totalGrupos": 5, "contagens": first["contagens"]},
+        {"runId": first["runId"], "evidenciaTipo": "SINTETICA_SOFTWARE", "corte": first["manifesto"]["corte"],
+         "criadoEm": first["criadoEm"], "totalGrupos": 5, "contagens": first["contagens"]},
+    ]
+    assert all(set(item) == ITEM_KEYS for item in data["itens"])
+    for value in (run["resultHash"], run["runKeySha256"], run["manifestSha256"], run["inputSha256"]):
+        assert value not in response.text
+    assert store.list_calls == [("demo", fx.BASE, fx.PA, None, 10)]
+
+
+def test_list_runs_empty_scope_is_200(client):
+    assert post(client, body()).status_code == 201
+    vazio = {"aprovacaoFiscal": "NAO_APROVADA", "itens": [], "proximoCursor": None}
+    for params in ({"pa": "2027-02"}, {"baseCnpj": "00999999"}):
+        response = listing(client, **params)
+        assert response.status_code == 200, response.text
+        assert response.json() == vazio
+
+
+def test_list_runs_pages_by_cursor_without_gap_or_repetition(client, store):
+    expected = seed(store, client, 23)
+    seen, cursor, sizes = [], None, []
+    for _ in range(4):
+        data = listing(client, **({"cursor": cursor} if cursor else {})).json()
+        seen += [item["runId"] for item in data["itens"]]
+        sizes.append(len(data["itens"]))
+        cursor = data["proximoCursor"]
+        if cursor is None:
+            break
+    assert sizes == [10, 10, 3] and seen == expected
+
+
+def test_list_cursor_is_bound_to_scope(client, store):
+    ids = seed(store, client, 3)
+    cursor = listing(client, limit=1).json()["proximoCursor"]
+    decoded = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    assert decoded == {"v": 1, "e": "demo", "b": fx.BASE, "p": fx.PA, "a": ids[0]}
+    assert [i["runId"] for i in listing(client, limit=1, cursor=cursor).json()["itens"]] == [ids[1]]
+    calls = len(store.list_calls)
+    # Outro PA e outra raiz: recusado antes de consultar a persistência.
+    assert_error(listing(client, cursor=cursor, pa="2027-02"), 400, "CURSOR_INVALID")
+    assert_error(listing(client, cursor=cursor, baseCnpj="00999999"), 400, "CURSOR_INVALID")
+    bad = [
+        "", "nao-e-base64!", cursor + "A", cursor[:-2], "A" * 513,
+        _cursor({**decoded, "v": 2}), _cursor({**decoded, "v": True}), _cursor({**decoded, "v": "1"}),
+        _cursor({**decoded, "e": "producao"}), _cursor({**decoded, "b": "00999999"}), _cursor({**decoded, "p": "2027-02"}),
+        _cursor({**decoded, "a": "1"}), _cursor({**decoded, "a": 1}), _cursor({**decoded, "a": None}),
+        _cursor({**decoded, "a": ids[0].upper()}),
+        _cursor({**decoded, "a": ids[0].replace("-", "")}),
+        _cursor({**decoded, "extra": 1}), _cursor({k: v for k, v in decoded.items() if k != "p"}),
+        base64.urlsafe_b64encode(b"[1,2]").rstrip(b"=").decode(),
+        base64.urlsafe_b64encode(b"\xff\xfe").rstrip(b"=").decode(),
+        base64.urlsafe_b64encode(json.dumps(decoded, sort_keys=True).encode()).rstrip(b"=").decode(),  # não canônico
+    ]
+    for value in bad:
+        assert_error(listing(client, cursor=value), 400, "CURSOR_INVALID")
+    assert len(store.list_calls) == calls
+    # Bem formado e do escopo, mas de um run que não existe nele: quem recusa é a persistência.
+    assert_error(listing(client, cursor=_cursor({**decoded, "a": str(uuid4())})), 400, "CURSOR_INVALID")
+    assert len(store.list_calls) == calls + 1
+
+
+@pytest.mark.parametrize("params", [
+    {"environment": None}, {"baseCnpj": None}, {"pa": None}, {"environment": "teste"}, {"baseCnpj": "abc12345"},
+    {"baseCnpj": "0012345"}, {"pa": "01/2027"}, {"pa": "2027-13"}, {"pa": "2019-12"}, {"limit": 0}, {"limit": 51},
+    {"limit": "x"}])
+def test_list_runs_rejects_invalid_query(client, store, params):
+    query = {key: value for key, value in {**LIST_SCOPE, **params}.items() if value is not None}
+    assert_error(client.call("GET", URL, params=query), 422, "INVALID")
+    assert store.list_calls == []
+
+
+@pytest.mark.parametrize("ambiente", ["homologacao", "producao"])
+def test_list_runs_other_environment_is_refused(client, store, ambiente):
+    assert_error(listing(client, environment=ambiente), 422, "AMBIENTE_NAO_SUPORTADO")
+    assert store.list_calls == []
+
+
+def test_list_runs_without_route_is_503(client, store, monkeypatch):
+    """Persistência antiga, sem a rota: 404 sem cursor é indisponibilidade, nunca CURSOR_INVALID nem lista vazia."""
+    async def sem_rota(*_args, **_kwargs):
+        raise NotFound()
+
+    monkeypatch.setattr(store, "list_reconciliation_runs", sem_rota)
+    assert_error(listing(client), 503, "SERVICE_UNAVAILABLE")
+
+
+def test_list_runs_persistence_down_is_503_without_detail(client, store):
+    store.runs_down = True
+    response = listing(client)
+    assert_error(response, 503, "SERVICE_UNAVAILABLE")
+    assert "detalhe-interno" not in response.text
+
+
+def test_list_runs_requires_session(store):
+    assert_error(Client().call("GET", URL, params=LIST_SCOPE), 401, "UNAUTHENTICATED")
+    assert store.list_calls == []
+
+
+def test_reader_lists_runs(client, store):
+    """Vínculo LEITURA lê a lista e continua sem poder criar execução."""
+    assert post(client, body()).status_code == 201
+    user_id = client.call("GET", "/api/auth/me").json()["id"]
+    store.estrito = True
+    store.vinculos[user_id] = {fx.BASE: "LEITURA"}
+    assert len(listing(client).json()["itens"]) == 1
+    assert_error(post(client, body()), 403, "FORBIDDEN")
+
+
+def test_persistence_client_lists_runs():
+    run_id = str(uuid4())
+    item = {"id": run_id, "evidenceKind": "DADOS_GRAVADOS", "corte": "2027-02-10T12:00:00.000000Z",
+            "createdAt": "2027-02-10T12:00:01.000000Z", "findingCount": 5,
+            "contagens": executar(fx.entrada()).contagens.model_dump(mode="json")}
+    recorder = Recorder(200, {"items": [{**item, "resultHash": "a" * 64}], "nextAfterId": run_id})
+    page = asyncio.run(recorder.store().list_reconciliation_runs("demo", fx.BASE, fx.PA))
+    assert (page.items[0].id, page.nextAfterId) == (run_id, run_id)
+    assert "resultHash" not in page.items[0].model_dump()
+    assert recorder.requests[0].method == "GET"
+    assert recorder.requests[0].url.path == "/internal/v1/reconciliation-runs"
+    escopo = {"environment": "demo", "baseCnpj": fx.BASE, "pa": fx.PA}
+    assert dict(recorder.requests[0].url.params) == {**escopo, "limit": "10"}
+    asyncio.run(recorder.store().list_reconciliation_runs("demo", fx.BASE, fx.PA, after_id=run_id, limit=3))
+    assert dict(recorder.requests[1].url.params) == {**escopo, "limit": "3", "after": run_id}
+    for bad in ({"findingCount": "5"}, {"id": "1"}, {"evidenceKind": "REAL"}, {"corte": "2027-02-10T12:00:00"},
+                {"contagens": {}}):
+        with pytest.raises(ValueError):
+            asyncio.run(Recorder(200, {"items": [{**item, **bad}], "nextAfterId": None}).store()
+                        .list_reconciliation_runs("demo", fx.BASE, fx.PA))
+    with pytest.raises(CursorNotFound):
+        asyncio.run(Recorder(404, {"code": "CURSOR_NOT_FOUND"}).store()
+                    .list_reconciliation_runs("demo", fx.BASE, fx.PA, after_id=run_id))
 
 
 def test_motor_and_hashes_run_off_the_event_loop(client, store, monkeypatch):

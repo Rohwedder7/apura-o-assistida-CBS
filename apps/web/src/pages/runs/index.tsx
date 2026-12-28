@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useReducer, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useReducer, useRef, useState } from "react";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { CircleHelp } from "lucide-react";
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { StatusBadge, StatusRule } from "@/components/status-badge";
 import { EmptyState, ErrorState, LoadingState, NotFoundState, RestrictedState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge, Panel } from "@/components/ui/card";
-import { Field, Select } from "@/components/ui/input";
+import { Field, Input } from "@/components/ui/input";
 import { Pager, PageStep } from "@/components/ui/pagination";
 import { SELECTED_ITEM, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, ApiError, companySchema } from "@/lib/api";
@@ -19,7 +19,11 @@ import {
   toDetailView, toRow,
 } from "@/lib/conciliacoes";
 import { abbreviateKey, formatPa, splitKey } from "@/lib/demo";
-import { avancar, emCurso, type EnvioGravado, iniciar, repetir } from "@/lib/execucao-gravada";
+import { avancar, emCurso, type EnvioGravado, type ErrosGravado, iniciar, repetir } from "@/lib/execucao-gravada";
+import {
+  chaveLista, classificarErro, fetchExecucoes, linhaExecucao, listaDe, listaInicial, listaReducer, paginaAnterior, type Posicao,
+  posicaoDe, primeiraPagina, proximaPagina, quantidadeNaPagina, validarEscopo,
+} from "@/lib/execucoes-lista";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
 import { Link, navigate, useSearch } from "@/lib/router";
 import { useResource } from "@/lib/use-resource";
@@ -36,10 +40,13 @@ type Send =
   | { kind: "done"; created: boolean; movedTo?: RunScope };
 
 const RESULTS_HEADING = "resultados-execucao-heading";
+const LISTA_HEADING = "execucoes-registradas-heading";
 const PATH = "/execucoes";
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium", timeZone: "America/Sao_Paulo" });
 const asApiError = (failure: unknown) => failure instanceof ApiError ? failure : new ApiError(0, "Falha inesperada. Tente novamente.");
-const focusResults = () => window.requestAnimationFrame(() => document.getElementById(RESULTS_HEADING)?.focus());
+const focusHeading = (id: string) => window.requestAnimationFrame(() => document.getElementById(id)?.focus());
+const focusResults = () => focusHeading(RESULTS_HEADING);
+const focusLista = () => focusHeading(LISTA_HEADING);
 /** Botão Detalhe visível da linha (tabela >=640px ou cartão <640px). O id já passou pela validação de UUID. */
 const findTrigger = (id: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-detail-trigger="${CSS.escape(id)}"]`))
   .find((element) => element.offsetParent !== null);
@@ -70,14 +77,15 @@ export default function RunsPage() {
   const [invalid, setInvalid] = useState<string>();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previous = useRef({ resultado, scope: scopeKey });
-  // Opções do seletor: só o que existe (fixture A–E, empresas cadastradas, PA da execução e valores já vistos na URL).
+  // Muda quando uma execução é criada ou o mesmo escopo é reaplicado: a lista volta à primeira página.
+  const [versao, setVersao] = useState(0);
+  const atualizarLista = () => setVersao((value) => value + 1);
+  // Sugestões de raiz: só o que existe (fixture A–E, empresas cadastradas e raízes já vistas na URL).
   const companies = useResource((signal) => api("GET", "/companies", companiesSchema, undefined, signal), []);
-  const seen = useRef({ raiz: new Set<string>(), pa: new Set<string>() });
-  seen.current.raiz.add(scope.raiz);
-  seen.current.pa.add(scope.pa);
+  const seen = useRef(new Set<string>());
+  seen.current.add(scope.raiz);
   const raizOptions = mergeScopeOptions([DEFAULT_RUN_SCOPE.raiz], (companies.data ?? []).map((company) => raizFromCnpj(company.cnpj)),
-    [...seen.current.raiz]);
-  const paOptions = mergeScopeOptions([DEFAULT_RUN_SCOPE.pa], [state.page?.manifesto.escopo.pa], [...seen.current.pa]);
+    [...seen.current]);
 
   // Envio: cancelado ao desmontar. Repetir (StrictMode ou nova tentativa) reenvia o mesmo conteúdo; o servidor
   // devolve a mesma execução (idempotência por conteúdo, ADR 012 D3).
@@ -91,6 +99,7 @@ export default function RunsPage() {
         const runScope = scopeOfRun(created.manifesto.escopo);
         const current = parseRunScope(window.location.search);
         setSend({ kind: "done", created: created.created, movedTo: runScopeKey(runScope) === runScopeKey(current) ? undefined : runScope });
+        atualizarLista();
         navigate(`${PATH}${buildRunSearch({ run: created.runId, scope: runScope })}`);
         focusResults();
       })
@@ -110,6 +119,7 @@ export default function RunsPage() {
       if (!proximo) return;
       setEnvio(proximo);
       if (proximo.kind !== "pronto") return;
+      atualizarLista();
       navigate(`${PATH}${buildRunSearch({ run: proximo.run, scope: proximo.scope })}`);
       focusResults();
     });
@@ -151,7 +161,7 @@ export default function RunsPage() {
     return () => controller.abort();
   }, [resultado, detailAttempt, scopeKey]);
 
-  // Foco: abrir leva ao título do detalhe; trocar o escopo leva ao título dos resultados (a lista é outra); fechar
+  // Foco: abrir leva ao título do detalhe; trocar o escopo leva ao título das execuções (a lista é outra); fechar
   // (botão ou Voltar) devolve ao botão Detalhe da mesma linha, salvo se o foco já está num controle da página
   // (ex.: Próxima, que leva aos resultados).
   useEffect(() => {
@@ -165,7 +175,7 @@ export default function RunsPage() {
     const active = document.activeElement;
     if (!scopeChanged && active && active !== document.body && active.closest("main") !== null) return;
     if (plan.kind === "trigger") findTrigger(plan.id)?.focus();
-    else document.getElementById(RESULTS_HEADING)?.focus();
+    else document.getElementById(scopeChanged ? LISTA_HEADING : RESULTS_HEADING)?.focus();
   }, [resultado, scopeKey]);
 
   const openDetail = (id: string) => {
@@ -203,11 +213,22 @@ export default function RunsPage() {
     navigate(`${PATH}${buildRunSearch({ run, cursor: next, scope })}`);
     focusResults();
   };
+  // Abrir uma execução da lista: nova entrada de histórico no mesmo escopo, sem cursor nem resultado. Os avisos de
+  // sucesso falam da execução anterior e saem. Na que já está aberta, só o foco muda.
+  const abrir = (id: string) => {
+    if (id !== run) {
+      setInvalid(undefined);
+      setSend((atual) => atual.kind === "done" ? { kind: "idle" } : atual);
+      setEnvio((atual) => atual.kind === "pronto" ? { kind: "idle" } : atual);
+      navigate(`${PATH}${buildRunSearch({ run: id, scope })}`);
+    }
+    focusResults();
+  };
   // Trocar raiz ou PA: nova entrada de histórico sem cursor nem resultado (o detalhe fecha); o efeito de foco leva ao
-  // título dos resultados. Escopo igual ao atual não mexe na URL; só leva o foco à lista.
+  // título das execuções. Escopo igual ao atual não mexe na URL; recarrega a lista e leva o foco a ela.
   const applyScope = (next: RunScope) => {
     setInvalid(undefined);
-    if (runScopeKey(next) === scopeKey) { focusResults(); return; }
+    if (runScopeKey(next) === scopeKey) { atualizarLista(); focusLista(); return; }
     navigate(`${PATH}${changeScopeSearch(search, next)}`);
   };
   const header = runHeader(run, state);
@@ -253,10 +274,14 @@ export default function RunsPage() {
         </Panel>
       </div>
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+        <Panel title="Execuções registradas" headingId={LISTA_HEADING} bodyClassName="p-0"
+          description="Execuções já gravadas na raiz e no PA escolhidos, da mais recente para a mais antiga. Abrir uma delas não recalcula nada.">
+          <ScopeForm key={scopeKey} scope={scope} raizOptions={raizOptions}
+            companiesFailed={companies.error !== undefined} onApply={applyScope} />
+          <ListaExecucoes scope={scope} versao={versao} run={run} onAbrir={abrir} />
+        </Panel>
         <Panel title="Resultados" headingId={RESULTS_HEADING}
           description="Um grupo por documento e métrica. Valores exatos, sem arredondamento." bodyClassName="p-0">
-          <ScopeForm key={scopeKey} scope={scope} raizOptions={raizOptions} paOptions={paOptions}
-            companiesFailed={companies.error !== undefined} onApply={applyScope} />
           <ResultsView run={run} cursor={cursor} scope={scope} state={state} stack={stack} selected={resultado} onOpen={openDetail}
             onScope={applyScope}
             onNext={(next) => go(next, [...stack, cursor])}
@@ -271,30 +296,124 @@ export default function RunsPage() {
 }
 
 /**
- * Escopo da lista. Aplicar é explícito (botão), para trocar de opção com o teclado não mudar o contexto a cada seta
- * (WCAG 3.2.2). As opções são só valores existentes: os da demonstração, os das empresas e os já vistos na página.
+ * Escopo das execuções e dos resultados. Aplicar é explícito (botão), para digitar não mudar o contexto (WCAG 3.2.2).
+ * As sugestões de raiz são só valores existentes; qualquer raiz e PA válidos podem ser digitados.
  */
-function ScopeForm({ scope, raizOptions, paOptions, companiesFailed, onApply }: {
-  scope: RunScope; raizOptions: string[]; paOptions: string[]; companiesFailed: boolean; onApply(scope: RunScope): void;
+function ScopeForm({ scope, raizOptions, companiesFailed, onApply }: {
+  scope: RunScope; raizOptions: string[]; companiesFailed: boolean; onApply(scope: RunScope): void;
 }) {
   const [raiz, setRaiz] = useState(scope.raiz);
-  const [pa, setPa] = useState(scope.pa);
-  const submit = (event: FormEvent) => { event.preventDefault(); onApply({ ambiente: scope.ambiente, raiz, pa }); };
-  return <form onSubmit={submit} aria-label="Escopo dos resultados"
+  const [pa, setPa] = useState(() => formatPa(scope.pa));
+  const [erros, setErros] = useState<ErrosGravado>({});
+  const form = useRef<HTMLFormElement>(null);
+  const sugestoes = useId();
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const lido = validarEscopo(raiz, pa);
+    if ("erros" in lido) {
+      setErros(lido.erros);
+      (form.current?.elements.namedItem(lido.erros.raiz ? "raiz" : "pa") as HTMLInputElement | null)?.focus();
+      return;
+    }
+    setErros({});
+    setRaiz(lido.scope.raiz);
+    setPa(formatPa(lido.scope.pa));
+    onApply(lido.scope);
+  };
+  return <form ref={form} noValidate onSubmit={submit} aria-label="Escopo das execuções"
     className="grid gap-3 border-b border-regua px-gutter py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
-    <Field label="Raiz do CNPJ"
-      hint={companiesFailed ? "Empresas cadastradas indisponíveis agora; a lista pode estar incompleta." : "Raízes já usadas nesta página e das empresas cadastradas."}>
-      {(props) => <Select {...props} name="raiz" value={raiz} onChange={(event) => setRaiz(event.target.value)} className="font-mono">
-        {raizOptions.map((value) => <option key={value} value={value}>{value}</option>)}
-      </Select>}
+    <Field label="Raiz do CNPJ" error={erros.raiz}
+      hint={companiesFailed ? "8 caracteres da matriz. Sugestões das empresas cadastradas indisponíveis agora." : "8 caracteres da matriz."}>
+      {(props) => <>
+        <Input {...props} name="raiz" required maxLength={8} list={sugestoes} autoComplete="off" autoCapitalize="characters" spellCheck={false}
+          className="font-mono" value={raiz}
+          onChange={(event) => { setRaiz(event.target.value); setErros((atual) => ({ ...atual, raiz: undefined })); }} />
+        <datalist id={sugestoes}>{raizOptions.map((value) => <option key={value} value={value} />)}</datalist>
+      </>}
     </Field>
-    <Field label="Período de apuração (PA)" hint="Ambiente Demonstração. A lista traz os períodos já vistos nesta página.">
-      {(props) => <Select {...props} name="pa" value={pa} onChange={(event) => setPa(event.target.value)} className="tabular">
-        {paOptions.map((value) => <option key={value} value={value}>{formatPa(value)}</option>)}
-      </Select>}
+    <Field label="Período de apuração (PA)" hint="Mês e ano, por exemplo 08/2026. Ambiente Demonstração." error={erros.pa}>
+      {(props) => <Input {...props} name="pa" required autoComplete="off" className="tabular" value={pa}
+        onChange={(event) => { setPa(event.target.value); setErros((atual) => ({ ...atual, pa: undefined })); }} />}
     </Field>
     <div className="sm:pt-[1.625rem]"><Button type="submit" variant="outline">Aplicar escopo</Button></div>
   </form>;
+}
+
+/** Execuções gravadas do escopo. Chave, cursores e textos estão em lib/execucoes-lista.ts; aqui só a carga e a disposição. */
+function ListaExecucoes({ scope, versao, run, onAbrir }: {
+  scope: RunScope; versao: number; run?: string; onAbrir(id: string): void;
+}) {
+  const chave = chaveLista(scope, versao);
+  const [estado, dispatch] = useReducer(listaReducer, listaInicial);
+  const [guardada, setPosicao] = useState<Posicao>(() => primeiraPagina(chave));
+  const [tentativa, setTentativa] = useState(0);
+  const posicao = posicaoDe(guardada, chave);
+  const { cursor } = posicao;
+  useEffect(() => {
+    const controller = new AbortController();
+    dispatch({ type: "load", chave, cursor });
+    fetchExecucoes(scope, cursor, controller.signal)
+      .then((page) => dispatch({ type: "loaded", chave, cursor, page }))
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted) dispatch({ type: "failed", chave, cursor, error: asApiError(failure) });
+      });
+    return () => controller.abort();
+  }, [chave, cursor, tentativa]);
+  const ir = (proxima: Posicao) => { setPosicao(proxima); focusLista(); };
+
+  const { page, loading, error } = listaDe(estado, chave);
+  if (error) {
+    const falha = classificarErro(error);
+    if (falha.kind === "restrito") {
+      return <div className="p-gutter"><RestrictedState title="Execuções não disponíveis nesta raiz">
+        Confira a raiz ou peça acesso a um administrador.
+      </RestrictedState></div>;
+    }
+    if (falha.kind === "cursor") {
+      return <ErrorState embedded title="Marcador de página inválido" error={falha.error} onRetry={() => ir(primeiraPagina(chave))} />;
+    }
+    return <ErrorState embedded title="Não foi possível carregar as execuções" error={falha.error}
+      onRetry={() => setTentativa((value) => value + 1)} />;
+  }
+  if (!page) return <div className="p-gutter"><LoadingState label="Carregando as execuções registradas" /></div>;
+  if (page.itens.length === 0) {
+    return <EmptyState embedded title="Nenhuma execução neste escopo">
+      Não há execução registrada para a raiz <span className="font-mono">{scope.raiz}</span> no PA{" "}
+      <span className="tabular">{formatPa(scope.pa)}</span>. Confira o escopo ou crie uma execução.
+    </EmptyState>;
+  }
+  const { proximoCursor } = page;
+  return <div aria-busy={loading || undefined}>
+    <p className="m-0 border-b border-regua px-gutter py-2 text-[13px] text-muted-foreground">Nenhuma execução desta lista tem aprovação fiscal.</p>
+    <ul className="m-0 list-none divide-y divide-regua p-0" aria-labelledby={LISTA_HEADING}>
+      {page.itens.map(linhaExecucao).map((linha) => {
+        const aberta = linha.id === run;
+        return <li key={linha.id} aria-current={aberta ? "true" : undefined}
+          className={cn("grid gap-3 px-gutter py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center", aberta && SELECTED_ITEM)}>
+          <div className="grid min-w-0 gap-1 text-[13px]">
+            <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-sm font-medium tabular">{linha.registrada}</span>
+              <Badge tone="neutral">{linha.tipo}</Badge>
+              {aberta && <Badge tone="info">Aberta</Badge>}
+            </p>
+            <p className="m-0 flex flex-wrap gap-x-3 gap-y-1 text-tinta-2 tabular">
+              <span>Execução <span data-ident className="font-mono">{linha.curto}</span></span>
+              {linha.corte && <span>{linha.corte}</span>}
+            </p>
+            <p className="m-0 text-muted-foreground tabular">{linha.contagens}</p>
+          </div>
+          <div><Button variant="outline" size="sm" onClick={() => onAbrir(linha.id)}>
+            Abrir<span className="sr-only">{linha.acao}</span></Button></div>
+        </li>;
+      })}
+    </ul>
+    <Pager label="Paginação das execuções">
+      <p role="status" className="m-0 mr-auto tabular">{loading ? "Carregando página…" : quantidadeNaPagina(page.itens.length)}</p>
+      <PageStep dir="prev" disabled={loading || posicao.anteriores.length === 0} onClick={() => ir(paginaAnterior(posicao))} />
+      <PageStep dir="next" disabled={loading || proximoCursor === null}
+        onClick={() => proximoCursor !== null && ir(proximaPagina(posicao, proximoCursor))} />
+    </Pager>
+  </div>;
 }
 
 function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onScope, onNext, onPrevious, onFirst, onRetry }: {
@@ -304,7 +423,7 @@ function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onSco
 }) {
   if (!run) {
     return <EmptyState embedded title="Nenhuma execução selecionada">
-      Crie uma execução sobre os dados gravados ou execute o caso A–E. Os resultados aparecem aqui e o endereço da página guarda a execução.
+      Abra uma execução registrada, crie uma sobre os dados gravados ou execute o caso A–E. Os resultados aparecem aqui e o endereço da página guarda a execução.
     </EmptyState>;
   }
   if (state.error) {

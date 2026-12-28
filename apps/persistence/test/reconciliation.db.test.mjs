@@ -9,7 +9,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
-import { PrismaClient } from "../dist/generated/client.js";
+import { Prisma, PrismaClient } from "../dist/generated/client.js";
 import {
   ADMIN_URL, AUTH, FIXTURES_DIR, batchBody, claim, createDatabase, prismaCli, sapDraftBody, sapDraftOp, sapRow, server,
   sha, withClient,
@@ -223,6 +223,127 @@ describe("leitura por keyset", () => {
     const plan = await db(`EXPLAIN SELECT "ordinal" FROM "ReconciliationFinding" WHERE "runId" = $1::uuid
       AND "ordinal" > 600 ORDER BY "ordinal" LIMIT 501`, [id]);
     assert.ok(!plan.map((row) => row["QUERY PLAN"]).join("\n").includes("Sort"), "keyset coberto pelo índice único");
+  });
+});
+
+// SPEC 04A-2b.4 · lista dos runs de um escopo. O run é append-only: cada teste usa a própria raiz.
+describe("lista de runs do escopo", () => {
+  const PA = "2027-01";
+  const RESUMO = ["contagens", "corte", "createdAt", "evidenceKind", "findingCount", "id"];
+  const list = (baseCnpj, query = "", pa = PA) => app.inject({
+    method: "GET", headers: AUTH, url: `${base}?environment=demo&baseCnpj=${baseCnpj}&pa=${pa}${query}`,
+  });
+  const porId = (a, b) => (a < b ? 1 : -1);
+
+  /** n runs sem resultados num único INSERT: todos com o mesmo createdAt (o CURRENT_TIMESTAMP da transação). */
+  const empatados = (baseCnpj, n, createdAt = null) => db(`
+    INSERT INTO "ReconciliationRun" ("id", "environment", "baseCnpj", "pa", "corte", "layout", "regraVersao",
+      "tolerancia", "agregacao", "manifestSha256", "inputSha256", "runKeySha256", "resultHash", "evidenceKind",
+      "coverageOrigin", "rfbItems", "sapItems", "contagens", "ponte", "findingCount", "createdAt")
+    SELECT gen_random_uuid(), 'demo', $1::text, '${PA}', '2027-02-10T12:00:00Z', 'sap-sint-1', 'debito-normal-v1', 0,
+      '{}'::jsonb, repeat('a', 64), repeat('b', 64), encode(sha256(convert_to(concat_ws(':', $1::text, $4::text, g), 'UTF8')), 'hex'),
+      repeat('c', 64), 'SINTETICA_SOFTWARE', 'INJETADA', 0, 0, $2::jsonb, '{}'::jsonb, 0,
+      coalesce($4::text::timestamptz, CURRENT_TIMESTAMP)
+    FROM generate_series(1, $3::int) AS g RETURNING "id"::text AS id`,
+  [baseCnpj, JSON.stringify(syntheticRun(0).contagens), n, createdAt]).then((rows) => rows.map((row) => row.id));
+
+  async function todas(baseCnpj, limit) {
+    const ids = [];
+    let after = "";
+    for (;;) {
+      const response = await list(baseCnpj, `&limit=${limit}${after}`);
+      assert.equal(response.statusCode, 200, response.body);
+      const page = response.json();
+      ids.push(...page.items.map((item) => item.id));
+      if (page.nextAfterId === null) return ids;
+      assert.ok(ids.length < 100, "a paginação não termina");
+      assert.equal(page.items.length, limit);
+      after = `&after=${page.nextAfterId}`;
+    }
+  }
+
+  test("lista os runs do escopo por createdAt e id, sem hashes", async () => {
+    const baseCnpj = freshBase();
+    const antigo = (await post(syntheticRun(3, { baseCnpj }))).json();
+    const gravado = syntheticRun(0, { baseCnpj, runKeySha256: sha("lista-gravado"), evidenceKind: "DADOS_GRAVADOS",
+      coverageOrigin: "DERIVADA", corte: "2027-02-10T12:00:00.123456Z" });
+    const recente = (await post(gravado)).json();
+    const response = await list(baseCnpj);
+    assert.equal(response.statusCode, 200, response.body);
+    const { items, nextAfterId } = response.json();
+    assert.equal(nextAfterId, null);
+    assert.deepEqual(items, [recente, antigo].map((run) => Object.fromEntries(RESUMO.map((key) => [key, run[key]]))));
+    assert.deepEqual(items.map((item) => item.evidenceKind), ["DADOS_GRAVADOS", "SINTETICA_SOFTWARE"]);
+    assert.equal(items[0].corte, "2027-02-10T12:00:00.123456Z", "microssegundos preservados");
+    for (const item of items) assert.deepEqual(Object.keys(item).sort(), RESUMO);
+  });
+
+  test("não lista run de outra raiz ou PA; escopo sem runs é lista vazia; cursor de outro escopo = 404", async () => {
+    const baseCnpj = freshBase();
+    const outra = freshBase();
+    const [daRaiz] = await empatados(baseCnpj, 1);
+    const [daOutra] = await empatados(outra, 1);
+    assert.deepEqual((await list(baseCnpj)).json().items.map((item) => item.id), [daRaiz]);
+    assert.deepEqual((await list(outra)).json().items.map((item) => item.id), [daOutra]);
+    assert.deepEqual((await list(baseCnpj, "", "2027-02")).json(), { items: [], nextAfterId: null });
+    for (const response of [await list(baseCnpj, `&after=${daOutra}`), await list(baseCnpj, `&after=${daRaiz}`, "2027-02"),
+      await list(baseCnpj, `&after=${randomUUID()}`)]) {
+      assert.equal(response.statusCode, 404, response.body);
+      assert.equal(response.json().code, "CURSOR_NOT_FOUND");
+    }
+  });
+
+  test("keyset desempata por id e percorre todas as páginas, sem repetir nem pular", async () => {
+    const baseCnpj = freshBase();
+    // Do mais antigo para o mais novo: 3, 7 e 2 runs, cada grupo com um único createdAt. Só um microssegundo separa os
+    // dois últimos grupos: um cursor com a precisão do Date do JS erraria a página.
+    const grupos = [];
+    for (const [n, createdAt] of [[3, "2027-01-09T09:00:00Z"], [7, "2027-01-10T08:00:00.000001Z"],
+      [2, "2027-01-10T08:00:00.000002Z"]]) grupos.unshift((await empatados(baseCnpj, n, createdAt)).sort(porId));
+    const esperado = grupos.flat();
+    for (const limit of [1, 2, 3, 5, 12, 50]) assert.deepEqual(await todas(baseCnpj, limit), esperado, `limit=${limit}`);
+  });
+
+  test("2000 runs na raiz: página e EXPLAIN ANALYZE", async (t) => {
+    const baseCnpj = freshBase();
+    const ids = (await empatados(baseCnpj, 2000)).sort(porId);
+    await db(`ANALYZE "ReconciliationRun"`);
+    const capturadas = [];
+    const espiao = new Proxy(prisma, { get: (alvo, nome) => (nome !== "$queryRaw" ? Reflect.get(alvo, nome)
+      : (strings, ...values) => { capturadas.push(Prisma.sql(strings, ...values)); return alvo.$queryRaw(strings, ...values); }) });
+    const medida = server(espiao);
+    const tempos = [];
+    try {
+      for (const after of ["", `&after=${ids[999]}`, `&after=${ids[1989]}`]) {
+        for (let volta = 0; volta < 20; volta += 1) {
+          const inicio = performance.now();
+          const response = await medida.inject({ method: "GET", headers: AUTH,
+            url: `${base}?environment=demo&baseCnpj=${baseCnpj}&pa=${PA}${after}` });
+          tempos.push(performance.now() - inicio);
+          assert.equal(response.statusCode, 200, response.body);
+          const inicioPagina = after === "" ? 0 : ids.indexOf(after.slice(7)) + 1;
+          assert.deepEqual(response.json().items.map((item) => item.id), ids.slice(inicioPagina, inicioPagina + 10));
+        }
+      }
+    } finally {
+      await medida.close();
+    }
+    tempos.sort((a, b) => a - b);
+    const maximo = tempos.at(-1);
+    t.diagnostic(`rota: mediana ${tempos[30].toFixed(1)} ms, máximo ${maximo.toFixed(1)} ms em ${tempos.length} leituras`);
+    // As consultas emitidas pela rota: a primeira página e a do meio (relê o cursor, depois lê a página).
+    for (const [nome, consulta] of [["primeira", capturadas[0]], ["cursor", capturadas[20]], ["meio", capturadas[21]]]) {
+      const [linha] = await db(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${consulta.text}`, consulta.values);
+      const plano = linha["QUERY PLAN"][0];
+      const nos = [];
+      const visitar = (no) => { nos.push(no["Index Name"] ? `${no["Node Type"]}(${no["Index Name"]})` : no["Node Type"]);
+        (no.Plans ?? []).forEach(visitar); };
+      visitar(plano.Plan);
+      t.diagnostic(`${nome}: ${nos.join(" > ")}; buffers=${plano.Plan["Shared Hit Blocks"] + plano.Plan["Shared Read Blocks"]}; `
+        + `execução=${plano["Execution Time"]} ms; planejamento=${plano["Planning Time"]} ms`);
+      assert.ok(plano["Execution Time"] < 500, `${nome}: ${plano["Execution Time"]} ms`);
+    }
+    assert.ok(maximo < 500, `rota: ${maximo} ms`);
   });
 });
 

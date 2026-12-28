@@ -145,6 +145,18 @@
         "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
       "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "ad765d8",
         "arquivos": ["apps/web/src/lib/api.ts", "apps/web/src/lib/capabilities.ts", "apps/web/src/lib/conciliacoes.ts", "apps/web/src/lib/execucao-gravada.ts", "apps/web/src/lib/routes.ts", "apps/web/src/pages/imports/confirmacao.tsx", "apps/web/src/pages/runs/criar-gravado.tsx", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "apps/web/test/execucao-gravada.test.ts", "apps/web/test/importacao-sap-03c.test.ts", "apps/web/test/routes.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json"]}
+    },
+    {
+      "id": "C05", "spec": "04A", "estado": "concluida", "depende_de": ["C04"],
+      "escopo": "Fatia 04A-2b.4 (U2): listar em /execucoes os runs gravados de uma raiz e PA e reabri-los. Pode mudar: apps/persistence/src/reconciliation.ts; apps/api/cbs/conciliacao.py, conciliacao_runs.py, persistence.py e access.py; apps/web/src/lib/execucoes-lista.ts (novo), conciliacoes.ts (inclui a concordância de \"1 grupo\") e execucao-gravada.ts; apps/web/src/pages/runs/index.tsx; os testes reconciliation.test.mjs, reconciliation.db.test.mjs, test_conciliacao_rotas.py, test_acesso_empresa.py, execucoes-lista.test.ts (novo), execucao-gravada.test.ts e conciliacoes-gravados.test.ts (nestes dois, só asserções que ficam falsas); harness/smoke_conciliacao.py; a lacuna em docs/specs/SPEC-04A-motor-debitos.md; docs/decisions/012-run-conciliacao.md; harness/coverage-baseline.json (só reduzir) e este arquivo. Não pode mudar: migrations, schema.prisma, server.ts, motor, hashes, nginx, DESIGN.md, tokens, criar-gravado.tsx, critérios da SPEC, premissas fiscais, volumes do cbs-local; sem outros ambientes, dependência nova, commit, push, PR, dado real ou --aceitar-piora.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-28): fatia 04A-2b.4, seus textos e decisões",
+      "evidencia": {"data": "2026-12-28", "secao": "Fase 04A-2b.4 · listar e reabrir execuções (2026-12-28)",
+        "identificador": "2ba2dfb70272d7d8e2c375da9f9f0b4e9ba32bf678bf65bf4c55a2c6d56a3ca4"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {"02C": "Fase 02C · fatos versionados e declaração de cobertura (2026-12-04)",
+        "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "cd82e2b",
+        "arquivos": ["apps/api/cbs/access.py", "apps/api/cbs/conciliacao.py", "apps/api/cbs/conciliacao_runs.py", "apps/api/cbs/persistence.py", "apps/api/tests/test_acesso_empresa.py", "apps/api/tests/test_conciliacao_rotas.py", "apps/persistence/src/reconciliation.ts", "apps/persistence/test/reconciliation.db.test.mjs", "apps/persistence/test/reconciliation.test.mjs", "apps/web/src/lib/conciliacoes.ts", "apps/web/src/lib/execucoes-lista.ts", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "apps/web/test/execucao-gravada.test.ts", "apps/web/test/execucoes-lista.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json", "harness/smoke_conciliacao.py"]}
     }
   ]
 }
@@ -872,3 +884,15 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-103707` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready` e serve a tela nova, que não foi aberta nele. Commit autorizado pelo usuário, sem push.
 - Recuperação: reverter os arquivos da tarefa C04 para `ad765d8` e reconstruir a web; não há migration. Runs criados permanecem.
 - Próxima ação: do usuário, decidir o push e a próxima fatia; sugestão, listar os runs em `/execucoes`. Próximo teste: a tela precisa mostrar os runs já gravados de uma raiz e PA; hoje um run só reabre pelo endereço ou repetindo o mesmo corte.
+
+## Fase 04A-2b.4 · listar e reabrir execuções (2026-12-28)
+
+- Entrega: `/execucoes` lista os runs gravados de uma raiz e PA, sintéticos e de dados gravados, do mais recente para o mais antigo, 10 por página, e reabre qualquer um sem recalcular. Raiz e PA passam a ser digitados. Rotas novas: `GET /api/v1/conciliacoes` e `GET /internal/v1/reconciliation-runs` ([ADR 012](../decisions/012-run-conciliacao.md)). Textos e decisões aprovados pelo Fiscal; "1 grupos" virou "1 grupo".
+- Cursor opaco, amarrado a ambiente, raiz e PA: de outro escopo ou adulterado = `400 CURSOR_INVALID`. Persistência sem a rota = `503`.
+- Resultados desta execução: vermelho antes (persistência 17 sem banco e 4 com banco, API 25, web o arquivo novo inteiro); 27 mutações detectadas; web 387, API 2107, persistência 463 e `test:db` 375 aprovados; `verify.py` e os dois gates aprovados. Baseline de cobertura só reduzida, sem `--aceitar-piora`.
+- Medição com 2000 runs no mesmo PA, PostgreSQL 17 local: mediana de 1,9 ms na rota e até 2,3 ms no banco, com Seq Scan. Sem migration nem índice.
+- Navegador: projeto Compose descartável, já removido, com `smoke_conciliacao.py` aprovado nos dois modos. Conferidos: campos inválidos sem envio, paginação de 13 runs, abrir da segunda página e Voltar com a lista na mesma página, troca de escopo com run aberto, lista vazia, criação pelos dois caminhos atualizando a lista, API parada (504) e recuperação, ordem do Tab, 390 a 1440 px sem rolagem horizontal da página. Perfil Leitura vê a lista, não cria e recebe o aviso na raiz sem vínculo. Login do usuário só na conta de Leitura; a criação foi testada com ela promovida a Operação, não como administrador.
+- Limites: premissas NAO_APROVADA; só `demo`; sem busca, filtro nem total; em 390 px a lista fica abaixo dos painéis de criação; depois de "Tentar novamente", o foco vai para a página (o Tab seguinte entra na lista); "Executar run sintético" aparece habilitado para Leitura, anterior à fatia; `.tsx` sem teste de renderização; linhas da medição mais estreitas que as reais; axe/Lighthouse não executados. Nenhum critério da SPEC-04A foi marcado. A CI não rodou.
+- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-112914` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready` e serve a tela nova, que não foi aberta nele. Commit autorizado pelo usuário, sem push.
+- Recuperação: reverter os arquivos da tarefa C05 para `cd82e2b` e reconstruir web, API e persistência, nessa ordem; não há migration nem dado novo.
+- Próxima ação: do usuário, decidir o push e a próxima fatia; o Fiscal decide as premissas. Próximo teste: a CI precisa rodar no Linux com C03 a C05, que ainda não foram enviadas; hoje só há prova local.

@@ -12,7 +12,7 @@ import { parseRunScope, type RunScope, scopeParams, type Situacao } from "./url-
  *
  * - A tela cria os dois runs, cada um com o próprio corpo e a própria resposta: o sintético (a fixture A–E injetada,
  *   desacoplada do lote SAP enviado) e o de dados gravados (04A-2b.3; campos, estados e recusas em execucao-gravada.ts).
- *   Nada aqui deriva natureza, modelo, origem, sinal ou cobertura.
+ *   Nada aqui deriva natureza, modelo, origem, sinal ou cobertura. A lista das execuções fica em execucoes-lista.ts.
  * - Idempotência é por conteúdo (ADR 012 D3): o servidor não aceita Idempotency-Key nesta rota; mesma evidência =
  *   mesmo runKey = 200 com a execução existente. Repetir a intenção é reenviar o mesmo corpo.
  * - Dinheiro é string decimal do contrato; nunca Number, parseFloat ou toFixed. Chave e raiz são texto.
@@ -48,6 +48,11 @@ const itensPorLado = { rfb: z.number().int(), sap: z.number().int() };
 const evidenciaSinteticaSchema = z.object({ tipo: z.literal("SINTETICA_SOFTWARE"), coberturaOrigem: z.literal("INJETADA"), ...itensPorLado });
 const evidenciaGravadaSchema = z.object({ tipo: z.literal("DADOS_GRAVADOS"), coberturaOrigem: z.literal("DERIVADA"), ...itensPorLado });
 
+export const contagensSchema = z.object({
+  grupos: z.number().int(), pares: z.number().int(), conciliados: z.number().int(), divergentes: z.number().int(),
+  dentroDaTolerancia: z.number().int(), unilaterais: z.number().int(), porStatus: z.record(z.string(), z.number().int()),
+});
+
 const resumoSchema = z.object({
   runId: z.string().min(1),
   aprovacaoFiscal: z.literal("NAO_APROVADA"),
@@ -56,10 +61,7 @@ const resumoSchema = z.object({
     regraVersao: z.string(), tolerancia: money, agregacao: z.record(z.string(), z.string()),
   }),
   hashResultado: z.string(), chaveExecucao: z.string(), entradaSha256: z.string(),
-  contagens: z.object({
-    grupos: z.number().int(), pares: z.number().int(), conciliados: z.number().int(), divergentes: z.number().int(),
-    dentroDaTolerancia: z.number().int(), unilaterais: z.number().int(), porStatus: z.record(z.string(), z.number().int()),
-  }),
+  contagens: contagensSchema,
   ponte: z.object({
     totalSap: money, totalRfb: money, diferencaTotais: money, somaDeltasPares: money, somaSoSap: money, somaSoReceita: money,
     ponteCalculada: money, fecha: z.boolean(), naoElegiveis: z.array(z.unknown()),
@@ -168,7 +170,7 @@ export type RunHeader = { titulo: string; selo?: string; descricao?: string; avi
 
 const HEADER_SEM_RUN: RunHeader = {
   titulo: "Execuções de conciliação",
-  descricao: "Crie uma execução sobre os dados gravados ou execute o caso de demonstração A–E. Abrir uma execução pelo endereço não recalcula nada nem consulta a Receita Federal.",
+  descricao: "Crie uma execução sobre os dados gravados, execute o caso de demonstração A–E ou abra uma execução registrada. Abrir uma execução não recalcula nada nem consulta a Receita Federal.",
 };
 const HEADER_SINTETICO: RunHeader = {
   titulo: "Execução sintética",
@@ -238,7 +240,7 @@ export function contagensTexto({ grupos, porStatus }: PaginaResultados["contagen
   const conhecidos = [...fixas, ...eventuais].reduce((soma, [quantidade]) => soma + quantidade, 0);
   eventuais.push([grupos - conhecidos, "em outra situação"]);
   const partes = [...fixas, ...eventuais.filter(([quantidade]) => quantidade > 0)].map(([quantidade, nome]) => `${quantidade} ${nome}`);
-  return `${grupos} grupos: ${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}.`;
+  return `${grupos} ${grupos === 1 ? "grupo" : "grupos"}: ${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}.`;
 }
 
 // ---- Erros da leitura ----

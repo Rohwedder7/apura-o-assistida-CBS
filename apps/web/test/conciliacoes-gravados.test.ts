@@ -229,5 +229,5 @@ test("A6 contagens: situação desconhecida vai para 'em outra situação' e a s
 test("A7 a coluna dos resultados não alarga com a tabela: quem rola é a região, não a página", () => {
   const source = readFileSync(new URL("../src/pages/runs/index.tsx", import.meta.url), "utf8");
   // Coluna implícita `auto` cresce até o min-w-[720px] da tabela; minmax(0,1fr) deixa a região overflow-x-auto rolar.
-  assert.match(source, /<div className="grid min-w-0 grid-cols-\[minmax\(0,1fr\)\] gap-5">\s*<Panel title="Resultados"/);
+  assert.match(source, /<div className="grid min-w-0 grid-cols-\[minmax\(0,1fr\)\] gap-5">\s*<Panel title="Execuções registradas"/);
 });

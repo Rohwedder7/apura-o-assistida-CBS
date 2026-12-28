@@ -1,9 +1,10 @@
-"""Smoke da conciliação de débitos pela borda nginx (SPEC 04A-2a/04A-2b). Só biblioteca padrão e dados sintéticos.
+"""Smoke da conciliação de débitos pela borda nginx (SPEC 04A-2a/04A-2b/04A-2b.4). Só biblioteca padrão e dados sintéticos.
 
 Uso: python3 harness/smoke_conciliacao.py [http://127.0.0.1:8080] [--dados-gravados]
 
 Cobre: POST pequeno 201, replay 200, lista com ids, detalhe 200 sem chaves proibidas, outra raiz 404, POST de ~3 MiB
-201 em menos de 45 s (acima do limite padrão de 1 MiB de /api/) e POST acima de 10 MiB recusado com 413 pelo nginx.
+201 em menos de 45 s (acima do limite padrão de 1 MiB de /api/), lista de execuções da raiz e do PA por cursor e POST
+acima de 10 MiB recusado com 413 pelo nginx.
 Imprime só status, tamanhos e tempos; nunca o corpo. Só aceita origem de loopback.
 
 --dados-gravados roda, no lugar desses passos, o cenário da SPEC 04A-2b.1: débitos do simulador da Receita e um CSV SAP
@@ -29,6 +30,7 @@ PA = "2027-01"
 SCOPE = {"environment": "demo", "baseCnpj": BASE_CNPJ}
 USER = {"name": "Admin Sintético", "email": "admin@exemplo.test", "password": "senha-sintetica-123"}
 FORBIDDEN_KEYS = {"rawRef", "arquivo", "opcoes", "nomeArquivo", "manifestSha256", "inputSha256", "runKeySha256"}
+LIST_KEYS = {"runId", "evidenciaTipo", "corte", "criadoEm", "totalGrupos", "contagens"}
 LIMIT_BYTES = 10 * 1024 * 1024
 PA_GRAVADO = "2026-08"  # competência dos débitos que o simulador serve
 PRAZO_JOB = 600
@@ -169,6 +171,32 @@ def entrar(base: str) -> Client:
     return client
 
 
+def conferir_lista(client: Client, pa: str, esperados: dict[str, str]) -> None:
+    """GET /api/v1/conciliacoes: percorre as páginas de 1 item até achar os runs esperados (id -> tipo da evidência)."""
+    rota, escopo = "/api/v1/conciliacoes", {**SCOPE, "pa": pa}
+    vistos: dict[str, str] = {}
+    datas: list[datetime] = []
+    cursor = None
+    for _ in range(50):
+        status, page, _ = client.call("GET", rota, params={**escopo, "limit": 1, **({"cursor": cursor} if cursor else {})})
+        check(status == 200 and page["aprovacaoFiscal"] == "NAO_APROVADA", f"lista de execuções: {status}")
+        for entry in page["itens"]:
+            check(set(entry) == LIST_KEYS and entry["runId"] not in vistos, "item da lista")
+            vistos[entry["runId"]] = entry["evidenciaTipo"]
+            datas.append(datetime.fromisoformat(entry["criadoEm"]))
+        if page["proximoCursor"] is None or esperados.keys() <= vistos.keys():
+            break
+        cursor = page["proximoCursor"]
+    check(esperados.items() <= vistos.items(), "lista sem as execuções criadas")
+    check(datas == sorted(datas, reverse=True), "lista fora de ordem")
+    if cursor:
+        status, body, _ = client.call("GET", rota, params={**escopo, "pa": "2020-01", "cursor": cursor})
+        check(status == 400 and body["code"] == "CURSOR_INVALID", f"cursor em outro PA: {status}")
+    status, page, _ = client.call("GET", rota, params={**escopo, "baseCnpj": OTHER_BASE})
+    check(status == 200 and page["itens"] == [] and page["proximoCursor"] is None, f"lista de outra raiz: {status}")
+    print(f"lista de execuções: 200, {len(vistos)} lidas; outra raiz vazia")
+
+
 def esperar(client: Client, path: str, pronto) -> dict:
     prazo = time.monotonic() + PRAZO_JOB
     while time.monotonic() < prazo:
@@ -254,6 +282,7 @@ def run_gravados(base: str) -> None:
     status, de_novo, _ = client.call("POST", rota, pedido)
     check(status == 200 and de_novo["runId"] == criado["runId"] and de_novo["created"] is False, f"repetição: {status}")
     print(f"repetição: {status}, mesmo run")
+    conferir_lista(client, PA_GRAVADO, {criado["runId"]: "DADOS_GRAVADOS"})
 
     status, pagina, _ = client.call("GET", f"/api/v1/conciliacoes/{criado['runId']}/resultados",
                                     params={**SCOPE, "limit": 500})
@@ -326,6 +355,8 @@ def run(base: str) -> None:
     check(elapsed < 45, f"POST ~3 MiB em {elapsed:.1f}s")
     check(created_big["totalGrupos"] == len(big["rfb"]), "grupos do POST grande")
     print(f"POST grande: {status} ({size / 1024 / 1024:.2f} MiB, {len(big['rfb'])} itens por lado, {elapsed:.2f}s)")
+
+    conferir_lista(client, PA, {run_id: "SINTETICA_SOFTWARE", created_big["runId"]: "SINTETICA_SOFTWARE"})
 
     status = client.oversized(LIMIT_BYTES + 512 * 1024)
     check(status == 413, f"POST acima de 10 MiB: {status}")

@@ -61,6 +61,22 @@ class RunRegistration(RunOut):
 Uuid = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 
 
+class RunSummaryOut(_Out):
+    """Item de GET /internal/v1/reconciliation-runs (SPEC 04A-2b.4): só resumo, sem hashes, tolerância nem ponte."""
+
+    id: Uuid
+    evidenceKind: EvidenceKind
+    corte: AwareDatetime
+    createdAt: AwareDatetime
+    findingCount: Annotated[StrictInt, Field(ge=0, le=MAX_FINDINGS)]
+    contagens: Contagens
+
+
+class RunSummaryPage(_Out):
+    items: list[RunSummaryOut]
+    nextAfterId: Uuid | None
+
+
 class FindingOut(_Out):
     id: Uuid  # SPEC 04A-2b: id público do resultado (UUID do finding), aditivo
     ordinal: Annotated[StrictInt, Field(ge=1, le=MAX_FINDINGS)]

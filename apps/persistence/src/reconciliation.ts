@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { PrismaClient } from "./generated/client.js";
+import { Prisma, type PrismaClient } from "./generated/client.js";
 import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
 
 /**
@@ -18,6 +18,9 @@ import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody 
  * SPEC 04A-2b.1: run DADOS_GRAVADOS (cobertura DERIVADA) tem itemId que é ponteiro: sap:{importId}:{ordinal} e
  * rfb:{factVersionId}. O detalhe desse run resolve o ponteiro na leitura, só no ambiente e na raiz do run e só para
  * fato do mesmo PA, métrica e chave do resultado; o que não resolve não volta. O run sintético não muda.
+ *
+ * SPEC 04A-2b.4: GET /internal/v1/reconciliation-runs lista os runs de ambiente + raiz + PA, do mais recente para o mais
+ * antigo, só com campos de resumo. O cursor é o id do último run e é relido no mesmo escopo (404 CURSOR_NOT_FOUND).
  */
 export const RECONCILIATION_LOCK = 727007;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
@@ -25,6 +28,7 @@ const RUN_BODY_LIMIT = 16 * 1024 * 1024;
 const MAX_ITEMS = 5_000;
 const MAX_FINDINGS = 2 * MAX_ITEMS;
 const MAX_PAGE = 500;
+const MAX_RUN_PAGE = 50;
 export const FINDING_STATUSES = [
   "CONCILIADO", "DIVERGENTE", "DENTRO_DA_TOLERANCIA", "SO_RECEITA", "SO_SAP", "AMBIGUO", "COBERTURA_PENDENTE",
   "NAO_COMPARAVEL",
@@ -143,6 +147,13 @@ const idParams = { type: "object", required: ["id"], properties: { id: uuid } } 
 const scopeQuery = {
   type: "object", additionalProperties: false, required: ["environment", "baseCnpj"], properties: { environment, baseCnpj },
 } as const;
+const runsQuery = {
+  type: "object", additionalProperties: false, required: ["environment", "baseCnpj", "pa"],
+  properties: {
+    environment, baseCnpj, pa, after: uuid,
+    limit: { type: "integer", minimum: 1, maximum: MAX_RUN_PAGE, default: 10 },
+  },
+} as const;
 const findingsQuery = {
   type: "object", additionalProperties: false, required: ["environment", "baseCnpj"],
   properties: {
@@ -167,6 +178,7 @@ export interface RunIn extends Scope {
   contagens: { grupos: number; porStatus: Record<string, number> } & Record<string, unknown>;
   ponte: Record<string, unknown>; findingCount: number; findings: FindingIn[]; correlationId?: string;
 }
+interface RunsQuery extends Scope { pa: string; after?: string; limit: number }
 interface FindingsQuery extends Scope { afterOrdinal: number; limit: number }
 interface FindingRow extends FindingIn { id: string }
 interface FindingDetailRow extends FindingRow {
@@ -237,6 +249,10 @@ interface RunRow {
   tolerancia: string; agregacao: unknown; manifestSha256: string; inputSha256: string; runKeySha256: string;
   resultHash: string; evidenceKind: string; coverageOrigin: string; rfbItems: number; sapItems: number;
   contagens: unknown; ponte: unknown; findingCount: number; createdAt: string;
+}
+
+interface RunSummaryRow {
+  id: string; evidenceKind: string; corte: string; createdAt: string; findingCount: number; contagens: unknown;
 }
 
 export function registerReconciliationRoutes(server: FastifyInstance, prisma: PrismaClient): void {
@@ -328,6 +344,34 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
     }, TX_OPTIONS);
     const run = await findRun(outcome.id, body);
     return reply.code(outcome.created ? 201 : 200).send({ ...run, created: outcome.created });
+  }));
+
+  server.get<{ Querystring: RunsQuery }>(base, {
+    errorHandler: jobErrorHandler,
+    preValidation: strictQuery(runsQuery),
+    schema: { querystring: runsQuery },
+  }, guarded(async (request) => {
+    const { environment, baseCnpj, pa, after, limit } = request.query;
+    if (after !== undefined) {
+      const cursor = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT "id"::text AS "id" FROM "ReconciliationRun"
+        WHERE "id" = ${after}::uuid AND "environment" = ${environment} AND "baseCnpj" = ${baseCnpj} AND "pa" = ${pa}`;
+      if (cursor.length === 0) throw new JobRejection(404, "CURSOR_NOT_FOUND");
+    }
+    // Keyset por (createdAt, id), comparado no banco para não perder os microssegundos; nunca OFFSET. O prefixo `r.` no
+    // ORDER BY é necessário: sem ele, a ordem seria a do alias de saída (texto).
+    const next = after === undefined ? Prisma.empty : Prisma.sql`AND (r."createdAt", r."id") < (
+        SELECT c."createdAt", c."id" FROM "ReconciliationRun" c WHERE c."id" = ${after}::uuid)`;
+    const rows = await prisma.$queryRaw<RunSummaryRow[]>`
+      SELECT r."id"::text AS "id", r."evidenceKind",
+        to_char(r."corte" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "corte",
+        to_char(r."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+        r."findingCount", r."contagens"
+      FROM "ReconciliationRun" r
+      WHERE r."environment" = ${environment} AND r."baseCnpj" = ${baseCnpj} AND r."pa" = ${pa} ${next}
+      ORDER BY r."createdAt" DESC, r."id" DESC LIMIT ${limit + 1}::int`;
+    const items = rows.slice(0, limit);
+    return { items, nextAfterId: rows.length > limit ? items[items.length - 1].id : null };
   }));
 
   server.get<{ Params: { id: string }; Querystring: Scope }>(`${base}/:id`, {

@@ -173,6 +173,7 @@ MATRIZ_QUERY = [
     (f"/api/v1/sincronizacoes/{JOB}", {}),
     (f"/api/v1/importacoes/{IMP}/previa", {}),
     (f"/api/v1/importacoes/{IMP}/erros", {}),
+    ("/api/v1/conciliacoes", {"pa": "2026-08"}),
     (f"/api/v1/conciliacoes/{RUN}/resultados", {}),
     (f"/api/v1/resultados/{FIND}", {}),
     ("/api/v1/historico-rfb/status", {}),

@@ -280,6 +280,86 @@ describe("detalhe com ponteiro resolvido na leitura", () => {
   });
 });
 
+// SPEC 04A-2b.4 · lista dos runs de um escopo (ambiente, raiz e PA), do mais recente para o mais antigo.
+describe("GET /internal/v1/reconciliation-runs lista valida sem tocar o banco", () => {
+  const list = `${scope}&pa=2027-01`;
+  const urls = {
+    "sem escopo": base,
+    "sem PA": `${base}?${scope}`,
+    "sem raiz": `${base}?environment=demo&pa=2027-01`,
+    "sem ambiente": `${base}?baseCnpj=00123456&pa=2027-01`,
+    "ambiente fora de demo": `${base}?environment=homologacao&baseCnpj=00123456&pa=2027-01`,
+    "CNPJ minúsculo": `${base}?environment=demo&baseCnpj=abc12345&pa=2027-01`,
+    "PA no formato da tela": `${base}?${scope}&pa=01/2027`,
+    "PA com mês 13": `${base}?${scope}&pa=2027-13`,
+    "limit zero": `${base}?${list}&limit=0`,
+    "limit acima de 50": `${base}?${list}&limit=51`,
+    "after que não é uuid": `${base}?${list}&after=1`,
+    "query extra": `${base}?${list}&x=1`,
+    "offset não existe": `${base}?${list}&offset=10`,
+  };
+  for (const [name, url] of Object.entries(urls)) {
+    test(name, async () => assertInvalid(await inject({ method: "GET", url })));
+  }
+
+  test("sem token = 401", async () => {
+    assert.equal((await inject({ method: "GET", url: `${base}?${list}`, headers: {} })).statusCode, 401);
+  });
+});
+
+describe("lista monta keyset com o cursor relido no escopo", () => {
+  const SCOPE = ["demo", "00123456", "2027-01"];
+  const row = (n) => ({
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, evidenceKind: "DADOS_GRAVADOS",
+    corte: "2026-12-27T12:00:00.000000Z", createdAt: "2026-12-27T12:00:01.000000Z", findingCount: 5,
+    contagens: VECTOR.contagens,
+  });
+  const ask = async (query, ...responses) => {
+    const { prisma, issued } = queuedPrisma(...responses);
+    const app = server(prisma);
+    try {
+      const response = await app.inject({ method: "GET", url: `${base}?${scope}&pa=2027-01${query}`, headers: AUTH });
+      return { response, issued };
+    } finally {
+      await app.close();
+    }
+  };
+
+  test("primeira página: uma consulta, limite padrão 10 e sem próxima página", async () => {
+    const { response, issued } = await ask("", [row(2), row(1)]);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json(), { items: [row(2), row(1)], nextAfterId: null });
+    assert.equal(issued.length, 1);
+    assert.deepEqual(issued[0].values, [...SCOPE, 11]);
+    // Sem o prefixo, o PostgreSQL ordenaria pelo alias de saída (o texto do to_char).
+    assert.match(issued[0].sql, /ORDER BY r\."createdAt" DESC, r\."id" DESC LIMIT/);
+    assert.doesNotMatch(issued[0].sql, /Sha256|resultHash|"tolerancia"|"ponte"|"agregacao"|OFFSET/);
+  });
+
+  test("há mais: devolve só o limite e o id do último item", async () => {
+    const { response, issued } = await ask("&limit=2", [row(3), row(2), row(1)]);
+    assert.deepEqual(response.json(), { items: [row(3), row(2)], nextAfterId: row(2).id });
+    assert.equal(issued[0].values.at(-1), 3);
+  });
+
+  test("página seguinte: relê o cursor no mesmo ambiente, raiz e PA antes da página", async () => {
+    const { response, issued } = await ask(`&after=${row(2).id}`, [{ id: row(2).id }], [row(1)]);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json(), { items: [row(1)], nextAfterId: null });
+    assert.equal(issued.length, 2);
+    assert.deepEqual(issued[0].values, [row(2).id, ...SCOPE]);
+    assert.deepEqual(issued[1].values, [...SCOPE, row(2).id, 11]);
+    assert.match(issued[1].sql, /\(r\."createdAt", r\."id"\) < \(\s*SELECT/);
+  });
+
+  test("cursor que não está no escopo = 404 CURSOR_NOT_FOUND, sem ler a página", async () => {
+    const { response, issued } = await ask(`&after=${RUN}`, []);
+    assert.equal(response.statusCode, 404, response.body);
+    assert.equal(response.json().code, "CURSOR_NOT_FOUND");
+    assert.equal(issued.length, 1);
+  });
+});
+
 test("schema exige todos os campos do run e de cada resultado", () => {
   assert.equal(runBody.additionalProperties, false);
   assert.ok(runBody.required.includes("resultHash") && runBody.required.includes("findingCount"));

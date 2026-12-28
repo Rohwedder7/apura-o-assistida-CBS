@@ -21,7 +21,7 @@ from cbs.batches import (
     SourceBatchPage,
     utc_text,
 )
-from cbs.conciliacao_runs import FindingDetailOut, FindingPage, RunOut, RunRegistration
+from cbs.conciliacao_runs import FindingDetailOut, FindingPage, RunOut, RunRegistration, RunSummaryPage
 from cbs.coverage import Declaration
 from cbs.historico_rfb import (
     BackfillContext,
@@ -523,6 +523,15 @@ class Persistence:
         return RunOut.model_validate(
             await self._call("GET", f"/reconciliation-runs/{UUID(str(run_id))}", params=params)
         )
+
+    async def list_reconciliation_runs(
+        self, environment: str, base_cnpj: str, pa: str, after_id: str | UUID | None = None, limit: int = 10,
+    ) -> RunSummaryPage:
+        """SPEC 04A-2b.4: runs do escopo, do mais recente para o mais antigo. CursorNotFound se after_id não é dele."""
+        params: dict[str, Any] = {"environment": environment, "baseCnpj": base_cnpj, "pa": pa, "limit": limit}
+        if after_id is not None:
+            params["after"] = str(UUID(str(after_id)))
+        return RunSummaryPage.model_validate(await self._call("GET", "/reconciliation-runs", params=params))
 
     async def list_reconciliation_findings(
         self, run_id: str | UUID, environment: str, base_cnpj: str, after_ordinal: int = 0, limit: int = 100,

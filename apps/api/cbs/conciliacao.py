@@ -19,6 +19,8 @@ e grava run + resultados numa transação (lock 727007 + UNIQUE), sem recalcular
   devolve o detalhe no escopo, com as linhas `{itemId, valor}` de cada lado copiadas da composição e
   `rastreabilidade = ITEM_ID_INJETADO` (o itemId é o declarado pelo chamador sintético; não há ponteiro JSON nem
   linha SAP persistida a apontar). Id inexistente e outro escopo recebem o mesmo 404 RESULTADO_NAO_ENCONTRADO.
+- SPEC 04A-2b.4: GET /api/v1/conciliacoes lista os runs de ambiente + raiz + PA, do mais recente para o mais antigo, só
+  com o resumo (sem hashes). O cursor opaco {v, e, b, p, a} só vale no escopo em que foi emitido.
 - O motor e o hash canônico rodam no threadpool para não bloquear o loop com até 10000 grupos.
 """
 import base64
@@ -48,6 +50,7 @@ from cbs.conciliacao_runs import (
     FindingDetailOut,
     FindingOut,
     RunOut,
+    RunSummaryOut,
 )
 from cbs.coverage import iso_z
 from cbs.envelope import correlation_of, error_response
@@ -76,8 +79,10 @@ SUPPORTED_ENVIRONMENT = "demo"
 APROVACAO_FISCAL = "NAO_APROVADA"
 RASTREABILIDADE: dict[str, str] = {EVIDENCE_KIND: "ITEM_ID_INJETADO", PERSISTED_KIND: "PONTEIRO_PERSISTIDO"}
 BaseCnpjQuery = Annotated[str, Query(alias="baseCnpj", pattern=r"^[0-9A-Z]{8}$")]
+PaQuery = Annotated[str, Query(pattern=r"^20[2-9][0-9]-(0[1-9]|1[0-2])$")]
 CURSOR_TEXT = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
 CURSOR_KEYS = frozenset({"v", "r", "o", "h"})
+LIST_CURSOR_KEYS = frozenset({"v", "e", "b", "p", "a"})
 
 
 class ConciliacaoIn(Entrada):
@@ -162,16 +167,14 @@ def comando_run(entrada: Entrada, execucao: Execucao, correlation_id: str | None
 
 
 class CursorInvalido(Exception):
-    """Cursor fora do formato, de outro run ou de outro resultado."""
+    """Cursor fora do formato, de outro run, de outro resultado ou de outro escopo."""
 
 
-def encode_cursor(run: RunOut, ordinal: int) -> str:
-    raw = canonical_json({"v": 1, "r": run.id, "o": ordinal, "h": run.resultHash[:16]}).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+def _fechar_cursor(data: dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(canonical_json(data).encode("utf-8")).rstrip(b"=").decode("ascii")
 
 
-def decode_cursor(text: str, run: RunOut) -> int:
-    """Ordinal após o qual a página começa. Só aceita o texto exato que encode_cursor produziria para este run."""
+def _abrir_cursor(text: str, chaves: frozenset[str]) -> dict[str, Any]:
     if not CURSOR_TEXT.fullmatch(text):
         raise CursorInvalido
     try:
@@ -179,8 +182,18 @@ def decode_cursor(text: str, run: RunOut) -> int:
         data = json.loads(raw.decode("utf-8"))
     except (binascii.Error, ValueError):
         raise CursorInvalido from None
-    if not isinstance(data, dict) or set(data) != CURSOR_KEYS:
+    if not isinstance(data, dict) or set(data) != chaves:
         raise CursorInvalido
+    return data
+
+
+def encode_cursor(run: RunOut, ordinal: int) -> str:
+    return _fechar_cursor({"v": 1, "r": run.id, "o": ordinal, "h": run.resultHash[:16]})
+
+
+def decode_cursor(text: str, run: RunOut) -> int:
+    """Ordinal após o qual a página começa. Só aceita o texto exato que encode_cursor produziria para este run."""
+    data = _abrir_cursor(text, CURSOR_KEYS)
     ordinal = data["o"]
     if (type(ordinal) is not int or not 1 <= ordinal < run.findingCount or type(data["v"]) is not int
             or data["v"] != 1 or data["r"] != run.id or data["h"] != run.resultHash[:16]):
@@ -192,6 +205,23 @@ def decode_cursor(text: str, run: RunOut) -> int:
     if canonical != text:
         raise CursorInvalido
     return ordinal
+
+
+def encode_list_cursor(environment: str, base_cnpj: str, pa: str, run_id: str) -> str:
+    return _fechar_cursor({"v": 1, "e": environment, "b": base_cnpj, "p": pa, "a": run_id})
+
+
+def decode_list_cursor(text: str, environment: str, base_cnpj: str, pa: str) -> str:
+    """Run após o qual a página começa. Recodificar com o escopo da query e comparar o texto confere, de uma vez, a
+    versão, o escopo e a forma canônica."""
+    run_id = _abrir_cursor(text, LIST_CURSOR_KEYS)["a"]
+    try:
+        canonical = encode_list_cursor(environment, base_cnpj, pa, str(UUID(run_id)))
+    except (AttributeError, TypeError, ValueError):
+        raise CursorInvalido from None
+    if canonical != text:
+        raise CursorInvalido
+    return run_id
 
 
 # ---- Saída pública ----
@@ -281,6 +311,28 @@ class PaginaResultados(ExecucaoResumo):
     proximoCursor: str | None
 
 
+class ExecucaoListada(BaseModel):
+    """Item da lista: o bastante para reconhecer a execução e abri-la. Sem hashes, tolerância nem ponte."""
+
+    runId: str
+    evidenciaTipo: EvidenceKind
+    corte: str
+    criadoEm: datetime
+    totalGrupos: int
+    contagens: Contagens
+
+
+class PaginaExecucoes(BaseModel):
+    aprovacaoFiscal: Literal["NAO_APROVADA"]
+    itens: list[ExecucaoListada]
+    proximoCursor: str | None
+
+
+def execucao_listada(run: RunSummaryOut) -> ExecucaoListada:
+    return ExecucaoListada(runId=run.id, evidenciaTipo=run.evidenceKind, corte=iso_z(run.corte),
+                           criadoEm=run.createdAt, totalGrupos=run.findingCount, contagens=run.contagens)
+
+
 def resumo(run: RunOut) -> dict[str, Any]:
     manifesto = ManifestoSaida(
         escopo=Escopo(ambiente=run.environment, baseCnpj=run.baseCnpj, pa=run.pa), corte=iso_z(run.corte),
@@ -359,6 +411,29 @@ async def criar_dos_gravados(request: Request, response: Response, body: concili
         return error_response(request, 422, recusa.code, quantidade=recusa.quantidade)
     command = await run_in_threadpool(_calcular_gravados, leitura, correlation)
     return await _publicar(request, response, store, command, correlation)
+
+
+@router.get("", response_model=PaginaExecucoes)
+async def listar(
+    request: Request, _user: CurrentUser, store: Store,
+    environment: Annotated[Environment, Query()], base_cnpj: BaseCnpjQuery, pa: PaQuery,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10, cursor: Annotated[str | None, Query()] = None,
+):
+    if environment != SUPPORTED_ENVIRONMENT:
+        return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
+    try:
+        after = None if cursor is None else decode_list_cursor(cursor, environment, base_cnpj, pa)
+        page = await store.list_reconciliation_runs(environment, base_cnpj, pa, after_id=after, limit=limit)
+    except CursorInvalido:
+        return error_response(request, 400, "CURSOR_INVALID")
+    except NotFound:
+        # Sem cursor, 404 só pode ser persistência antiga, sem a rota: segue como indisponibilidade (503).
+        if cursor is None:
+            raise
+        return error_response(request, 400, "CURSOR_INVALID")
+    following = None if page.nextAfterId is None else encode_list_cursor(environment, base_cnpj, pa, page.nextAfterId)
+    return PaginaExecucoes(aprovacaoFiscal=APROVACAO_FISCAL, itens=[execucao_listada(item) for item in page.items],
+                           proximoCursor=following)
 
 
 @router.get("/{run_id}/resultados", response_model=PaginaResultados)
