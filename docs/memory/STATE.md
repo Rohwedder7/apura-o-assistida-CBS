@@ -159,13 +159,14 @@
         "arquivos": ["apps/api/cbs/access.py", "apps/api/cbs/conciliacao.py", "apps/api/cbs/conciliacao_runs.py", "apps/api/cbs/persistence.py", "apps/api/tests/test_acesso_empresa.py", "apps/api/tests/test_conciliacao_rotas.py", "apps/persistence/src/reconciliation.ts", "apps/persistence/test/reconciliation.db.test.mjs", "apps/persistence/test/reconciliation.test.mjs", "apps/web/src/lib/conciliacoes.ts", "apps/web/src/lib/execucoes-lista.ts", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "apps/web/test/execucao-gravada.test.ts", "apps/web/test/execucoes-lista.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json", "harness/smoke_conciliacao.py"]}
     },
     {
-      "id": "C06", "spec": null, "estado": "em_execucao", "depende_de": ["C05"],
+      "id": "C06", "spec": null, "estado": "concluida", "depende_de": ["C05"],
       "escopo": "CI com PostgreSQL real e smoke dos dados gravados, sem alongar o tempo de parede, e correção das notas de estado atual sobre a CI. Pode mudar: .github/workflows/ci.yml (job banco e job smoke-gravados), harness/test_gate.py, harness/README.md, a linha \"Manual\" da seção Validation do THREAT-MODEL.md e este arquivo. Não pode mudar: apps/, harness/gate.py, scripts de smoke, compose*.yaml, baseline de cobertura, needs do job docker, permissions, branch protection, seções antigas deste arquivo; sem segredo real, dependência nova, action de terceiros, push, PR ou --aceitar-piora.",
       "autorizacao": "decisão do usuário na conversa (2026-12-28): C06 com as recomendações do plano",
-      "evidencia": null,
-      "bloqueio": null, "proxima_acao": "Mudança pronta e validada localmente. Depois do push do usuário, ler a execução da CI (cinco checks e tempos) e encerrar.",
+      "evidencia": {"data": "2026-12-28", "secao": "C06 · CI com PostgreSQL real e smoke de dados gravados (2026-12-28)",
+        "identificador": "8ab159a2ebe4c4f2722aad06b8110eaf5c10c9f27c46e81cb0759f1c2798b17c"},
+      "bloqueio": null, "proxima_acao": null,
       "pre_requisitos": {},
-      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "e011b59", "arquivos": []}
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "e011b59", "arquivos": [".github/workflows/ci.yml", "THREAT-MODEL.md", "harness/README.md", "harness/test_gate.py"]}
     }
   ]
 }
@@ -905,3 +906,14 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-112914` aprovado (restauração não testada) e `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready` e serve a tela nova, que não foi aberta nele. Commit autorizado pelo usuário, sem push.
 - Recuperação: reverter os arquivos da tarefa C05 para `cd82e2b` e reconstruir web, API e persistência, nessa ordem; não há migration nem dado novo.
 - Próxima ação: do usuário, decidir o push e a próxima fatia; o Fiscal decide as premissas. Próximo teste: a CI precisa rodar no Linux com C03 a C05, que ainda não foram enviadas; hoje só há prova local.
+
+## C06 · CI com PostgreSQL real e smoke de dados gravados (2026-12-28)
+
+- Entrega: dois jobs novos em [ci.yml](../../.github/workflows/ci.yml). `banco` roda o `test:db` em PostgreSQL 17 descartável, em paralelo aos gates; `smoke-gravados` roda `smoke_conciliacao.py --dados-gravados` depois dos gates, em pilha Compose própria, porque o `smoke_rfb.py` já usa as duas aberturas diárias de DEBITOS do simulador. `test_gate.py` confere jobs, proteções e a separação dos smokes. Notas vencidas sobre a CI corrigidas no README da harness e no THREAT-MODEL. Sem mudança em `apps/`.
+- Resultados desta execução, local: vermelho antes (4 testes do workflow); 22 testes de `test_gate.py`; 28 mutações do `ci.yml` detectadas; em clone limpo, `test:db` falha sem `generate` e passa com ele (375); smoke de dados gravados aprovado em projeto descartável, já removido; `verify.py` e os dois gates aprovados.
+- Resultados na CI, commit 090766a, execução 52339558952, primeira tentativa: cinco checks aprovados em 10 min 16 s (10 min 23 s na execução anterior, com três). `banco` 7 min 18 s, com 375 testes e nenhum pulado; `docker dados gravados` 5 min 34 s; `docker` 5 min 54 s; `qualidade` 3 min 57 s (API 2107, persistência 463, web 387, cobertura igual à baseline); `seguranca` 36 s, sem vulnerabilidade conhecida.
+- CI anterior: aprovada em 8d6af49 (2026-12-27), 06e36f6 e e011b59 (2026-12-28). A última contém C03 a C05 e atende ao próximo teste registrado na C05.
+- Folga dos testes sensíveis a tempo no GitHub: 2000 runs com máximo de 195,4 ms na rota (limite 500 ms); 20.000 fatos com histórico em 11,9 s (limite 30 s). A leitura de 20.000 fatos passou no limite de 2 s, mas o teste não imprime o valor.
+- Limites: uma só execução com os jobs novos; `docker` só começa depois dos gates e `banco` terminou 2 min 50 s antes dele, margem que cai se o `test:db` crescer. `smoke_cofre.py` segue manual e não foi executado; não há teste de navegador na CI; a proteção da branch não foi verificada. O commit que encerra a tarefa só muda este arquivo e ainda não passou pela CI.
+- Recuperação: reverter o commit 090766a; não há migration, dado nem dependência a desfazer.
+- Próxima ação: do usuário, enviar o commit de encerramento, exigir os cinco checks na proteção da branch e escolher a próxima fatia; o Fiscal decide as premissas. Próximo teste: a CI no commit de encerramento.
