@@ -62,3 +62,45 @@ jobs:
         run: python3 harness/smoke_rfb.py http://127.0.0.1:8080
       - if: always()
         run: docker compose down -v
+  banco:
+    name: CBS / banco
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_DB: cbs_test
+          POSTGRES_USER: cbs_test
+          POSTGRES_PASSWORD: local-demo-test-db-change-me
+        ports: ['55432:5432']
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1 -U cbs_test -d cbs_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      CBS_TEST_DATABASE_URL: postgresql://cbs_test:local-demo-test-db-change-me@127.0.0.1:55432/cbs_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.19.0'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run generate -w @cbs/persistence
+      - run: npm run test:db -w @cbs/persistence
+  smoke-gravados:
+    name: CBS / docker dados gravados
+    needs: gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose up -d --build
+      - run: curl --retry 15 --retry-delay 2 --retry-all-errors -fsS http://127.0.0.1:8080/api/ready
+      - name: Conciliação 04A-2b smoke (dados gravados, sintéticos)
+        run: python3 harness/smoke_conciliacao.py http://127.0.0.1:8080 --dados-gravados
+      - if: always()
+        run: docker compose down -v

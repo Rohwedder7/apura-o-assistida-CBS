@@ -157,6 +157,15 @@
         "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
       "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "cd82e2b",
         "arquivos": ["apps/api/cbs/access.py", "apps/api/cbs/conciliacao.py", "apps/api/cbs/conciliacao_runs.py", "apps/api/cbs/persistence.py", "apps/api/tests/test_acesso_empresa.py", "apps/api/tests/test_conciliacao_rotas.py", "apps/persistence/src/reconciliation.ts", "apps/persistence/test/reconciliation.db.test.mjs", "apps/persistence/test/reconciliation.test.mjs", "apps/web/src/lib/conciliacoes.ts", "apps/web/src/lib/execucoes-lista.ts", "apps/web/src/pages/runs/index.tsx", "apps/web/test/conciliacoes-gravados.test.ts", "apps/web/test/execucao-gravada.test.ts", "apps/web/test/execucoes-lista.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json", "harness/smoke_conciliacao.py"]}
+    },
+    {
+      "id": "C06", "spec": null, "estado": "em_execucao", "depende_de": ["C05"],
+      "escopo": "CI com PostgreSQL real e smoke dos dados gravados, sem alongar o tempo de parede, e correção das notas de estado atual sobre a CI. Pode mudar: .github/workflows/ci.yml (job banco e job smoke-gravados), harness/test_gate.py, harness/README.md, a linha \"Manual\" da seção Validation do THREAT-MODEL.md e este arquivo. Não pode mudar: apps/, harness/gate.py, scripts de smoke, compose*.yaml, baseline de cobertura, needs do job docker, permissions, branch protection, seções antigas deste arquivo; sem segredo real, dependência nova, action de terceiros, push, PR ou --aceitar-piora.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-28): C06 com as recomendações do plano",
+      "evidencia": null,
+      "bloqueio": null, "proxima_acao": "Mudança pronta e validada localmente. Depois do push do usuário, ler a execução da CI (cinco checks e tempos) e encerrar.",
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "e011b59", "arquivos": []}
     }
   ]
 }

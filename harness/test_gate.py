@@ -53,6 +53,13 @@ BASELINE_QUALITY = [
 ]
 
 
+def workflow():
+    """Texto do ci.yml e o trecho de cada job. Leitura textual: a harness não depende de biblioteca YAML."""
+    text = (gate.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+    parts = re.split(r"(?m)^  (\S+?):.*\n", text.split("\njobs:\n")[1])
+    return text, dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
 class StageListTests(unittest.TestCase):
     def test_five_original_security_stages_keep_their_order(self):
         self.assertEqual([stage for stage in gate.SECURITY if stage in BASELINE_SECURITY], BASELINE_SECURITY)
@@ -118,9 +125,11 @@ class CoverageStageTests(unittest.TestCase):
             self.assertEqual(command[-len(files):], files)
 
     def test_ci_uses_the_exact_node_version_of_the_baseline(self):
-        text = (gate.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+        text, jobs = workflow()
         version = json.loads((gate.ROOT / check_coverage.BASELINE).read_text(encoding="utf8"))["node"]
-        self.assertEqual(re.findall(r"(?m)^\s+node-version: '(.*)'$", text), [version])
+        self.assertEqual(set(re.findall(r"(?m)^\s+node-version: '(.*)'$", text)), {version})
+        for name, job in jobs.items():
+            self.assertEqual(job.count("node-version: "), job.count("actions/setup-node@"), name)
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
 
 
@@ -218,17 +227,53 @@ class ProcessTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    """A CI precisa chamar os dois gates reais. Leitura textual: a harness não depende de biblioteca YAML."""
+    """A CI precisa chamar os dois gates reais, o `test:db` e os smokes, sem etapa que esconda falha."""
+
+    def setUp(self):
+        self.text, self.jobs = workflow()
+
+    def test_ci_has_exactly_the_known_jobs(self):
+        self.assertEqual(set(self.jobs), {"gates", "smoke", "banco", "smoke-gravados"})
 
     def test_ci_runs_both_gates_and_docker_waits_for_them(self):
-        text = (gate.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
-        gates, smoke = re.search(r"(?ms)^  gates:\n(.*?)^  smoke:\n(.*)\Z", text).groups()
+        gates, smoke = self.jobs["gates"], self.jobs["smoke"]
         self.assertRegex(gates, r"(?m)^        gate: \[qualidade, seguranca\]$")
         self.assertRegex(gates, r"(?m)^      - run: python harness/gate\.py \$\{\{ matrix\.gate \}\}$")
         self.assertRegex(gates, r"(?m)^          python-version: '3\.12'$")
         self.assertRegex(smoke, r"(?m)^    needs: gates$")
-        self.assertNotIn("continue-on-error", text)
+        self.assertNotIn("continue-on-error", self.text)
         self.assertNotRegex(gates, r"(?m)^\s+(- )?if:")
+
+    def test_database_job_runs_test_db_in_parallel_on_the_local_image(self):
+        job = self.jobs["banco"]
+        image = r"(?m)^\s+image: (\S+)$"
+        compose = (gate.ROOT / "compose.test.yaml").read_text(encoding="utf8")
+        self.assertEqual(re.findall(image, job), re.findall(image, compose))
+        self.assertRegex(job, r"(?m)^      CBS_TEST_DATABASE_URL: postgresql://\S+@127\.0\.0\.1:55432/cbs_test$")
+        self.assertNotIn("needs:", job)
+        runs = re.findall(r"(?m)^      - run: (.+)$", job)
+        self.assertLess(runs.index("npm run generate -w @cbs/persistence"), runs.index("npm run test:db -w @cbs/persistence"))
+
+    def test_stored_data_smoke_has_its_own_stack(self):
+        # O simulador aceita 2 aberturas de DEBITOS por dia por ambiente, e o smoke_rfb.py já usa as duas.
+        def smokes(name):
+            return re.findall(r"(?m)^        run: python3 harness/(smoke_.+)$", self.jobs[name])
+
+        self.assertEqual(smokes("smoke"), ["smoke_conciliacao.py http://127.0.0.1:8080", "smoke_rfb.py http://127.0.0.1:8080"])
+        self.assertEqual(smokes("smoke-gravados"), ["smoke_conciliacao.py http://127.0.0.1:8080 --dados-gravados"])
+        self.assertEqual(self.text.count("--dados-gravados"), 1)
+        self.assertRegex(self.jobs["smoke-gravados"], r"(?m)^    needs: gates$")
+
+    def test_ci_keeps_its_protections(self):
+        self.assertEqual(self.text.count("permissions:"), 1)
+        self.assertIn("\npermissions:\n  contents: read\njobs:\n", self.text)
+        self.assertRegex(self.jobs["gates"], r"(?m)^      fail-fast: false$")
+        self.assertEqual(re.findall(r"(?m)^\s+(?:- )?if:.*\n.*$", self.text),
+                         ["      - if: always()\n        run: docker compose down -v"] * 2)
+        for action in re.findall(r"uses:\s*(\S+)", self.text):
+            self.assertTrue(action.startswith("actions/"), action)
+        for name, job in self.jobs.items():
+            self.assertRegex(job, r"(?m)^    timeout-minutes: \d+$", name)
 
 
 if __name__ == "__main__":

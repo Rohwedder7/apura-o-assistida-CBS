@@ -70,7 +70,7 @@ Fora do escopo deste modelo: comprometimento da máquina do operador, do GitHub 
 | --- | --- | --- |
 | Gate `seguranca` | Testes da harness, varredura de segredos, este modelo, os testes de API citados como obrigatórios, Ruff S e auditoria de dependências | Controles com `seguranca` na coluna Gate |
 | Gate `qualidade` | Todos os testes da API, persistência sem banco e web | Controles com `qualidade` na coluna Gate |
-| Manual | `test:db` em PostgreSQL isolado e o smoke do cofre real | Controles com `manual`; sem execução registrada, não estão comprovados naquela entrega |
+| Manual | `test:db` em PostgreSQL isolado (a CI também o roda, no job `banco`) e o smoke do cofre real | Controles com `manual`; sem execução registrada, não estão comprovados naquela entrega |
 
 Limites da evidência:
 
