@@ -178,6 +178,16 @@
       "pre_requisitos": {"02C": "Fase 02C · fatos versionados e declaração de cobertura (2026-12-04)",
         "03B": "Fase 03B · confirmação e promoção do lote SAP (registrada em 2026-12-05)"},
       "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "b2c1133", "arquivos": ["apps/api/cbs/conciliacao.py", "apps/api/cbs/conciliacao_fontes.py", "apps/api/cbs/jobs.py", "apps/api/cbs/motor_debitos.py", "apps/api/tests/test_conciliacao_gravada.py", "apps/api/tests/test_conciliacao_rotas.py", "apps/api/tests/test_motor_debitos.py", "apps/persistence/prisma/schema.prisma", "apps/persistence/src/reconciliation.ts", "apps/persistence/src/server.ts", "apps/persistence/test/migration.db.test.mjs", "apps/persistence/test/reconciliation.db.test.mjs", "apps/persistence/test/reconciliation.test.mjs", "apps/web/src/lib/conciliacoes.ts", "apps/web/src/lib/execucao-gravada.ts", "apps/web/test/conciliacoes-gravados.test.ts", "apps/web/test/execucao-gravada.test.ts", "docs/decisions/012-run-conciliacao.md", "docs/specs/SPEC-04A-motor-debitos.md", "docs/specs/referencias/conformidade-api-rfb.md", "harness/smoke_conciliacao.py", "apps/persistence/prisma/migrations/202612280001_conciliacao_chave_oficial/migration.sql", "apps/persistence/test/fixtures/rollback-0025.sql"]}
+    },
+    {
+      "id": "C08", "spec": null, "estado": "concluida", "depende_de": ["C07"],
+      "escopo": "Tarefa curta: trocar o título da recusa CHAVE_NAO_COMPARAVEL na tela para \"Registros da Receita sem chave\", fixar em teste a linha de milissegundos de iso_z, cuja cobertura hoje depende do relógio, e registrar o aceite fiscal do critério 3 da SPEC-04A. Pode mudar: apps/web/src/lib/execucao-gravada.ts (só o título), apps/web/test/execucao-gravada.test.ts, apps/api/tests/test_coverage.py, harness/coverage-baseline.json (só reduzir), a linha do critério 3 em docs/specs/SPEC-04A-motor-debitos.md e este arquivo. Não pode mudar: apps/api/cbs, apps/persistence, migrations, mensagem da API, critérios 1 e 2, registro de ATs, ADRs, CI, DESIGN.md; sem dependência nova, commit, push, PR, dado real ou --aceitar-piora.",
+      "autorizacao": "decisão do usuário na conversa (2026-12-28): C08 e aceite do critério 3 da SPEC-04A",
+      "evidencia": {"data": "2026-12-28", "secao": "C08 · título da recusa, cobertura estável e aceite do critério 3 (2026-12-28)",
+        "identificador": "4520ea01f3718b9a62f35f6e1d102daa96d9eeef24e79534a31c97bbaa295e45"},
+      "bloqueio": null, "proxima_acao": null,
+      "pre_requisitos": {},
+      "referencia": {"branch": "feat/relatorios-conciliacao-cbs", "head": "0a73ea9", "arquivos": ["apps/api/tests/test_coverage.py", "apps/web/src/lib/execucao-gravada.ts", "apps/web/test/execucao-gravada.test.ts", "docs/specs/SPEC-04A-motor-debitos.md", "harness/coverage-baseline.json"]}
     }
   ]
 }
@@ -941,3 +951,14 @@ Andamento, decisões, indicadores e roadmap dos relatórios em [EVOLUCAO-RELATOR
 - Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-150400` aprovado e restauração testada em projeto descartável, com a migration nova aplicada sobre a cópia; `scripts/cbs-real.sh up`; `cbs-local` respondeu `ready` com a `202612280001`. A conciliação não foi executada nele. Commit `a41d596`; push feito pelo usuário.
 - Recuperação: `pg_dump`, `rollback-0025.sql` (antes do 0024) e imagens anteriores na ordem web, API e persistência. O rollback aborta se houver resultado com chave fora de 44 dígitos; nesse caso, corrigir para a frente.
 - Próxima ação: do usuário, decidir o aceite do critério 3 da SPEC-04A, o título da recusa e a próxima fatia; sugestão, o roteiro de aceite dos critérios 1 e 2. Próximo teste: a linha 62 de `apps/api/cbs/coverage.py` precisa de teste com horário fixo; hoje a cobertura dela depende do relógio.
+
+## C08 · título da recusa, cobertura estável e aceite do critério 3 (2026-12-28)
+
+- Entrega: a recusa `CHAVE_NAO_COMPARAVEL` aparece na tela com o título "Registros da Receita sem chave"; `iso_z` ganhou teste com horários fixos em `test_coverage.py`, e a cobertura de `apps/api/cbs/coverage.py` deixa de depender do relógio; critério 3 da [SPEC-04A](../specs/SPEC-04A-motor-debitos.md) marcado com o aceite do Fiscal. Sem mudança no código da API ou da persistência.
+- Aceite do Fiscal: dado pelo usuário em 2026-12-28, com o valor fora dos totais comparados e mostrado à parte (ADR 012, seção da 04A-2b.5, D1). Não aprova as premissas do motor: os runs seguem NAO_APROVADA.
+- Resultados desta execução: vermelho antes no título (1 de 28 testes do arquivo); no teste de `iso_z`, que já nasce verde, a mutação da linha 62 é detectada; API 2152, persistência 472 e web 388 aprovados; `verify.py` e os dois gates aprovados. Baseline só reduzida, em `coverage.py`: linhas 7→6 e branches 8→7. Resolve o "Próximo teste" da C07.
+- Limites: `test:db` e smokes não foram repetidos, porque API, persistência e banco não mudaram; a prova deles é a da C07 e da CI em a41d596. O título não foi conferido no navegador. A CI não rodou com esta tarefa.
+- Pendências: o ADR 011 ainda descreve a chave do motor com 44 dígitos.
+- Depois da validação (2026-12-28, sessão principal): backup `~/.cbs-backups/cbs-local-20261228-153830` aprovado (restauração não testada; sem migration) e `scripts/cbs-real.sh up`; situação conferida com `/api/ready`. Sem commit nem push.
+- Recuperação: reverter os arquivos da tarefa C08 para `0a73ea9` e reconstruir a web; não há migration nem dado envolvido.
+- Próxima ação: do usuário, decidir commit e push e autorizar o roteiro de aceite dos critérios 1 e 2 da SPEC-04A. Próximo teste: o roteiro precisa mostrar ao Fiscal o caso A–E com ponte −14,90; hoje a tela não mostra a ponte, só a resposta da API.

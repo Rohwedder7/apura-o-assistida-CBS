@@ -235,7 +235,7 @@ test("A6 cada recusa do envio tem título, texto, links e nunca oferece repetir"
     [422, "SEM_DADOS", "Sem dados para conciliar", SEM_DADOS, [SINCRONIZACAO, IMPORTACAO]],
     [422, "CORTE_NO_FUTURO", "Corte no futuro",
       "O corte informado está no futuro. Informe um horário já passado, em horário de Brasília, ou deixe o campo em branco.", []],
-    [422, "CHAVE_NAO_COMPARAVEL", "Chaves que não podem ser comparadas", servidorDisse("CHAVE_NAO_COMPARAVEL"), []],
+    [422, "CHAVE_NAO_COMPARAVEL", "Registros da Receita sem chave", servidorDisse("CHAVE_NAO_COMPARAVEL"), []],
     [422, "CONFLITO_VERSAO", "Versões em conflito na Receita",
       `${servidorDisse("CONFLITO_VERSAO")} Um corte anterior ao conflito pode ser conciliado.`, []],
     [422, "LAYOUTS_SAP_MULTIPLOS", "Lotes SAP de modelos diferentes",

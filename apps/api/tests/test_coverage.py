@@ -4,7 +4,7 @@ Fixtures sintéticas em memória: nenhuma Receita, nenhum banco. A visão "conhe
 a versão de maior originAt entre as conhecidas até o corte (knownAt <= corte); empate com conteúdo divergente é
 conflito sem vencedor. Sem baseline revisado a cobertura RFB nunca é COMPLETA.
 """
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -18,6 +18,7 @@ from cbs.coverage import (
     diff_visible,
     evidence_hash,
     ingestion_declaration,
+    iso_z,
     select_visible,
 )
 
@@ -235,6 +236,17 @@ def test_evidence_parsing_is_strict(field, value):
     bad[field] = value
     with pytest.raises(ValueError):
         evidence(decl=declaration(), versions=[bad])
+
+
+@pytest.mark.parametrize("instant,expected", [
+    (datetime(2026, 12, 1, 12, 0, 5, tzinfo=UTC), "2026-12-01T12:00:05Z"),
+    (datetime(2026, 12, 1, 12, 0, 5, 120_000, tzinfo=UTC), "2026-12-01T12:00:05.120Z"),
+    (datetime(2026, 12, 1, 12, 0, 5, 120_001, tzinfo=UTC), "2026-12-01T12:00:05.120001Z"),
+    (datetime(2026, 12, 1, 22, 0, 5, tzinfo=timezone(timedelta(hours=-3))), "2026-12-02T01:00:05Z"),
+])
+def test_iso_z_uses_the_shortest_exact_precision_in_utc(instant, expected):
+    # Horários fixos: o ramo de milissegundos não pode depender do relógio real para ser executado.
+    assert iso_z(instant) == expected
 
 
 def versions_of(raw):

@@ -148,7 +148,7 @@ const POR_CODIGO: Record<string, (error: ApiError) => Texto> = {
     texto: "O corte informado está no futuro. Informe um horário já passado, em horário de Brasília, ou deixe o campo em branco.",
   }),
   CHAVE_NAO_COMPARAVEL: ({ message, quantidade }) => ({
-    titulo: "Chaves que não podem ser comparadas",
+    titulo: "Registros da Receita sem chave",
     texto: quantidade === undefined ? message : `${message} Registros sem chave: ${quantidade}.`,
   }),
   CONFLITO_VERSAO: ({ message }) => ({
