@@ -450,11 +450,11 @@ export function toDetailView(detail: ResultadoDetalhe): DetailView {
     rastreabilidade: RASTREABILIDADE_TEXTO[detail.rastreabilidade],
   };
   if (detail.rastreabilidade === "ITEM_ID_INJETADO") {
-    return { ...base, fonte: "sintetica", linhasRfb: detail.linhasRfb, linhasSap: detail.linhasSap, pendencias: ["origem", "tratativas"] };
+    return { ...base, fonte: "sintetica", linhasRfb: detail.linhasRfb, linhasSap: detail.linhasSap, pendencias: ["origem"] };
   }
   return {
     ...base, fonte: "gravada", linhasRfb: detail.linhasRfb.map(origemRfb), linhasSap: detail.linhasSap.map(origemSap),
-    pendencias: ["tratativas"],
+    pendencias: [],
   };
 }
 

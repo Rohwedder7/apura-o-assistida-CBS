@@ -22,8 +22,13 @@ POST /api/v1/casos/{id}/eventos leva a revisão esperada. POST /api/v1/conciliac
 
 ## Critérios de aceite
 
-- [ ] Duas edições com a mesma revisão não se sobrescrevem.
+- [x] Duas edições com a mesma revisão não se sobrescrevem.
 - [ ] Revisão de B conserva +0,10. Após novo lote, a consulta do run fechado ainda devolve o resultado original. Um relatório parcial continua identificável.
+
+## Andamento (para retomada)
+
+- **04D-1 (2026-12-29).** Tratativa de um resultado em `/execucoes`: situação, motivo e referência de evidência, com histórico imutável e revisão esperada ([ADR 022](../decisions/022-tratativas.md)). Migration `202612290001_tratativa`, aditiva, e `rollback-0026.sql`, que aborta se houver registro. Resultados no [STATE](../memory/STATE.md). O Fiscal aceitou o percurso em 2026-12-29 e o primeiro critério está marcado. O segundo está só em parte: o valor calculado não muda, mas não há fechamento de run nem identificação de relatório parcial. AT-13 segue pendente.
+- **Falta nesta SPEC.** Responsável, proposta e aceite com ressalva; revisão e fechamento do run (`POST /api/v1/conciliacoes/{id}/revisoes`); run sucessor com os achados que mudaram; fila de tratativas.
 
 ## Passagem para a próxima etapa
 

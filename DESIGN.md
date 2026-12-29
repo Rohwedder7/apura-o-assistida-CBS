@@ -119,7 +119,7 @@ Um raio por papel; não misture. Sombra de elevação `--elevation` (`shadow-ele
 | Superfície / painel com cabeçalho por filete | `Card`, `Panel` | `components/ui/card.tsx` |
 | Aviso inline | `Alert` (`error`, `success`, `info`, `warning`; ícone por tom; `bodyClassName` para layout do corpo) | `components/ui/card.tsx` |
 | Selo | `Badge` (`neutral`, `info`, `success`, `warning`, `danger`, `demo`) | `components/ui/card.tsx` |
-| Campo, rótulo, dica, erro | `Field`, `Input`, `Select`, `PasswordInput`, `Label` | `components/ui/input.tsx` |
+| Campo, rótulo, dica, erro | `Field`, `Input`, `Select`, `Textarea`, `PasswordInput`, `Label` | `components/ui/input.tsx` |
 | Tabela | `Table*` + TanStack Table (paginação/ordenação no servidor); `SELECTED_ITEM` para o item selecionado da lista de celular | `components/ui/table.tsx` |
 | Paginação em círculos | `Pager`, `PageStep` (`first`/`prev`/`next`), `PageList`, `PageNumber`, `PageGap`; números por `pageItems` (`lib/pagination.ts`) | `components/ui/pagination.tsx` |
 | Gráfico (rosca e ponte) | `chart.tsx` sobre Recharts, carregado sob demanda, sempre com valores em texto ao lado | `components/ui/chart.tsx`, `pages/reconciliations/` |

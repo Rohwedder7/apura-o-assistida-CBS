@@ -150,6 +150,9 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         SELECT count(*)::int AS "n" FROM pg_constraint
         WHERE conrelid = '"ReconciliationFinding"'::regclass AND conname = 'ReconciliationFinding_key_format_check'`;
       if (formato?.n !== 1) throw new Error("migration 202612280001 ausente");
+      // SPEC 04D-1: tratativa de um resultado (migration 202612290001).
+      await prisma.tratativaCaso.findFirst({ select: { id: true, evidenceKind: true, chave: true } });
+      await prisma.tratativaEvento.findFirst({ select: { id: true, revisao: true, findingId: true, situacao: true, autorNome: true } });
       // SPEC 06A: vínculos por raiz e trilha de acesso (migration 202612210001).
       await prisma.userCompanyAccess.findFirst({ select: { userId: true, baseCnpj: true, papel: true, grantedAt: true } });
       await prisma.accessAudit.findFirst({

@@ -3,7 +3,7 @@ export const PENDING = {
   motor: { title: "Motor de conciliação", text: "Demonstração com dados sintéticos fixos. O motor de conciliação real depende da SPEC 04A." },
   exportacao: { title: "Exportação", text: "Exportação indisponível. Depende de POST /api/v1/exportacoes (SPEC 05B)." },
   origem: { title: "Origem da linha", text: "Linha SAP, lote e tíquete da Receita: indisponíveis (SPEC 03B e 04A)." },
-  tratativas: { title: "Tratativas", text: "Registrar causa e atribuir responsável: indisponível (SPEC 04D)." },
+  tratativas: { title: "Tratativas", text: "Atribuir responsável, propor e aceitar: indisponível (SPEC 04D)." },
   importacaoSap: { title: "Importação SAP", text: "Em Importação SAP já é possível baixar o modelo, mandar o arquivo, conferir a prévia e gravar o lote. Gravar não concilia sozinho: a conciliação é criada em Execuções, só na demonstração e com débitos da Receita gravados para a raiz." },
   sincronizacao: { title: "Sincronização com a Receita", text: "Sincronização real com a Receita: indisponível. A tela Sincronização acompanha apenas o modo simulado, sem consulta à Receita." },
   perfis: { title: "Perfis", text: "Perfis: Administrador e Operador; o acesso a cada empresa vem do vínculo por raiz (Leitura ou Operação). Perfis corporativos pelo login da empresa: indisponíveis (SPEC 06A)." },

@@ -10,6 +10,7 @@ import { type CampoOrigem, classifyDetailError, type DetailView, ORIGEM_NAO_ENCO
 import { formatPa } from "@/lib/demo";
 import { formatMoney, formatSignedMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
+import { Tratativa } from "./tratativa";
 
 export const DETAIL_HEADING = "detalhe-resultado-heading";
 
@@ -61,7 +62,7 @@ function Status({ view }: { view: DetailView }) {
   return <Badge tone="neutral"><CircleHelp size={13} aria-hidden strokeWidth={2.2} />{view.status.label}</Badge>;
 }
 
-function Content({ view }: { view: DetailView }) {
+function Content({ view, raiz }: { view: DetailView; raiz: string }) {
   const { identidade } = view;
   return <div className="grid gap-3 px-gutter py-3">
     <div className="flex flex-wrap items-center gap-2"><Status view={view} /><DemoBadge /></div>
@@ -78,6 +79,7 @@ function Content({ view }: { view: DetailView }) {
       {view.ladoObservado && <Line term="Lado observado">{view.ladoObservado}</Line>}
       <Line term="Aprovação fiscal">Não aprovada</Line>
     </dl>
+    <Tratativa key={`${raiz}:${view.id}`} resultadoId={view.id} runId={view.runId} raiz={raiz} />
     <Parts title="Itens da Receita" parts={view.linhasRfb} />
     <Parts title="Itens do SAP" parts={view.linhasSap} />
     <p className="m-0 max-w-[70ch] text-[13px]"><span className="font-semibold">Rastreabilidade.</span> {view.rastreabilidade}</p>
@@ -89,7 +91,7 @@ function Content({ view }: { view: DetailView }) {
       <Ident term="Origem">{identidade.origem}</Ident>
       <Ident term="Métrica">{identidade.metrica}</Ident>
     </dl>
-    <PendingList ids={view.pendencias} variant="rule" />
+    {view.pendencias.length > 0 && <PendingList ids={view.pendencias} variant="rule" />}
   </div>;
 }
 
@@ -103,7 +105,7 @@ export function RunDetail({ status, raiz, headingRef, onClose, onRetry }: {
   const close = <Button variant="outline" size="sm" onClick={onClose}>Fechar detalhe</Button>;
   let body: ReactNode;
   if (status.kind === "loading") body = <div className="p-gutter"><LoadingState label="Carregando o detalhe do resultado" lines={5} /></div>;
-  else if (status.kind === "loaded") body = <Content view={status.view} />;
+  else if (status.kind === "loaded") body = <Content view={status.view} raiz={raiz} />;
   else if (status.kind === "otherRun") {
     body = <NotFoundState embedded title="Resultado de outra execução" action={close}>
       Este resultado não pertence à execução selecionada. Feche o detalhe e escolha uma linha da lista.

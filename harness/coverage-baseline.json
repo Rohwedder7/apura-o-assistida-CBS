@@ -64,6 +64,7 @@
         "cbs/security.py": {"linhas": 1, "branches": 1},
         "cbs/sincronizacoes.py": {"linhas": 6, "branches": 2},
         "cbs/syncs.py": {"linhas": 1, "branches": 1},
+        "cbs/tratativas.py": {"linhas": 0, "branches": 0},
         "cbs/worker.py": {"linhas": 69, "branches": 35}
       },
       "nunca_carregados": []
@@ -98,7 +99,8 @@
         "src/sapDrafts.ts": {"linhas": 169, "branches": 2, "funcoes": 16},
         "src/sapLots.ts": {"linhas": 175, "branches": 1, "funcoes": 7},
         "src/server.ts": {"linhas": 1, "branches": 4, "funcoes": 0},
-        "src/syncs.ts": {"linhas": 389, "branches": 20, "funcoes": 18}
+        "src/syncs.ts": {"linhas": 389, "branches": 20, "funcoes": 18},
+        "src/tratativas.ts": {"linhas": 52, "branches": 0, "funcoes": 5}
       },
       "nunca_carregados": [
         "src/index.ts",
@@ -134,6 +136,7 @@
         "src/lib/return-path.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/routes.ts": {"linhas": 3, "branches": 0, "funcoes": 1},
         "src/lib/sincronizacoes.ts": {"linhas": 0, "branches": 5, "funcoes": 0},
+        "src/lib/tratativas.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/url-state.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/utils.ts": {"linhas": 0, "branches": 0, "funcoes": 0}
       },
@@ -221,6 +224,7 @@
         "src/pages/runs/criar-gravado.tsx",
         "src/pages/runs/detail.tsx",
         "src/pages/runs/index.tsx",
+        "src/pages/runs/tratativa.tsx",
         "src/pages/settings/access-dialog.tsx",
         "src/pages/settings/api-keys.tsx",
         "src/pages/settings/companies.tsx",

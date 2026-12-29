@@ -158,10 +158,10 @@ test("A5 detalhe: rastreabilidade e pendências seguem o tipo do run", async () 
   const gravado = await view(detalhe);
   assert.equal(gravado.rastreabilidade,
     "Cada linha mostra a origem gravada, quando encontrada: lote, aba e linha do arquivo SAP; lote e ponteiro do arquivo da Receita.");
-  assert.deepEqual(gravado.pendencias, ["tratativas"]);
+  assert.deepEqual(gravado.pendencias, []);
   const sintetico = await view(detalheSintetico);
   assert.equal(sintetico.fonte, "sintetica");
-  assert.deepEqual(sintetico.pendencias, ["origem", "tratativas"]);
+  assert.deepEqual(sintetico.pendencias, ["origem"]);
   assert.deepEqual(sintetico.linhasSap, composicao.sap);
   // Chave a mais em linha sintética continua descartada, como antes.
   const extra = await view({ ...detalheSintetico, linhasSap: [linhaSap] });

@@ -176,6 +176,7 @@ MATRIZ_QUERY = [
     ("/api/v1/conciliacoes", {"pa": "2026-08"}),
     (f"/api/v1/conciliacoes/{RUN}/resultados", {}),
     (f"/api/v1/resultados/{FIND}", {}),
+    (f"/api/v1/resultados/{FIND}/caso", {}),
     ("/api/v1/historico-rfb/status", {}),
 ]
 
@@ -200,6 +201,25 @@ def test_confirmacao_com_raiz_de_b_e_404_sem_dados(ambiente):
     resposta = ambiente["admin"].call("POST", f"/api/v1/importacoes/{IMP}/confirmacoes", params=_escopo(RAIZ_B),
                                       json={}, headers={"Idempotency-Key": "k-06a"})
     assert resposta.status_code == 404 and store.dados == []
+
+
+TRATATIVA = {"resultadoId": FIND, "revisaoEsperada": 0, "situacao": "EM_ANALISE", "motivo": "motivo-sintetico"}
+
+
+def test_tratativa_com_raiz_de_b_e_404_e_com_leitura_e_403_sem_dados(ambiente):
+    """SPEC 04D-1: outra empresa = 404 igual ao inexistente, com a negação na trilha; Leitura lê e não registra."""
+    store = ambiente["store"]
+    caminho = f"/api/v1/casos/{uuid.uuid4()}/eventos"
+    leitora, _ = usuario(ambiente, "leitora-04d@exemplo.test", {RAIZ_A: "LEITURA"})
+    store.espiando = True
+    fora = ambiente["admin"].call("POST", caminho, params=_escopo(RAIZ_B), json=TRATATIVA)
+    assert (fora.status_code, fora.json()["code"]) == (404, "NOT_FOUND")
+    evento = store.auditoria[-1]
+    assert (evento["acao"], evento["baseCnpj"], evento["resultado"]) == ("NEGACAO_ESCOPO", RAIZ_B, "NEGADO")
+    assert evento["recurso"] == "/api/v1/casos/{caso_id}/eventos" and "motivo-sintetico" not in json.dumps(store.auditoria)
+    leitura = leitora.call("POST", caminho, params=_escopo(RAIZ_A), json=TRATATIVA)
+    assert (leitura.status_code, leitura.json()["code"]) == (403, "FORBIDDEN")
+    assert store.dados == []
 
 
 def _empresa_b(ambiente):

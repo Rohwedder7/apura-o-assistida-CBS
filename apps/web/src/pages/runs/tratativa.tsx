@@ -1,0 +1,151 @@
+import { type FormEvent, useEffect, useReducer, useRef, useState } from "react";
+import { ErrorState, LoadingState, RestrictedState } from "@/components/states";
+import { Button } from "@/components/ui/button";
+import { Alert, Badge } from "@/components/ui/card";
+import { Field, Input, Select, Textarea } from "@/components/ui/input";
+import { useAuth } from "@/lib/auth";
+import { formatInstant } from "@/lib/coverage";
+import { formatMoney, formatSignedMoney } from "@/lib/money";
+import {
+  type Acao, type Caso, type Erros, INICIAL, jaGravado, ler, motivoSemRegistro, reduzir, registrar, SITUACAO_LABEL, type Situacao, SITUACOES,
+  TEXTO_CONFLITO, validar,
+} from "@/lib/tratativas";
+
+/**
+ * SPEC 04D-1 (ADR 022): situação, motivo e evidência de um documento, com histórico. Estados e recusas estão em
+ * lib/tratativas.ts. Quem usa passa `key` por raiz e resultado: trocar de resultado desmonta e cancela o pedido em curso.
+ */
+export function Tratativa({ resultadoId, runId, raiz }: { resultadoId: string; runId: string; raiz: string }) {
+  const { session } = useAuth();
+  const [{ caso, fase, aviso }, dispatch] = useReducer(reduzir, INICIAL);
+  const [situacao, setSituacao] = useState<Situacao>();
+  const [motivo, setMotivo] = useState("");
+  const [evidencia, setEvidencia] = useState("");
+  const [erros, setErros] = useState<Erros>({});
+  const form = useRef<HTMLFormElement>(null);
+  const mensagem = useRef<HTMLDivElement>(null);
+  const pedido = useRef<AbortController>(undefined);
+  const alvo = { resultadoId, raiz };
+  const ocupado = fase !== undefined;
+  const usuario = session.status === "authenticated" ? session.user : undefined;
+  const somenteLeitura = motivoSemRegistro(usuario?.acessos ?? [], raiz);
+  const focar = (nome: "motivo" | "evidencia") => (form.current?.elements.namedItem(nome) as HTMLElement | null)?.focus();
+
+  async function executar(inicio: Acao, trabalho: (signal: AbortSignal) => Promise<Acao | undefined>) {
+    const atual = new AbortController();
+    pedido.current = atual;
+    dispatch(inicio);
+    let acao = await trabalho(atual.signal);
+    if (!acao) return;
+    // Os campos não mudam durante o pedido, então os desta chamada ainda são os da tela.
+    if (acao.type === "lido" && caso) {
+      const campos = { situacao: situacao ?? sugerida(caso), motivo, evidencia };
+      acao = { ...acao, gravado: jaGravado(caso, acao.caso, campos, usuario?.name) };
+    }
+    if (acao.type === "registrado" || (acao.type === "lido" && acao.gravado)) { setSituacao(undefined); setMotivo(""); setEvidencia(""); }
+    if (acao.type === "falhou" && acao.aviso.kind === "campo") setErros({ motivo: acao.aviso.texto });
+    dispatch(acao);
+  }
+  const carregar = () => executar({ type: "ler" }, (signal) => ler(alvo, signal));
+
+  useEffect(() => {
+    void carregar();
+    return () => pedido.current?.abort();
+  }, []);
+
+  // O botão que a pessoa usou some ou muda de sentido; o foco vai ao resultado da ação. Leitura inicial não rouba foco.
+  useEffect(() => {
+    if (aviso?.kind === "campo") focar("motivo");
+    else if (aviso && caso) mensagem.current?.focus();
+  }, [aviso]);
+
+  function enviar(event: FormEvent) {
+    event.preventDefault();
+    if (ocupado || !caso) return;
+    const escolhida = situacao ?? sugerida(caso);
+    const lido = validar({ situacao: escolhida, motivo, evidencia });
+    if ("erros" in lido) {
+      setErros(lido.erros);
+      focar(lido.erros.motivo ? "motivo" : "evidencia");
+      return;
+    }
+    setErros({});
+    setSituacao(escolhida); // Recarregar depois de um conflito não troca a escolha.
+    void executar({ type: "enviar" }, (signal) =>
+      registrar(alvo, caso.casoId, { resultadoId, revisaoEsperada: caso.revisao, ...lido.registro }, signal));
+  }
+
+  // Entre o filete de baixo dos valores e as listas: só um filete de borda a borda, sem caixa própria.
+  return <section aria-labelledby="tratativa-heading" aria-busy={ocupado || undefined}
+    className="-mx-gutter grid grid-cols-[minmax(0,1fr)] gap-3 border-b border-regua px-gutter pb-4">
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 id="tratativa-heading" className="m-0 text-sm font-semibold">Tratativa</h3>
+      {caso && <Badge><span className="sr-only">Situação da tratativa: </span>{SITUACAO_LABEL[caso.situacao]}</Badge>}
+    </div>
+    {!caso && fase === "lendo" && <LoadingState label="Carregando a tratativa" lines={2} />}
+    {caso && <Historico caso={caso} runId={runId} />}
+    <span role="status" className="sr-only">{fase === "enviando" ? "Registrando" : ""}</span>
+    <div ref={mensagem} tabIndex={-1} className="empty:hidden">
+      {aviso?.kind === "registrado" && <Alert tone="success">Registro gravado. O valor calculado não muda.</Alert>}
+      {aviso?.kind === "recarregado" && <Alert tone="info">Histórico recarregado. Confira antes de enviar.</Alert>}
+      {aviso?.kind === "jaGravado" && <Alert tone="success">Seu registro já está no histórico.</Alert>}
+      {aviso?.kind === "conflito" && <Alert tone="warning" bodyClassName="grid justify-items-start gap-2">
+        {TEXTO_CONFLITO}
+        <Button variant="outline" size="sm" aria-disabled={ocupado || undefined} onClick={() => { if (!ocupado) void carregar(); }}>
+          {fase === "lendo" ? "Recarregando" : "Recarregar histórico"}
+        </Button>
+      </Alert>}
+      {aviso?.kind === "leitura" && <ErrorState embedded className="-mx-gutter" title="Não foi possível carregar a tratativa" error={aviso.error}
+        onRetry={() => { if (!ocupado) void carregar(); }} />}
+      {aviso?.kind === "envio" && (aviso.restrita
+        ? <RestrictedState title="Registro não permitido para o seu perfil">
+          Seu acesso não permite registrar nesta empresa. Peça acesso de Operação a um administrador.
+        </RestrictedState>
+        : <ErrorState embedded className="-mx-gutter" title="Não foi possível registrar" error={aviso.error}
+          onRetry={aviso.repetir ? () => form.current?.requestSubmit() : undefined} />)}
+    </div>
+    {caso && somenteLeitura && <p className="m-0 text-[13px] text-muted-foreground">{somenteLeitura}</p>}
+    {caso && !somenteLeitura && <form ref={form} noValidate onSubmit={enviar} aria-label="Registrar tratativa"
+      className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      <Field label="Situação">
+        {(props) => <Select {...props} name="situacao" aria-disabled={ocupado || undefined} className="sm:max-w-xs" value={situacao ?? sugerida(caso)}
+          onChange={(event) => { if (!ocupado) setSituacao(event.target.value as Situacao); }}>
+          {SITUACOES.map((valor) => <option key={valor} value={valor}>{SITUACAO_LABEL[valor]}</option>)}
+        </Select>}
+      </Field>
+      <Field label="Motivo" hint="Obrigatório, até 500 caracteres. O registro não pode ser alterado depois." error={erros.motivo}>
+        {(props) => <Textarea {...props} name="motivo" required readOnly={ocupado} value={motivo}
+          onChange={(event) => { setMotivo(event.target.value); setErros((atual) => ({ ...atual, motivo: undefined })); }} />}
+      </Field>
+      <Field label="Referência da evidência" hint="Opcional. Número do chamado, e-mail ou documento onde está a prova." error={erros.evidencia}>
+        {(props) => <Input {...props} name="evidencia" autoComplete="off" readOnly={ocupado} value={evidencia}
+          onChange={(event) => { setEvidencia(event.target.value); setErros((atual) => ({ ...atual, evidencia: undefined })); }} />}
+      </Field>
+      <div><Button type="submit" aria-disabled={ocupado || undefined}>{fase === "enviando" ? "Registrando" : "Registrar"}</Button></div>
+    </form>}
+  </section>;
+}
+
+const sugerida = (caso: Caso): Situacao => caso.situacao === "ABERTA" ? "EM_ANALISE" : caso.situacao;
+
+/** Do primeiro ao último registro. Os valores são os do resultado que a pessoa via ao registrar. */
+function Historico({ caso, runId }: { caso: Caso; runId: string }) {
+  if (caso.eventos.length === 0) return <p className="m-0 text-[13px] text-muted-foreground">Nenhum registro para este documento.</p>;
+  return <ol aria-label="Histórico da tratativa" className="m-0 list-none divide-y divide-regua p-0 text-sm">
+    {caso.eventos.map((evento) => <li key={evento.revisao} className="grid grid-cols-[minmax(0,1fr)] gap-1 py-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+        <span className="font-semibold">{SITUACAO_LABEL[evento.situacao]}</span>
+        <span className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
+          {evento.autorNome}, <time dateTime={evento.ocorridoEm} className="tabular">{formatInstant(evento.ocorridoEm)}</time>
+        </span>
+      </div>
+      <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{evento.motivo}</p>
+      {evento.evidencia !== null && <p className="m-0 whitespace-pre-wrap text-[13px] [overflow-wrap:anywhere]">
+        <span className="text-muted-foreground">Referência da evidência: </span>{evento.evidencia}</p>}
+      <p className="m-0 text-[13px] text-muted-foreground tabular">
+        Receita {formatMoney(evento.rfb)}, SAP {formatMoney(evento.sap)}, SAP − Receita {formatSignedMoney(evento.delta)}
+        {evento.runId !== runId && ". Registrado em outra execução."}
+      </p>
+    </li>)}
+  </ol>;
+}

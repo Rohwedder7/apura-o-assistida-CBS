@@ -22,6 +22,7 @@ import { registerSapCompanyCodeRoutes, sapCodesByRoot } from "./sapCompanyCodes.
 import { registerSapDraftRoutes } from "./sapDrafts.js";
 import { registerSapLotRoutes } from "./sapLots.js";
 import { DEFAULT_QUOTA, type QuotaOptions, registerSyncRoutes } from "./syncs.js";
+import { registerTratativaRoutes } from "./tratativas.js";
 
 const uuid = { type: "string", format: "uuid" } as const;
 const BOOTSTRAP_LOCK = 727001;
@@ -237,4 +238,5 @@ export function registerRoutes(
   registerSapDraftRoutes(server, prisma);
   registerSapLotRoutes(server, prisma);
   registerReconciliationRoutes(server, prisma);
+  registerTratativaRoutes(server, prisma);
 }

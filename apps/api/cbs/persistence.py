@@ -551,6 +551,17 @@ class Persistence:
             await self._call("GET", f"/reconciliation-findings/{UUID(str(finding_id))}", params=params)
         )
 
+    # ---- Tratativa de um resultado (SPEC 04D-1, ADR 022). A forma da resposta é conferida em cbs.tratativas. ----
+
+    async def get_tratativa(self, finding_id: str | UUID, environment: str, base_cnpj: str) -> Any:
+        """Identidade do documento, caso (se houver) e histórico. NotFound para id inexistente ou outro escopo."""
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return await self._call("GET", f"/reconciliation-findings/{UUID(str(finding_id))}/tratativa", params=params)
+
+    async def create_tratativa_evento(self, evento: dict[str, Any]) -> Any:
+        """201 com o histórico. Conflict("REVISAO_CONFLITANTE") se outra pessoa registrou antes; Rejected("LIMITE_EVENTOS")."""
+        return await self._call("POST", "/tratativa-eventos", evento)
+
     # ---- Sincronização com a Receita (SPEC 02A). Cota, relógio e estados são do serviço TypeScript. ----
 
     async def create_sync(self, body: SyncCreateIn, correlation_id: str | None = None) -> SyncRegistration:

@@ -92,6 +92,8 @@ POLICY: dict[tuple[str, str], Politica] = {
     ("GET", f"{V1}/conciliacoes"): "ESCOPO",
     ("GET", f"{V1}/conciliacoes/{{run_id}}/resultados"): "ESCOPO",
     ("GET", f"{V1}/resultados/{{finding_id}}"): "ESCOPO",
+    ("GET", f"{V1}/resultados/{{finding_id}}/caso"): "ESCOPO",
+    ("POST", f"{V1}/casos/{{caso_id}}/eventos"): "ESCOPO",
     # ---- escrita de escopo (OPERACAO)
     ("POST", f"{V1}/importacoes/{{import_id}}/confirmacoes"): "ESCOPO",
     ("POST", f"{V1}/sincronizacoes"): "ESCOPO_CORPO",

@@ -568,9 +568,53 @@ model ReconciliationFinding {
   efeitoPonte   Decimal?          @db.Decimal(24, 2)
   /// {rfb:[{itemId, valor}], sap:[...]} ordenado, como saiu do motor.
   composicao    Json
+  tratativas    TratativaEvento[]
 
   @@unique([runId, ordinal])
   @@index([runId, status])
+}
+
+/// SPEC 04D-1 (ADR 022). Documento em tratativa: a identidade do resultado, sem o run, então o histórico acompanha o
+/// documento entre execuções. evidenceKind separa sintético de gravado. O id é o uuid5 da identidade, calculado pela
+/// FastAPI. Append-only (gatilhos na migration).
+model TratativaCaso {
+  id           String            @id @db.Uuid
+  environment  String            @db.VarChar(16)
+  baseCnpj     String            @db.VarChar(8)
+  evidenceKind String            @db.VarChar(32)
+  pa           String            @db.Char(7)
+  natureza     String            @db.VarChar(16)
+  modelo       String            @db.VarChar(32)
+  origem       String            @db.VarChar(32)
+  chave        String            @db.VarChar(100)
+  metrica      String            @db.VarChar(64)
+  createdAt    DateTime          @default(now()) @db.Timestamptz(6)
+  eventos      TratativaEvento[]
+
+  @@unique([environment, baseCnpj, evidenceKind, pa, natureza, modelo, origem, chave, metrica], name: "identidade", map: "TratativaCaso_identidade_key")
+}
+
+/// SPEC 04D-1. Registro do histórico: append-only, revisão = última do caso + 1 (gatilhos na migration). A situação
+/// atual é a do último evento; sem evento, aberta. findingId é o resultado que a pessoa via ao registrar.
+model TratativaEvento {
+  id            String                @id @default(uuid()) @db.Uuid
+  casoId        String                @db.Uuid
+  caso          TratativaCaso         @relation(fields: [casoId], references: [id], onDelete: Restrict)
+  revisao       Int
+  findingId     String                @db.Uuid
+  finding       ReconciliationFinding @relation(fields: [findingId], references: [id], onDelete: Restrict)
+  /// ANALISE (único nesta fatia)
+  tipo          String                @db.VarChar(16)
+  /// EM_ANALISE | AGUARDANDO
+  situacao      String                @db.VarChar(16)
+  motivo        String                @db.VarChar(500)
+  evidencia     String?               @db.VarChar(500)
+  autorId       String                @db.Uuid
+  autorNome     String                @db.VarChar(120)
+  ocorridoEm    DateTime              @default(now()) @db.Timestamptz(6)
+  correlationId String                @db.VarChar(64)
+
+  @@unique([casoId, revisao])
 }
 
 /// Job durável (SPEC 01B, ADR 005). Intenção idempotente por escopo + kind + idempotencyKey; lease com fencing

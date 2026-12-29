@@ -36,6 +36,7 @@ from cbs import (
     rfb_eventos,
     rfb_monitoramento,
     sincronizacoes,
+    tratativas,
 )
 from cbs.envelope import assign_correlation, error_response, is_v1, status_code_error
 from cbs.persistence import PersistenceError
@@ -80,6 +81,7 @@ app.include_router(lotes_rfb.router)
 app.include_router(lotes_rfb.facts_router)
 app.include_router(conciliacao.router)
 app.include_router(conciliacao.resultados_router)
+app.include_router(tratativas.router)
 app.include_router(relatorios_api.router)
 app.include_router(rfb_credenciais.router)
 app.include_router(rfb_configuracao.router)

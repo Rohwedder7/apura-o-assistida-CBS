@@ -734,7 +734,7 @@ describe("guardas do banco", () => {
       `TRUNCATE "ReconciliationRun" CASCADE`,
       `UPDATE "ReconciliationFinding" SET "status" = 'DIVERGENTE' WHERE "runId" = '${run.id}'`,
       `DELETE FROM "ReconciliationFinding" WHERE "runId" = '${run.id}'`,
-      `TRUNCATE "ReconciliationFinding"`,
+      `TRUNCATE "ReconciliationFinding" CASCADE`,
     ]) {
       const error = await sqlError(sql);
       assert.equal(error?.code, "55000", sql);
