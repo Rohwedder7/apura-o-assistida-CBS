@@ -22,8 +22,10 @@ Selecionar ambiente, matriz, PA e métrica na mesma consulta do indicador e da t
 
 ## Critérios de aceite
 
-- [ ] Pelo navegador, subir o arquivo, confirmar lote, acompanhar consulta simulada, executar run e localizar a linha de 80,10 diante de 80,00 na Receita.
-- [ ] Mudar matriz ou PA atualiza ou fecha o detalhe antigo, sem misturar totais. AT-20 cobre aqui a navegação; registrar a causa chega em 05B.
+- [x] Pelo navegador, subir o arquivo, confirmar lote, acompanhar consulta simulada, executar run e localizar a linha de 80,10 diante de 80,00 na Receita.
+- [x] Mudar matriz ou PA atualiza ou fecha o detalhe antigo, sem misturar totais. AT-20 cobre aqui a navegação; registrar a causa chega em 05B.
+
+Os dois critérios foram aceitos pelo Fiscal em 2026-12-28, após percurso no navegador com dados sintéticos. O aceite não cobre os seletores de ambiente e métrica do contrato desta entrega (adiados) nem a revisão visual no Figma (pendente).
 
 ## Passagem para a próxima etapa
 
