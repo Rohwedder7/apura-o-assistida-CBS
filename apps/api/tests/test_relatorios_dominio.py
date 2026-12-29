@@ -361,6 +361,42 @@ def test_layout_sem_coluna_de_apropriacao():
     assert relatorio.documentos[0].apropriacao.status == "apropriacao_nao_informada"
 
 
+# ---- SPEC 04B · estágios do crédito: 100 apurado, 60 apropriado, 20 utilizado e saldo oficial de 40 ----
+
+def credito_100_60_20_40(apropriado_sap, *, coluna=True):
+    k = chave(FORNECEDOR_A, 7)
+    return montar(creditos=[fato(k, "CREDITO_APURADO", "100.00"), fato(k, "CREDITO_APROPRIADO", "60.00"),
+                            fato(k, "CREDITO_UTILIZADO", "20.00"), fato(k, "CREDITO_SALDO", "40.00")],
+                  linhas=[linha_sap("E-1", k, "ENTRADA", "100.00", apropriado_sap)], coluna=coluna)
+
+
+@pytest.mark.parametrize("coluna", [False, True], ids=["coluna_ausente", "coluna_sem_valor"])
+def test_04b_sap_so_com_apurado_concilia_apenas_o_apurado(coluna):
+    doc = credito_100_60_20_40(None, coluna=coluna).documentos[0]
+    assert (doc.apuracao.status, doc.apuracao.delta) == ("conciliado", Decimal("0.00"))
+    assert (doc.apropriacao.status, doc.apropriacao.motivo) == ("apropriacao_nao_informada",
+                                                                 "APROPRIACAO_SAP_NAO_INFORMADA")
+    assert (doc.apropriacao.receita, doc.apropriacao.sap, doc.apropriacao.delta) == (Decimal("60.00"), None, None)
+    assert doc.estagios["CREDITO_UTILIZADO"] == (Decimal("20.00"), "INFORMADO")
+    assert doc.estagios["CREDITO_SALDO"] == (Decimal("40.00"), "INFORMADO")
+
+
+@pytest.mark.parametrize(("apropriado_sap", "status", "delta"), [
+    ("0.00", "apropriacao_divergente", "-60.00"),  # zero informado não é ausência
+    ("58.00", "apropriacao_divergente", "-2.00"),
+    ("60.00", "apropriacao_conciliada", "0.00"),
+])
+def test_04b_apropriado_do_sap_so_muda_a_comparacao_da_apropriacao(apropriado_sap, status, delta):
+    relatorio = credito_100_60_20_40(apropriado_sap)
+    doc = relatorio.documentos[0]
+    assert (doc.apropriacao.status, doc.apropriacao.sap, doc.apropriacao.delta) == (
+        status, Decimal(apropriado_sap), Decimal(delta))
+    assert (doc.apuracao.status, doc.apuracao.delta) == ("conciliado", Decimal("0.00"))
+    # O saldo é o fato da Receita, nunca apurado - apropriado do SAP (que daria 100,00, 42,00 e 40,00).
+    assert doc.estagios["CREDITO_SALDO"] == (Decimal("40.00"), "INFORMADO")
+    assert valor(relatorio, "saldo", "credito_saldo")["valor"] == "40.00"
+
+
 def test_entrada_embaralhada_produz_a_mesma_saida():
     base = rel()
     receita = {nome: (None if f is None else feed(nome, f.facts)) for nome, f in base.receita.items()}

@@ -59,9 +59,9 @@ function registro(ordinal, { chave = "SINT-02H-S3-1", documento = 55, atualizaca
   };
 }
 
-function items(registros) {
+function items(registros, metrics = DEBITOS) {
   let ordinal = 0;
-  return registros.flatMap((item) => DEBITOS.map(([metric, key]) => {
+  return registros.flatMap((item) => metrics.map(([metric, key]) => {
     ordinal += 1;
     const value = item.valores[key];
     return {
@@ -75,8 +75,8 @@ function items(registros) {
 }
 
 /** Declaração da ingestão sobre a vigente do escopo (concorrência otimista da 02C). */
-async function declaration(base) {
-  const current = (await get(`/coverage/current?environment=demo&baseCnpj=${base}&feed=DEBITOS`)).json().declaration;
+async function declaration(base, feed = "DEBITOS") {
+  const current = (await get(`/coverage/current?environment=demo&baseCnpj=${base}&feed=${feed}`)).json().declaration;
   return { ...coverage, basedOnSeq: current?.seq ?? null };
 }
 
@@ -84,11 +84,11 @@ const arquivo = (base, registros, ticket = `tq-${base}`) => ({
   tiqueteSolicitacao: ticket, ni: base, niInformado: base, niConsumidor: "01234567890", geradoEm: GERADO, registros,
 });
 
-async function request(base, ticket = `tq-${base}`) {
+async function request(base, ticket = `tq-${base}`, feed = "DEBITOS") {
   const rows = await db(
     `INSERT INTO "SyncRequest" ("id", "environment", "credentialRef", "baseCnpj", "feed", "idempotencyKey", "state",
-       "updatedAt", "ticket") VALUES ($1, 'demo', $5, $2, 'DEBITOS', $3, 'DONE', now(), $4) RETURNING "id"`,
-    [randomUUID(), base, randomUUID(), ticket, `cred-02h-${(seq += 1)}`]);
+       "updatedAt", "ticket") VALUES ($1, 'demo', $5, $2, $6::"Feed", $3, 'DONE', now(), $4) RETURNING "id"`,
+    [randomUUID(), base, randomUUID(), ticket, `cred-02h-${(seq += 1)}`, feed]);
   return rows[0].id;
 }
 
@@ -487,4 +487,68 @@ describe("02H-S5 · leitura tipada vigente", () => {
     await promote(pending, lote);
     assert.deepEqual((await current(pending)).json().registros, []);
   });
+});
+
+// ---- SPEC 04B · atualização posterior do crédito preserva a apropriação da versão anterior ----
+
+const CREDITOS = [["CREDITO_APURADO", "apurado"], ["CREDITO_A_APROPRIAR", "aApropriar"], ["CREDITO_APROPRIADO", "apropriado"],
+  ["CREDITO_UTILIZADO", "utilizado"], ["CREDITO_SALDO", "saldoCredor"], ["CREDITO_EXCEDENTE", "excedente"],
+  ["CREDITO_INAPROPRIAVEL", "inapropriavel"], ["CREDITO_SUSPENSO", "suspenso"], ["CREDITO_PRESCRITO", "prescrito"],
+  ["CREDITO_INUTILIZAVEL", "inutilizavel"], ["CREDITO_RESTABELECIDO", "restabelecido"],
+  ["CREDITO_PEDIDO_RESSARCIMENTO", "pedidoRessarcimento"]];
+
+function credito(atualizacao, apropriado) {
+  const valores = { ...Object.fromEntries(CREDITOS.map(([, key]) => [key, null])), apurado: "100.00", apropriado,
+    utilizado: "20.00", saldoCredor: "40.00" };
+  return { ...registro(1, { chave: "SINT-04B-1", atualizacao }), sourcePointer: "/apuracao/0/creditos/0", valores };
+}
+
+async function promoteCredito(base, registros) {
+  const requestId = await request(base, `tq-${base}`, "CREDITOS");
+  const sha256 = sha(`${base}-${randomUUID()}`);
+  const response = await post("/source-batches", batchBody({
+    requestId, baseCnpj: base, origin: "RFB_CREDITOS", sha256, schemaVersion: SCHEMAS.CREDITOS, generatedAt: GERADO,
+    recordCount: registros.length, items: items(registros, CREDITOS), coverage: await declaration(base, "CREDITOS"),
+    rawRef: `rfb/demo/${base}/creditos/${sha256}.json`, rawBytes: 100, historico: arquivo(base, registros),
+  }));
+  assert.equal(response.statusCode, 201, response.body);
+  return response.json().id;
+}
+
+/** Apropriado e saldo do documento nas duas leituras (fatos e histórico tipado), no corte pedido ou no atual. */
+async function creditoNoCorte(base, cutoff) {
+  const query = `environment=demo&baseCnpj=${base}&pa=2026-06&feed=CREDITOS${cutoff ? `&corteConhecimento=${cutoff}` : ""}`;
+  const { facts } = (await get(`/rfb-snapshot?${query}`)).json();
+  const { registros } = (await get(`/rfb-history/current?${query}`)).json();
+  assert.equal(registros.length, 1);
+  const fato = (metric) => facts.find((fact) => fact.metric === metric);
+  assert.equal(fato("CREDITO_APROPRIADO").loteId, registros[0].loteId);
+  return { lote: registros[0].loteId, apropriado: [fato("CREDITO_APROPRIADO").amount, fato("CREDITO_APROPRIADO").valueSource],
+    tipado: registros[0].valores.apropriado, saldo: fato("CREDITO_SALDO").amount };
+}
+
+const linhasDoLote = async (batchId) => [
+  await db(`SELECT to_jsonb(c) AS linha FROM "RfbCreditoVersao" AS c WHERE c."batchId" = $1 ORDER BY c."ordinal"`, [batchId]),
+  await db(`SELECT to_jsonb(f) AS linha FROM "RfbFactVersion" AS f WHERE f."batchId" = $1 ORDER BY f."metric"`, [batchId]),
+];
+
+describe("04B · apropriação conhecida por corte", () => {
+  for (const [nome, tipado, esperado] of [
+    ["v2 informa outro valor", "75.00", ["75.00", "INFORMADO"]],
+    ["v2 omite o campo (ADR 013 D9: 0,00 no corte atual)", null, ["0.00", "OMITIDO_ZERO"]],
+  ]) {
+    test(`${nome}: corte anterior devolve 60.00, corte atual devolve a v2 e a v1 fica intacta`, async () => {
+      const base = fresh();
+      const v1 = await promoteCredito(base, [credito("2026-08-13T21:19:16.123456Z", "60.00")]);
+      const cut = await clock();
+      const antes = await linhasDoLote(v1);
+      assert.deepEqual([antes[0].length, antes[1].length], [1, CREDITOS.length]);
+      const v2 = await promoteCredito(base, [credito("2026-08-20T10:00:00Z", tipado)]);
+
+      assert.deepEqual(await creditoNoCorte(base, cut),
+        { lote: v1, apropriado: ["60.00", "INFORMADO"], tipado: "60.00", saldo: "40.00" });
+      assert.deepEqual(await creditoNoCorte(base), { lote: v2, apropriado: esperado, tipado, saldo: "40.00" });
+      assert.deepEqual(await linhasDoLote(v1), antes, "a v1 não é apagada nem reescrita");
+    });
+  }
 });

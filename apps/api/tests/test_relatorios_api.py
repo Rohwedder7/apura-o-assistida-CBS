@@ -182,6 +182,31 @@ def test_lista_e_detalhe_do_aceite(client):
     assert saida["apropriacao"] is None
 
 
+@pytest.mark.parametrize(("apropriado_sap", "status", "delta"), [
+    ("58.00", "apropriacao_divergente", "-2.00"), (None, "apropriacao_nao_informada", None)])
+def test_04b_estagios_e_saldo_vem_da_receita_com_ou_sem_apropriado_no_sap(client, tmp_path, apropriado_sap, status, delta):
+    shutil.copytree(FIXTURES, tmp_path / "relatorios")
+    caminho = tmp_path / "relatorios" / "00123456" / "sap-2026-08.json"
+    sap = json.loads(caminho.read_text(encoding="utf-8"))
+    linha = next(item for item in sap["linhas"] if item["itemId"] == "E101-1")
+    assert linha.pop("creditoApropriado") == "58.00"
+    if apropriado_sap is not None:
+        linha["creditoApropriado"] = apropriado_sap
+    caminho.write_text(json.dumps(sap), encoding="utf-8")
+    app.dependency_overrides[get_fontes] = lambda: FontesRelatorio(client.store, tmp_path / "relatorios",
+                                                                   cache=CacheReceita())
+    (item,) = ok(get(client, "/documentos", visao="conciliacao", nota="101"))["itens"]
+    detalhe = ok(get(client, f"/documentos/{item['docId']}"))
+    assert (detalhe["apuracao"]["status"], detalhe["apuracao"]["delta"]) == ("conciliado", "0.00")
+    apropriacao = detalhe["apropriacao"]
+    assert (apropriacao["status"], apropriacao["receita"], apropriacao["sap"], apropriacao["delta"]) == (
+        status, "60.00", apropriado_sap, delta)
+    estagios = {e["metrica"]: (e["valor"], e["origemValor"]) for e in detalhe["estagiosReceita"]}
+    assert {m: estagios[m] for m in ("CREDITO_APURADO", "CREDITO_APROPRIADO", "CREDITO_UTILIZADO", "CREDITO_SALDO")} == {
+        "CREDITO_APURADO": ("100.00", "INFORMADO"), "CREDITO_APROPRIADO": ("60.00", "INFORMADO"),
+        "CREDITO_UTILIZADO": ("20.00", "INFORMADO"), "CREDITO_SALDO": ("40.00", "INFORMADO")}
+
+
 def test_paginacao_com_pagina_2(client):
     data = ok(get(client, "/documentos", visao="conciliacao", tamanho=10, pagina=2))
     assert data["total"] == 12 and data["totalPaginas"] == 2 and len(data["itens"]) == 2

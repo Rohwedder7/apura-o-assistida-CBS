@@ -244,7 +244,9 @@ def test_missing_saldo_devedor_fails_even_when_zero(catalog, zero):
 def test_missing_nao_utilizado_fails(catalog):
     document = fixture("CREDITOS")
     credit_cbs(document)["apropriacao"]["utilizacao"].pop("naoUtilizado")
-    assert rejected(catalog, "CREDITOS", document).path == "/apuracao/0/creditos/0/cbs/apropriacao/utilizacao"
+    error = rejected(catalog, "CREDITOS", document)
+    assert error.code == "ARQUIVO_SCHEMA_INCOMPATIVEL" and error.quarantine
+    assert error.path == "/apuracao/0/creditos/0/cbs/apropriacao/utilizacao"
 
 
 def test_saldo_credor_moved_to_cbs_fails(catalog):
@@ -258,7 +260,9 @@ def test_saldo_credor_zero_with_optionals_omitted_is_valid(catalog):
     document = fixture("CREDITOS")
     credit_cbs(document)["apropriacao"] = {"utilizacao": {"naoUtilizado": {"saldoCredor": 0}}}
     facts = [fact for fact in parse(catalog, "CREDITOS", encode(document)).facts if fact.ordinal <= 12]
-    assert {fact.metric: fact.value_source for fact in facts}["CREDITO_APROPRIADO"] == "OMITIDO_ZERO"
+    valores = {fact.metric: (fact.amount, fact.value_source) for fact in facts}
+    assert valores["CREDITO_SALDO"] == (Decimal("0.00"), "INFORMADO")
+    assert valores["CREDITO_APROPRIADO"] == (Decimal("0.00"), "OMITIDO_ZERO")
 
 
 # ---- SPEC 02G · schemas publicados em 11/12/2026 (tabela de domínio 5.1, páginas 1.5) ----

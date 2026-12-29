@@ -36,9 +36,11 @@ A identidade usa `origem`, `documento` e `chave` (1 a 100 caracteres), com os me
 
 ## Critérios de aceite
 
-- [ ] Com 100 apurados, 60 apropriados, 20 utilizados e saldo oficial de 40, um SAP contendo só 100 apurados concilia apenas essa métrica.
-- [ ] Adicionar 58 apropriados gera −2,00 nessa comparação. O saldo continua vindo do retorno oficial.
-- [ ] No formato oficial ([crédito](referencias/api-rfb/03-creditos.md), [schema](referencias/api-rfb/13-schema-credito.md)), `naoUtilizado` ausente isola o lote, e `saldoCredor` zero presente é aceito com os demais opcionais omitidos. Uma atualização posterior preserva a apropriação conhecida na versão anterior.
+- [x] Com 100 apurados, 60 apropriados, 20 utilizados e saldo oficial de 40, um SAP contendo só 100 apurados concilia apenas essa métrica.
+- [x] Adicionar 58 apropriados gera −2,00 nessa comparação. O saldo continua vindo do retorno oficial.
+- [x] No formato oficial ([crédito](referencias/api-rfb/03-creditos.md), [schema](referencias/api-rfb/13-schema-credito.md)), `naoUtilizado` ausente isola o lote, e `saldoCredor` zero presente é aceito com os demais opcionais omitidos. Uma atualização posterior preserva a apropriação conhecida na versão anterior.
+
+Os três critérios foram aceitos pelo Fiscal em 2026-12-29: os dois primeiros pelo percurso em `/relatorios` com dados sintéticos, o terceiro pela evidência dos testes. A atualização posterior preserva a apropriação no histórico consultável por corte; se a nova versão omite o campo, vale 0,00 no corte atual. Métricas habilitadas: `CREDITO_APURADO` e `CREDITO_APROPRIADO`, por documento, com coluna SAP sintética. Utilização e saldo não têm comparador e não há execução gravada de crédito. A versão da regra por comparação (item 3 da implementação) não está na resposta.
 
 ## Passagem para a próxima etapa
 
