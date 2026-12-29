@@ -142,7 +142,9 @@ function Historico({ caso, runId }: { caso: Caso; runId: string }) {
       {evento.evidencia !== null && <p className="m-0 whitespace-pre-wrap text-[13px] [overflow-wrap:anywhere]">
         <span className="text-muted-foreground">Referência da evidência: </span>{evento.evidencia}</p>}
       <p className="m-0 text-[13px] text-muted-foreground tabular">
-        Receita {formatMoney(evento.rfb)}, SAP {formatMoney(evento.sap)}, SAP − Receita {formatSignedMoney(evento.delta)}
+        Receita <span className="whitespace-nowrap">{formatMoney(evento.rfb)}</span>, SAP{" "}
+        <span className="whitespace-nowrap">{formatMoney(evento.sap)}</span>, SAP − Receita{" "}
+        <span className="whitespace-nowrap">{formatSignedMoney(evento.delta)}</span>
         {evento.runId !== runId && ". Registrado em outra execução."}
       </p>
     </li>)}

@@ -247,3 +247,10 @@ test("tela: envio anunciado, campos parados durante o pedido, foco visível e er
   assert.equal(tela.match(/<ErrorState embedded className="-mx-gutter"/g)?.length, 2);
   assert.ok(tela.includes("jaGravado("), "a releitura confere o registro da própria pessoa");
 });
+
+test("tela: no histórico cada valor monetário fica inteiro na linha", () => {
+  const tela = read("pages/runs/tratativa.tsx");
+  for (const valor of ["formatMoney(evento.rfb)", "formatMoney(evento.sap)", "formatSignedMoney(evento.delta)"]) {
+    assert.ok(tela.includes(`<span className="whitespace-nowrap">{${valor}}</span>`), `${valor} pode quebrar entre R$ e o número`);
+  }
+});
