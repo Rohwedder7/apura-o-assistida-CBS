@@ -5,7 +5,7 @@ import { ApiError } from "../src/lib/api.ts";
 import { PENDING } from "../src/lib/capabilities.ts";
 import * as t from "../src/lib/tratativas.ts";
 
-/** Tratativa no detalhe do resultado (SPEC 04D-1, ADR 022). Tudo sintético; `fetch` é sempre falso. */
+/** Tratativa no detalhe do resultado (SPEC 04D-1 e 04D-2, ADR 022, AT-13). Tudo sintético; `fetch` é sempre falso. */
 const original = globalThis.fetch;
 afterEach(() => { globalThis.fetch = original; });
 
@@ -29,11 +29,16 @@ const RUN = "00000000-0000-4000-8000-0000000000e1";
 const CASO = "00000000-0000-5000-8000-0000000000c1";
 const ALVO: t.Alvo = { resultadoId: RESULTADO, raiz: "00123456" };
 const evento = {
-  revisao: 1, situacao: "EM_ANALISE", motivo: "Conferir a nota", evidencia: null, autorNome: "Pessoa Sintética",
+  revisao: 1, tipo: "ANALISE", proprio: true, situacao: "EM_ANALISE", motivo: "Conferir a nota", evidencia: null, autorNome: "Pessoa Sintética",
   ocorridoEm: "2027-02-10T12:00:00.123456Z", resultadoId: RESULTADO, runId: RUN, rfb: "80.00", sap: "80.10", delta: "0.10",
 };
-const aberta = { casoId: CASO, situacao: "ABERTA", revisao: 0, eventos: [] };
-const emAnalise = { casoId: CASO, situacao: "EM_ANALISE", revisao: 1, eventos: [evento] };
+const emAberto = { acoes: ["ANALISE", "PROPOSTA"], bloqueio: null, valoresDiferentesDoAceite: false };
+const aberta = { casoId: CASO, situacao: "ABERTA", revisao: 0, eventos: [], ...emAberto };
+const emAnalise = { casoId: CASO, situacao: "EM_ANALISE", revisao: 1, eventos: [evento], ...emAberto };
+const proposta = { ...emAnalise, situacao: "PROPOSTA", acoes: ["ANALISE", "ACEITE"],
+  eventos: [{ ...evento, tipo: "PROPOSTA", situacao: "PROPOSTA", evidencia: "Chamado 1" }] };
+const aceita = { ...proposta, situacao: "ACEITA", acoes: ["REABERTURA"], revisao: 2,
+  eventos: [proposta.eventos[0], { ...evento, revisao: 2, tipo: "ACEITE", situacao: "ACEITA", motivo: "Conferido" }] };
 const erro = (status: number, code: string, message = "Texto do servidor") =>
   ({ status, body: { code, message, correlationId: "protocolo-1", retryable: false } });
 
@@ -41,7 +46,7 @@ const pronto = async (body: unknown = aberta): Promise<t.Estado> => {
   servidor({ status: 200, body });
   return t.reduzir(t.INICIAL, (await t.ler(ALVO, vivo()))!);
 };
-const CORPO: t.Corpo = { resultadoId: RESULTADO, revisaoEsperada: 0, situacao: "EM_ANALISE", motivo: "Conferir a nota", evidencia: null };
+const CORPO: t.Corpo = { resultadoId: RESULTADO, revisaoEsperada: 0, tipo: "ANALISE", situacao: "EM_ANALISE", motivo: "Conferir a nota", evidencia: null };
 
 test("A1 lê o caso no escopo da tela e mostra aberta sem registro", async () => {
   const calls = servidor({ status: 200, body: aberta });
@@ -68,6 +73,9 @@ test("resposta fora do contrato é erro: valor numérico, situação desconhecid
     { ...emAnalise, eventos: [{ ...evento, delta: 0.1 }] },
     { ...emAnalise, situacao: "RESOLVIDA" },
     { ...emAnalise, revisao: 2 },
+    { ...emAnalise, acoes: ["RESOLVER"] },
+    { ...emAnalise, bloqueio: "OUTRO" },
+    { ...emAnalise, eventos: [{ ...evento, proprio: undefined }] },
   ]) {
     servidor({ status: 200, body });
     const estado = t.reduzir(t.INICIAL, (await t.ler(ALVO, vivo()))!);
@@ -77,11 +85,11 @@ test("resposta fora do contrato é erro: valor numérico, situação desconhecid
 });
 
 test("campos: motivo obrigatório, 500 caracteres contados por caractere, evidência opcional", () => {
-  const campos = { situacao: "AGUARDANDO", motivo: "  a\nb ", evidencia: "  " } as const;
-  assert.deepEqual(t.validar(campos), { registro: { situacao: "AGUARDANDO", motivo: "a\nb", evidencia: null } });
+  const campos = { opcao: "AGUARDANDO", motivo: "  a\nb ", evidencia: "  " } as const;
+  assert.deepEqual(t.validar(campos), { registro: { tipo: "ANALISE", situacao: "AGUARDANDO", motivo: "a\nb", evidencia: null } });
   const cheio = "\u{1F9FE}".repeat(500);
   assert.deepEqual(t.validar({ ...campos, motivo: cheio, evidencia: cheio }),
-    { registro: { situacao: "AGUARDANDO", motivo: cheio, evidencia: cheio } });
+    { registro: { tipo: "ANALISE", situacao: "AGUARDANDO", motivo: cheio, evidencia: cheio } });
   assert.deepEqual(t.validar({ ...campos, motivo: " \n " }), { erros: { motivo: "Informe o motivo." } });
   const longo = "a".repeat(501);
   assert.deepEqual(t.validar({ ...campos, motivo: longo, evidencia: longo }), { erros: {
@@ -104,23 +112,29 @@ test("A2 conflito: texto aprovado, histórico anterior mantido e recarregar troc
 });
 
 test("releitura depois do conflito: o próprio registro já gravado não convida a regravar", () => {
-  const campos: t.Campos = { situacao: "EM_ANALISE", motivo: "  Conferir a nota ", evidencia: " " };
+  const campos: t.Campos = { opcao: "EM_ANALISE", motivo: "  Conferir a nota ", evidencia: " " };
   const antes = aberta as t.Caso;
   const depois = emAnalise as t.Caso;
-  const autor = "Pessoa Sintética";
-  assert.equal(t.jaGravado(antes, depois, campos, autor), true);
+  assert.equal(t.jaGravado(antes, depois, campos), true);
   const comEvidencia = { ...depois, eventos: [{ ...depois.eventos[0], evidencia: "Chamado 1" }] };
-  assert.equal(t.jaGravado(antes, comEvidencia, { ...campos, evidencia: " Chamado 1 " }, autor), true);
+  assert.equal(t.jaGravado(antes, comEvidencia, { ...campos, evidencia: " Chamado 1 " }), true);
+  const reaberta = { ...depois, eventos: [{ ...depois.eventos[0], tipo: "REABERTURA" as const }] };
+  assert.equal(t.jaGravado(antes, reaberta, { ...campos, opcao: "REABERTURA" }), true);
+  // Mesmo nome, outra conta: quem decide é `proprio`.
+  const deOutra = { ...depois, eventos: [{ ...depois.eventos[0], proprio: false }] };
   for (const outro of [
-    t.jaGravado(antes, depois, { ...campos, motivo: "Outro motivo" }, autor),
-    t.jaGravado(antes, depois, { ...campos, situacao: "AGUARDANDO" }, autor),
-    t.jaGravado(antes, depois, { ...campos, evidencia: "Chamado 1" }, autor),
-    t.jaGravado(antes, depois, campos, "Outra Pessoa"),
-    t.jaGravado(antes, depois, campos, undefined),
-    t.jaGravado(antes, antes, campos, autor),
+    t.jaGravado(antes, depois, { ...campos, motivo: "Outro motivo" }),
+    t.jaGravado(antes, depois, { ...campos, opcao: "AGUARDANDO" }),
+    t.jaGravado(antes, depois, { ...campos, evidencia: "Chamado 1" }),
+    t.jaGravado(antes, deOutra, campos),
+    // A situação é a mesma, mas reabrir não é analisar.
+    t.jaGravado(antes, reaberta, campos),
+    t.jaGravado(antes, depois, { ...campos, opcao: "REABERTURA" }),
+    t.jaGravado(antes, depois, { ...campos, opcao: "" }),
+    t.jaGravado(antes, antes, campos),
     // Sem registro novo desde o que a pessoa via: repetir o mesmo texto é uma escolha dela.
-    t.jaGravado(depois, depois, campos, autor),
-    t.jaGravado(undefined, depois, campos, autor),
+    t.jaGravado(depois, depois, campos),
+    t.jaGravado(undefined, depois, campos),
   ]) assert.equal(outro, false);
   assert.deepEqual(t.reduzir({ caso: antes, fase: "lendo", aviso: { kind: "conflito" } }, { type: "lido", caso: depois, gravado: true }),
     { caso: depois, aviso: { kind: "jaGravado" } });
@@ -134,7 +148,9 @@ test("falhas do envio: 422 no campo, limite e escopo sem repetir, 403 restrita, 
   assert.equal((await falha(erro(422, "INVALID")))?.kind, "campo");
   for (const [reply, repetir, restrita] of [
     [erro(422, "LIMITE_EVENTOS"), false, false], [erro(404, "CASO_NAO_ENCONTRADO"), false, false],
-    [erro(403, "FORBIDDEN"), false, true], [erro(503, "SERVICE_UNAVAILABLE"), true, false], ["sem rede", true, false],
+    [erro(403, "FORBIDDEN"), false, true], [erro(403, "AUTOR_NAO_PODE_ACEITAR"), false, false],
+    [erro(403, "REVISOR_SEM_VINCULO"), false, false], [erro(409, "TRANSICAO_INVALIDA"), false, false],
+    [erro(409, "VALORES_ALTERADOS"), false, false], [erro(503, "SERVICE_UNAVAILABLE"), true, false], ["sem rede", true, false],
   ] as const) {
     const aviso = await falha(reply);
     assert.ok(aviso?.kind === "envio");
@@ -169,27 +185,63 @@ test("resposta atrasada de outro resultado é descartada, na leitura e no envio,
   }
 });
 
-test("A5 somente leitura explica em texto; Operação e demonstração sem vínculo podem registrar", () => {
-  assert.match(t.motivoSemRegistro([{ baseCnpj: "00123456", papel: "LEITURA" }], "00123456") ?? "", /somente leitura/);
-  assert.equal(t.motivoSemRegistro([{ baseCnpj: "00123456", papel: "OPERACAO" }], "00123456"), undefined);
-  assert.equal(t.motivoSemRegistro([{ baseCnpj: "00999999", papel: "LEITURA" }], "00123456"), undefined);
+test("AT-13 opções vêm só de acoes; em Aguardando aceite nada vem escolhido", () => {
+  const caso = (dados: object) => ({ ...emAnalise, ...dados }) as t.Caso;
+  assert.deepEqual(t.opcoesDe(aberta as t.Caso), ["EM_ANALISE", "AGUARDANDO", "PROPOSTA"]);
+  assert.deepEqual(t.opcoesDe(proposta as t.Caso), ["EM_ANALISE", "AGUARDANDO", "ACEITE"]);
+  assert.deepEqual(t.opcoesDe(aceita as t.Caso), ["REABERTURA"]);
+  assert.deepEqual(t.opcoesDe(caso({ acoes: [] })), []);
+  assert.equal(t.opcaoAtual(aberta as t.Caso, undefined), "EM_ANALISE");
+  assert.equal(t.opcaoAtual(caso({ acoes: [] }), undefined), "");
+  assert.equal(t.opcaoAtual(caso({ situacao: "AGUARDANDO" }), undefined), "AGUARDANDO");
+  assert.equal(t.opcaoAtual(proposta as t.Caso, undefined), "");
+  assert.equal(t.opcaoAtual(proposta as t.Caso, "ACEITE"), "ACEITE");
+  assert.equal(t.opcaoAtual(aceita as t.Caso, undefined), "REABERTURA");
+  // A escolha deixou de valer depois de recarregar: a pessoa escolhe de novo, a tela não troca por ela.
+  assert.equal(t.opcaoAtual(emAnalise as t.Caso, "ACEITE"), "");
+  assert.deepEqual(Object.values(t.OPCOES).map((opcao) => [opcao.label, opcao.campo]), [
+    ["Em análise", "Motivo"], ["Aguardando informação", "Motivo"], ["Propor justificativa", "Justificativa"],
+    ["Aceitar justificativa", "Parecer do revisor"], ["Reabrir a tratativa", "Motivo da reabertura"]]);
+  assert.deepEqual([t.SITUACAO_LABEL.PROPOSTA, t.SITUACAO_LABEL.ACEITA], ["Aguardando aceite", "Justificativa aceita"]);
+});
+
+test("AT-13 campos: opção obrigatória, evidência obrigatória só na proposta, situação só em análise", () => {
+  const campos = { opcao: "", motivo: "a", evidencia: "" } as const;
+  assert.deepEqual(t.validar(campos), { erros: { opcao: "Escolha o que registrar." } });
+  assert.deepEqual(t.validar({ ...campos, motivo: "" }), { erros: { opcao: "Escolha o que registrar.", motivo: "Informe o motivo." } });
+  assert.deepEqual(t.validar({ ...campos, opcao: "PROPOSTA" }), { erros: { evidencia: "Informe a referência da evidência." } });
+  assert.deepEqual(t.validar({ ...campos, opcao: "PROPOSTA", motivo: "", evidencia: "b" }), { erros: { motivo: "Informe a justificativa." } });
+  assert.deepEqual(t.validar({ ...campos, opcao: "PROPOSTA", evidencia: "b" }), { registro: { tipo: "PROPOSTA", motivo: "a", evidencia: "b" } });
+  assert.deepEqual(t.validar({ ...campos, opcao: "ACEITE" }), { registro: { tipo: "ACEITE", motivo: "a", evidencia: null } });
+  assert.deepEqual(t.validar({ ...campos, opcao: "REABERTURA" }), { registro: { tipo: "REABERTURA", motivo: "a", evidencia: null } });
+});
+
+test("AT-13 textos aprovados do bloqueio, do aceite e dos valores diferentes", () => {
+  assert.equal(t.BLOQUEIO_TEXTO.PROPRIA_PROPOSTA, "Você propôs esta justificativa. O aceite precisa ser de outra pessoa com acesso de Operação a esta empresa.");
+  assert.equal(t.BLOQUEIO_TEXTO.SEM_VINCULO_OPERACAO, "Para aceitar ou reabrir, é preciso ter acesso de Operação concedido nesta empresa. Peça a um administrador.");
+  assert.equal(t.BLOQUEIO_TEXTO.VALORES_DIFERENTES, "Os valores desta execução são diferentes dos citados na proposta. Registre Em análise e proponha de novo.");
+  assert.match(t.BLOQUEIO_TEXTO.SOMENTE_LEITURA, /somente leitura/);
+  assert.match(t.BLOQUEIO_TEXTO.LIMITE_EVENTOS, /200 registros/);
+  assert.equal(t.TEXTO_ACEITA, "Justificativa aceita. O valor calculado e a diferença continuam os mesmos.");
+  assert.equal(t.TEXTO_VALORES_DIFERENTES, "Os valores desta execução são diferentes dos aceitos. Confira se a justificativa ainda vale.");
 });
 
 test("tela: lista ordenada, componentes da casa, resultado como chave e nada de link feito com o texto digitado", () => {
   const tela = read("pages/runs/tratativa.tsx");
   for (const parte of ["<ol", "<Textarea", "<Select", "<Badge", "<LoadingState", "<ErrorState", "aria-disabled", "Recarregar histórico",
-    "Referência da evidência", "Motivo", "Registrar"]) assert.ok(tela.includes(parte), `tratativa.tsx sem ${parte}`);
+    "Referência da evidência", "O que registrar", "Registrar"]) assert.ok(tela.includes(parte), `tratativa.tsx sem ${parte}`);
   assert.doesNotMatch(tela, /StatusBadge|href=|dangerouslySetInnerHTML|#[0-9a-fA-F]{3,8}\b|style=/);
   assert.match(read("pages/runs/detail.tsx"), /<Tratativa key=\{`\$\{raiz\}:\$\{view\.id\}`\}/);
   assert.match(read("components/ui/input.tsx"), /export function Textarea\b/);
-  assert.equal(PENDING.tratativas.text, "Atribuir responsável, propor e aceitar: indisponível (SPEC 04D).");
+  assert.doesNotMatch(tela, /useAuth|acessos|autorNome ===/, "quem decide é acoes e bloqueio, do servidor");
+  assert.equal(PENDING.tratativas.text, "Atribuir responsável e fechar o período: indisponível (SPEC 04D).");
 });
 
 test("tela: envio anunciado, campos parados durante o pedido, foco visível e erro sem caixa própria", () => {
   const tela = read("pages/runs/tratativa.tsx");
   assert.match(tela, /<span role="status" className="sr-only">\{fase === "enviando" \? "Registrando" : ""\}<\/span>/);
   assert.match(tela, /<Select [^>]*aria-disabled=\{ocupado \|\| undefined\}/);
-  assert.match(tela, /if \(!ocupado\) setSituacao/);
+  assert.match(tela, /if \(!ocupado\) setOpcao/);
   assert.equal(tela.match(/readOnly=\{ocupado\}/g)?.length, 2);
   assert.doesNotMatch(tela, /outline-none/);
   assert.equal(tela.match(/<ErrorState embedded className="-mx-gutter"/g)?.length, 2);

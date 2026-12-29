@@ -19,11 +19,19 @@ STATUS_CODES = {
     401: "UNAUTHENTICATED", 403: "FORBIDDEN", 404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED", 409: "INTERNAL",
     422: "INVALID", 503: "SERVICE_UNAVAILABLE",
 }
-# SPEC 04D-1 · recusas da tratativa. Só a API as emite, então ficam fora do catálogo de jobs; nenhuma se resolve repetindo.
+# SPEC 04D · recusas da tratativa. Só a API as emite, então ficam fora do catálogo de jobs; nenhuma se resolve repetindo.
 MENSAGENS_TRATATIVA = {
     "CASO_NAO_ENCONTRADO": "Tratativa não encontrada para este resultado.",
     "REVISAO_CONFLITANTE": "Outra pessoa registrou antes. Recarregue o histórico e confira antes de enviar.",
     "LIMITE_EVENTOS": "Este documento atingiu o limite de 200 registros de tratativa.",
+    "TRANSICAO_INVALIDA": "Este registro não é possível na situação atual da tratativa.",
+    "AUTOR_NAO_PODE_ACEITAR": "Você propôs esta justificativa. O aceite precisa ser de outra pessoa com acesso de Operação a "
+                              "esta empresa.",
+    "REVISOR_SEM_VINCULO": "Para aceitar ou reabrir, é preciso ter acesso de Operação concedido nesta empresa. Peça a um "
+                           "administrador.",
+    "VALORES_ALTERADOS": "Os valores desta execução são diferentes dos citados na proposta. Registre Em análise e proponha "
+                         "de novo.",
+    "EVIDENCIA_OBRIGATORIA": "Informe a referência da evidência para propor a justificativa.",
 }
 
 

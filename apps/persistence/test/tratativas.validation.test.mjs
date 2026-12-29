@@ -1,4 +1,4 @@
-// SPEC 04D-1 (ADR 022) · contrato das rotas internas da tratativa, sem banco. Somente dados sintéticos.
+// SPEC 04D (ADR 022) · contrato das rotas internas da tratativa, sem banco. Somente dados sintéticos.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { AUTH, server, untouchablePrisma } from "./helpers.mjs";
@@ -25,7 +25,7 @@ async function recusado(options) {
 
 const corpo = (overrides = {}) => ({
   environment: "demo", baseCnpj: "00123456", casoId: "00000000-0000-5000-8000-0000000000c1", resultadoId: FINDING,
-  revisaoEsperada: 0, situacao: "EM_ANALISE", motivo: "Conferir a nota sintética", evidencia: null,
+  revisaoEsperada: 0, tipo: "ANALISE", situacao: "EM_ANALISE", motivo: "Conferir a nota sintética", evidencia: null,
   autorId: "00000000-0000-4000-8000-0000000000b1", autorNome: "Usuária Sintética", ...overrides,
 });
 
@@ -37,6 +37,7 @@ describe("POST /internal/v1/tratativa-eventos recusa sem tocar o banco", () => {
     "raiz inválida": { baseCnpj: "0012345" },
     "situação resolvida": { situacao: "RESOLVIDA" },
     "situação aberta": { situacao: "ABERTA" },
+    "tipo desconhecido": { tipo: "DECISAO" },
     "motivo vazio": { motivo: "" },
     "motivo acima de 500": { motivo: "a".repeat(501) },
     "motivo numérico": { motivo: 5 },
@@ -55,7 +56,7 @@ describe("POST /internal/v1/tratativa-eventos recusa sem tocar o banco", () => {
       assert.ok(!response.body.includes(motivo), "a recusa não ecoa o motivo");
     });
   }
-  for (const campo of ["resultadoId", "revisaoEsperada", "situacao", "motivo", "evidencia", "autorId", "casoId"]) {
+  for (const campo of ["resultadoId", "revisaoEsperada", "tipo", "situacao", "motivo", "evidencia", "autorId", "casoId"]) {
     test(`sem ${campo}`, async () => {
       const { [campo]: _fora, ...resto } = corpo();
       await recusado({ method: "POST", url: EVENTOS, payload: resto });

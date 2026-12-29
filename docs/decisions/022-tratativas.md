@@ -21,3 +21,19 @@ O motor diz o que diverge. Faltava registrar o que a pessoa está fazendo a resp
 - Autor e hora são os do login local, sem SSO. Isto não é auditoria corporativa. A trilha de acesso continua gravando a negação de escopo; o registro em si guarda autor, hora e correlationId.
 - Só o ambiente Demonstração.
 - Recuperação: voltar as imagens anteriores basta para desligar a função e preserva os registros. Para remover as tabelas, `pg_dump`, `rollback-0026.sql` (aborta se houver registro) e então as imagens anteriores.
+
+## Adendo · proposta, aceite e reabertura (04D-2, 2026-12-29)
+
+Status: decidido pelo usuário (Fiscal) em 2026-12-29. Implementado, com aceite pendente. Substitui, em D2, a parte que excluía proposta e aprovação. Continua sem "resolvida", fila e responsável.
+
+- **D6 · Quem propõe não aceita.** O revisor é outra pessoa com vínculo de Operação concedido na raiz. Propor e anotar seguem a regra de D3, inclusive na raiz sintética, que a demonstração abre a todos; aceitar e reabrir exigem o vínculo. Quem propôs pode reabrir se tiver o vínculo.
+- **D7 · Transições.** Aberta, Em análise e Aguardando informação aceitam análise ou proposta. Aguardando aceite permite aceitar, devolver ou retirar; as duas últimas são uma análise, e a proposta deixa de valer. Justificativa aceita só permite reabrir, o que volta para Em análise e preserva o histórico.
+- **D8 · Evidência obrigatória na proposta.** Nos demais registros, continua opcional.
+- **D9 · Valores citados.** Receita, SAP e diferença do resultado aberto são comparados com os da proposta, como Decimal; ausente é diferente de zero. Diferentes, o aceite é recusado (`VALORES_ALTERADOS`). Depois do aceite, a diferença só gera aviso.
+- **Quem decide.** A API confere primeiro a revisão, depois as regras, e devolve `acoes` e `bloqueio` calculados pela mesma função; a tela só os mostra. O banco repete, em gatilho, a tabela de transições e a exigência de outra pessoa no aceite. O vínculo e os valores só a API confere. A resposta traz `proprio`, nunca o identificador do autor.
+
+Consequências:
+
+- Aceitar não muda valor, status nem hashes da execução. Não é aceite do período nem fechamento.
+- "Outra pessoa" quer dizer outra conta. Sem SSO, um administrador pode criar uma segunda conta e aceitar a própria proposta; a separação depende de quem administra os usuários.
+- Recuperação: enquanto só houver registros de análise, `pg_dump`, `rollback-0027.sql` e as imagens anteriores. Ele aborta se houver proposta, aceite ou reabertura. A partir da primeira proposta, voltar só as imagens quebra a leitura do histórico, porque a versão anterior não conhece as situações novas. Nesse caso, corrija para frente. Para remover as tabelas, o `rollback-0027.sql` vem antes do `rollback-0026.sql`.

@@ -1,5 +1,6 @@
-// SPEC 04D-1 (ADR 022) · tratativa de um resultado em PostgreSQL real (CBS_TEST_DATABASE_URL): revisão esperada com
-// envios concorrentes, histórico imutável, valores do run intactos, escopo e identidade do documento entre execuções.
+// SPEC 04D-1 e 04D-2 (ADR 022, AT-13) · tratativa de um resultado em PostgreSQL real (CBS_TEST_DATABASE_URL): revisão
+// esperada com envios concorrentes, histórico imutável, valores do run intactos, escopo, identidade do documento entre
+// execuções e a tabela de transições (proposta, aceite por outra pessoa, reabertura) repetida no banco.
 // Somente dados sintéticos.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -68,7 +69,7 @@ const ler = (id, baseCnpj) => app.inject({
 const registrar = (resultadoId, baseCnpj, overrides = {}, headers = {}) => app.inject({
   method: "POST", url: EVENTOS, headers: { ...AUTH, ...headers },
   payload: {
-    environment: "demo", baseCnpj, casoId: randomUUID(), resultadoId, revisaoEsperada: 0, situacao: "EM_ANALISE",
+    environment: "demo", baseCnpj, casoId: randomUUID(), resultadoId, revisaoEsperada: 0, tipo: "ANALISE", situacao: "EM_ANALISE",
     motivo: "Conferir a nota sintética", evidencia: null, ...AUTOR, ...overrides,
   },
 });
@@ -106,8 +107,8 @@ describe("registro e leitura", () => {
     assert.equal(lido.casoId, casoId);
     const valores = { resultadoId: itens[1].id, runId: run.id, rfb: "80.00", sap: "80.10", delta: "0.10" };
     assert.deepEqual(lido.eventos.map(({ ocorridoEm: _hora, ...resto }) => resto), [
-      { revisao: 1, situacao: "EM_ANALISE", motivo: "Conferir a nota sintética", evidencia: null, autorNome: AUTOR.autorNome, ...valores },
-      { revisao: 2, situacao: "AGUARDANDO", motivo: "Pedido enviado\nao setor \u{1f9fe}", evidencia: "Chamado 123", autorNome: AUTOR.autorNome, ...valores },
+      { revisao: 1, tipo: "ANALISE", situacao: "EM_ANALISE", motivo: "Conferir a nota sintética", evidencia: null, ...AUTOR, ...valores },
+      { revisao: 2, tipo: "ANALISE", situacao: "AGUARDANDO", motivo: "Pedido enviado\nao setor \u{1f9fe}", evidencia: "Chamado 123", ...AUTOR, ...valores },
     ]);
     const horas = lido.eventos.map((evento) => evento.ocorridoEm);
     for (const hora of horas) assert.match(hora, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
@@ -241,8 +242,8 @@ describe("A4 histórico imutável", () => {
     for (const revisao of [0, 1, 3]) {
       await assert.rejects(inserir({ revisao }), (error) => error.code === "55000" && /revisão/.test(error.message), String(revisao));
     }
-    await assert.rejects(inserir({ situacao: "RESOLVIDA" }), /TratativaEvento_situacao_check/);
-    await assert.rejects(inserir({ tipo: "DECISAO" }), /TratativaEvento_tipo_check/);
+    await assert.rejects(inserir({ situacao: "RESOLVIDA" }), /TratativaEvento_tipo_situacao_check/);
+    await assert.rejects(inserir({ tipo: "DECISAO" }), (error) => error.code === "55000" && /transição/.test(error.message));
     await assert.rejects(inserir({ motivo: " \n\t " }), /TratativaEvento_textos_check/);
     await assert.rejects(inserir({ evidencia: " " }), /TratativaEvento_textos_check/);
     await inserir({});
@@ -285,5 +286,120 @@ describe("A6 a tratativa acompanha o documento", () => {
     assert.equal((await registrar(sintetico.itens[1].id, raiz)).statusCode, 201);
     const lido = (await ler(real.itens[1].id, raiz)).json();
     assert.deepEqual([lido.casoId, lido.eventos, lido.identidade.evidenceKind], [null, [], "DADOS_GRAVADOS"]);
+  });
+});
+
+describe("AT-13 proposta, aceite por outra pessoa e reabertura", () => {
+  const REVISORA = { autorId: randomUUID(), autorNome: "Revisora Sintética" };
+  const PROPOSTA = { tipo: "PROPOSTA", situacao: "PROPOSTA", evidencia: "Chamado 1" };
+  const ACEITE = { tipo: "ACEITE", situacao: "ACEITA", ...REVISORA };
+  const REABERTURA = { tipo: "REABERTURA", situacao: "EM_ANALISE", ...REVISORA };
+  const ANALISE = { tipo: "ANALISE", situacao: "EM_ANALISE" };
+
+  /** Documento novo; `passo` grava pela rota interna, `direto` por SQL, sempre na revisão seguinte. */
+  async function documento() {
+    const raiz = novaRaiz();
+    const { run, itens } = await criarRun(raiz);
+    const casoId = randomUUID();
+    let revisao = 0;
+    const passo = async (dados) => {
+      const resposta = await registrar(itens[1].id, raiz, { casoId, revisaoEsperada: revisao, ...dados });
+      if (resposta.statusCode === 201) revisao += 1;
+      return resposta;
+    };
+    const direto = (dados) => {
+      const linha = { evidencia: null, ...AUTOR, ...dados };
+      return db(`INSERT INTO "TratativaEvento" ("id", "casoId", "revisao", "findingId", "tipo", "situacao", "motivo", "evidencia",
+          "autorId", "autorNome", "correlationId")
+        VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'direto', $6, $7, $8, 'direto')`,
+      [casoId, revisao + 1, itens[1].id, linha.tipo, linha.situacao, linha.evidencia, linha.autorId, linha.autorNome]);
+    };
+    return { raiz, run, itens, casoId, passo, direto, revisao: () => revisao };
+  }
+  const gravar = async (doc, ...passos) => {
+    for (const dados of passos) {
+      const resposta = await doc.passo(dados);
+      assert.equal(resposta.statusCode, 201, resposta.body);
+    }
+  };
+
+  test("proposta, aceite, reabertura e nova proposta: histórico inteiro e cálculo idêntico", async () => {
+    const doc = await documento();
+    const foto = async () => [
+      await db(`SELECT * FROM "ReconciliationRun" WHERE "id" = $1`, [doc.run.id]),
+      await db(`SELECT * FROM "ReconciliationFinding" WHERE "runId" = $1 ORDER BY "ordinal"`, [doc.run.id])];
+    const antes = await foto();
+    await gravar(doc, ANALISE, PROPOSTA, ACEITE, REABERTURA, PROPOSTA);
+    const { eventos } = (await ler(doc.itens[1].id, doc.raiz)).json();
+    assert.deepEqual(eventos.map((e) => [e.revisao, e.tipo, e.situacao, e.autorId]), [
+      [1, "ANALISE", "EM_ANALISE", AUTOR.autorId], [2, "PROPOSTA", "PROPOSTA", AUTOR.autorId],
+      [3, "ACEITE", "ACEITA", REVISORA.autorId], [4, "REABERTURA", "EM_ANALISE", REVISORA.autorId],
+      [5, "PROPOSTA", "PROPOSTA", AUTOR.autorId]]);
+    assert.deepEqual(await foto(), antes);
+  });
+
+  test("o banco recusa toda transição fora da tabela e aceita todas as da tabela", async () => {
+    const caminhos = {
+      ABERTA: [], EM_ANALISE: [ANALISE], AGUARDANDO: [{ ...ANALISE, situacao: "AGUARDANDO" }], PROPOSTA: [PROPOSTA],
+      ACEITA: [PROPOSTA, ACEITE], REABERTA: [PROPOSTA, ACEITE, REABERTURA],
+    };
+    const tipos = { ANALISE, PROPOSTA, ACEITE, REABERTURA };
+    const aberto = ["ANALISE", "PROPOSTA"];
+    const permitidos = { ABERTA: aberto, EM_ANALISE: aberto, AGUARDANDO: aberto, REABERTA: aberto,
+      PROPOSTA: ["ANALISE", "ACEITE"], ACEITA: ["REABERTURA"] };
+    for (const [estado, passos] of Object.entries(caminhos)) {
+      for (const [tipo, dados] of Object.entries(tipos)) {
+        const doc = await documento();
+        await gravar(doc, ...passos);
+        if (passos.length === 0) {
+          await db(`INSERT INTO "TratativaCaso" ("id", "environment", "baseCnpj", "evidenceKind", "pa", "natureza", "modelo",
+              "origem", "chave", "metrica") VALUES ($1, 'demo', $2, 'SINTETICA_SOFTWARE', '2027-01', 'DEBITO', '55', '0', $3,
+              'DEBITO_APURADO')`, [doc.casoId, doc.raiz, doc.itens[1].chave]);
+        }
+        if (permitidos[estado].includes(tipo)) await doc.direto(dados);
+        else {
+          await assert.rejects(doc.direto(dados), (error) => error.code === "55000" && /transição/.test(error.message),
+            `${estado} -> ${tipo}`);
+          assert.equal((await eventosNoBanco(doc.raiz)).length, passos.length);
+        }
+      }
+    }
+  });
+
+  test("quem propôs não aceita, por SQL ou pela rota interna; vale a proposta mais recente", async () => {
+    const doc = await documento();
+    await gravar(doc, PROPOSTA);
+    const mesmoAutor = { ...ACEITE, ...AUTOR };
+    await assert.rejects(doc.direto(mesmoAutor), (error) => error.code === "55000" && /outra pessoa/.test(error.message));
+    const pelaRota = await doc.passo(mesmoAutor);
+    assert.deepEqual([pelaRota.statusCode, pelaRota.json().code], [500, "INTERNAL"], "a API decide antes; aqui é a última barreira");
+    assert.equal((await eventosNoBanco(doc.raiz)).length, 1);
+    await gravar(doc, ANALISE, { ...PROPOSTA, ...REVISORA });
+    await assert.rejects(doc.direto(ACEITE), /outra pessoa/);
+    await gravar(doc, mesmoAutor);
+  });
+
+  test("pares de tipo e situação fora do CHECK e proposta sem evidência são recusados", async () => {
+    const check = /TratativaEvento_tipo_situacao_check/;
+    const doc = await documento();
+    await gravar(doc, ANALISE);
+    for (const dados of [
+      { ...ANALISE, situacao: "PROPOSTA" }, { ...ANALISE, situacao: "ACEITA" }, { ...PROPOSTA, situacao: "EM_ANALISE" },
+      { ...PROPOSTA, evidencia: null },
+    ]) await assert.rejects(doc.direto(dados), check, JSON.stringify(dados));
+    await gravar(doc, PROPOSTA);
+    await assert.rejects(doc.direto({ ...ACEITE, situacao: "EM_ANALISE" }), check);
+    await gravar(doc, ACEITE);
+    await assert.rejects(doc.direto({ ...REABERTURA, situacao: "AGUARDANDO" }), check);
+  });
+
+  test("aceite e devolução simultâneos na mesma revisão: um 201, um 409, um registro", async () => {
+    const doc = await documento();
+    await gravar(doc, PROPOSTA);
+    const enviar = (dados) => registrar(doc.itens[1].id, doc.raiz, { casoId: doc.casoId, revisaoEsperada: 1, ...dados });
+    const respostas = await Promise.all([enviar(ACEITE), enviar(ANALISE)]);
+    assert.deepEqual(respostas.map((r) => r.statusCode).sort(), [201, 409], respostas.map((r) => r.body).join("\n"));
+    assert.equal(respostas.find((r) => r.statusCode === 409).json().code, "REVISAO_CONFLITANTE");
+    assert.equal((await eventosNoBanco(doc.raiz)).length, 2);
   });
 });

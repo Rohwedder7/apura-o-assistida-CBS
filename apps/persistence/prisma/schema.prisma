@@ -594,7 +594,8 @@ model TratativaCaso {
   @@unique([environment, baseCnpj, evidenceKind, pa, natureza, modelo, origem, chave, metrica], name: "identidade", map: "TratativaCaso_identidade_key")
 }
 
-/// SPEC 04D-1. Registro do histórico: append-only, revisão = última do caso + 1 (gatilhos na migration). A situação
+/// SPEC 04D. Registro do histórico: append-only, revisão = última do caso + 1, e transição permitida a partir do último
+/// registro, com aceite de pessoa diferente da que propôs (gatilhos nas migrations 202612290001 e 202612290002). A situação
 /// atual é a do último evento; sem evento, aberta. findingId é o resultado que a pessoa via ao registrar.
 model TratativaEvento {
   id            String                @id @default(uuid()) @db.Uuid
@@ -603,9 +604,9 @@ model TratativaEvento {
   revisao       Int
   findingId     String                @db.Uuid
   finding       ReconciliationFinding @relation(fields: [findingId], references: [id], onDelete: Restrict)
-  /// ANALISE (único nesta fatia)
+  /// ANALISE | PROPOSTA | ACEITE | REABERTURA (CHECK do par com a situação)
   tipo          String                @db.VarChar(16)
-  /// EM_ANALISE | AGUARDANDO
+  /// EM_ANALISE | AGUARDANDO | PROPOSTA | ACEITA
   situacao      String                @db.VarChar(16)
   motivo        String                @db.VarChar(500)
   evidencia     String?               @db.VarChar(500)

@@ -162,8 +162,12 @@
         "RF-11",
         "RF-13"
       ],
-      "status": "pendente",
-      "teste": null
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_tratativas_api.py",
+        "apps/persistence/test/tratativas.db.test.mjs",
+        "apps/web/test/tratativas.test.ts"
+      ]
     },
     {
       "id": "AT-14",

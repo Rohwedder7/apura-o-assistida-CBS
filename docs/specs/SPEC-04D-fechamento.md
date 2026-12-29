@@ -27,8 +27,9 @@ POST /api/v1/casos/{id}/eventos leva a revisão esperada. POST /api/v1/conciliac
 
 ## Andamento (para retomada)
 
-- **04D-1 (2026-12-29).** Tratativa de um resultado em `/execucoes`: situação, motivo e referência de evidência, com histórico imutável e revisão esperada ([ADR 022](../decisions/022-tratativas.md)). Migration `202612290001_tratativa`, aditiva, e `rollback-0026.sql`, que aborta se houver registro. Resultados no [STATE](../memory/STATE.md). O Fiscal aceitou o percurso em 2026-12-29 e o primeiro critério está marcado. O segundo está só em parte: o valor calculado não muda, mas não há fechamento de run nem identificação de relatório parcial. AT-13 segue pendente.
-- **Falta nesta SPEC.** Responsável, proposta e aceite com ressalva; revisão e fechamento do run (`POST /api/v1/conciliacoes/{id}/revisoes`); run sucessor com os achados que mudaram; fila de tratativas.
+- **04D-1 (2026-12-29).** Tratativa de um resultado em `/execucoes`: situação, motivo e referência de evidência, com histórico imutável e revisão esperada ([ADR 022](../decisions/022-tratativas.md)). Migration `202612290001_tratativa`, aditiva, e `rollback-0026.sql`, que aborta se houver registro. Resultados no [STATE](../memory/STATE.md). O Fiscal aceitou o percurso em 2026-12-29 e o primeiro critério está marcado. O segundo está só em parte: o valor calculado não muda, mas não há fechamento de run nem identificação de relatório parcial. AT-13 ficou para a 04D-2.
+- **04D-2 (2026-12-29).** Proposta com justificativa e evidência, aceite por outra pessoa com Operação concedida e reabertura ([adendo do ADR 022](../decisions/022-tratativas.md)). Migration `202612290002_tratativa_decisao`, sem coluna nova, e `rollback-0027.sql`, que aborta se houver proposta, aceite ou reabertura. AT-13 implementado, com dados sintéticos. O Fiscal declarou a fatia aprovada em 2026-12-29, mas o `cbs-local` não tem registro nem pedido do percurso: a tela segue sem conferência em navegador, também quanto ao percurso da 04D-1. Nenhum critério novo foi marcado.
+- **Falta nesta SPEC.** Responsável; revisão e fechamento do run (`POST /api/v1/conciliacoes/{id}/revisoes`); run sucessor com os achados que mudaram; fila de tratativas.
 
 ## Passagem para a próxima etapa
 

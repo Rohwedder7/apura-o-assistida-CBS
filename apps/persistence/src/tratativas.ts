@@ -3,15 +3,17 @@ import type { Prisma, PrismaClient } from "./generated/client.js";
 import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody } from "./jobs.js";
 
 /**
- * Tratativa de um resultado da conciliação (SPEC 04D-1, ADR 022): situação, motivo e referência de evidência, em
- * histórico imutável.
+ * Tratativa de um resultado da conciliação (SPEC 04D, ADR 022): análise, proposta, aceite e reabertura, com motivo e
+ * referência de evidência, em histórico imutável.
  *
  * - O caso é o documento, não o resultado: a identidade sai do ReconciliationFinding gravado e do run dele, dentro do
  *   escopo (nunca do chamador). Outra execução do mesmo documento cai no mesmo caso; evidenceKind separa sintético de
  *   gravado. Inexistente e outro escopo recebem o mesmo 404 NOT_FOUND.
  * - Cada registro traz a revisão que a pessoa viu. Sob o lock 727013 (identidade), revisão diferente da última gravada é
  *   409 REVISAO_CONFLITANTE e nada muda. O gatilho da sequência e a UNIQUE (casoId, revisao) repetem a regra no banco.
- * - A API Python decide o acesso, o autor (sessão) e o id do caso. Nada aqui altera run ou resultado.
+ * - A API Python decide o acesso, o autor (sessão), o id do caso e se a transição vale. O gatilho da 202612290002 repete a
+ *   tabela e a regra de que quem propôs não aceita; se ele recusar, a API deixou passar: 500, nada gravado.
+ * - autorId só vai à API, que o troca por `proprio` antes de responder. Nada aqui altera run ou resultado.
  * - Motivo e evidência nunca vão a log nem a resposta de erro.
  */
 export const TRATATIVA_LOCK = 727013;
@@ -28,12 +30,13 @@ const scopeQuery = {
 } as const;
 const eventoBody = {
   type: "object", additionalProperties: false,
-  required: ["environment", "baseCnpj", "casoId", "resultadoId", "revisaoEsperada", "situacao", "motivo", "evidencia",
+  required: ["environment", "baseCnpj", "casoId", "resultadoId", "revisaoEsperada", "tipo", "situacao", "motivo", "evidencia",
     "autorId", "autorNome"],
   properties: {
     environment, baseCnpj, casoId: uuid, resultadoId: uuid,
     revisaoEsperada: { type: "integer", minimum: 0, maximum: MAX_EVENTOS },
-    situacao: { type: "string", enum: ["EM_ANALISE", "AGUARDANDO"] },
+    tipo: { type: "string", enum: ["ANALISE", "PROPOSTA", "ACEITE", "REABERTURA"] },
+    situacao: { type: "string", enum: ["EM_ANALISE", "AGUARDANDO", "PROPOSTA", "ACEITA"] },
     motivo: { type: "string", ...TEXTO },
     evidencia: { type: ["string", "null"], ...TEXTO },
     autorId: uuid,
@@ -43,14 +46,15 @@ const eventoBody = {
 
 interface Scope { environment: string; baseCnpj: string }
 interface EventoIn extends Scope {
-  casoId: string; resultadoId: string; revisaoEsperada: number; situacao: string; motivo: string; evidencia: string | null;
-  autorId: string; autorNome: string;
+  casoId: string; resultadoId: string; revisaoEsperada: number; tipo: string; situacao: string; motivo: string;
+  evidencia: string | null; autorId: string; autorNome: string;
 }
 interface Identidade extends Scope {
   evidenceKind: string; pa: string; natureza: string; modelo: string; origem: string; chave: string; metrica: string;
 }
 interface EventoRow {
-  revisao: number; situacao: string; motivo: string; evidencia: string | null; autorNome: string; ocorridoEm: string;
+  revisao: number; tipo: string; situacao: string; motivo: string; evidencia: string | null; autorId: string;
+  autorNome: string; ocorridoEm: string;
   resultadoId: string; runId: string; rfb: string | null; sap: string | null; delta: string | null;
 }
 type Tx = Prisma.TransactionClient;
@@ -68,7 +72,7 @@ async function identidadeDe(tx: Tx, resultadoId: string, scope: Scope): Promise<
 async function tratativaDe(tx: Tx, identidade: Identidade) {
   const caso = await tx.tratativaCaso.findUnique({ where: { identidade }, select: { id: true } });
   const eventos = caso === null ? [] : await tx.$queryRaw<EventoRow[]>`
-    SELECT e."revisao", e."situacao", e."motivo", e."evidencia", e."autorNome",
+    SELECT e."revisao", e."tipo", e."situacao", e."motivo", e."evidencia", e."autorId"::text AS "autorId", e."autorNome",
       to_char(e."ocorridoEm" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "ocorridoEm",
       f."id"::text AS "resultadoId", f."runId"::text AS "runId", f."rfb"::text AS "rfb", f."sap"::text AS "sap",
       f."delta"::text AS "delta"
@@ -120,7 +124,7 @@ export function registerTratativaRoutes(server: FastifyInstance, prisma: PrismaC
       await tx.$executeRaw`
         INSERT INTO "TratativaEvento" ("id", "casoId", "revisao", "findingId", "tipo", "situacao", "motivo", "evidencia",
           "autorId", "autorNome", "ocorridoEm", "correlationId")
-        VALUES (gen_random_uuid(), ${casoId}::uuid, ${body.revisaoEsperada + 1}::int, ${body.resultadoId}::uuid, 'ANALISE',
+        VALUES (gen_random_uuid(), ${casoId}::uuid, ${body.revisaoEsperada + 1}::int, ${body.resultadoId}::uuid, ${body.tipo},
           ${body.situacao}, ${body.motivo}, ${body.evidencia}, ${body.autorId}::uuid, ${body.autorNome}, clock_timestamp(),
           ${correlationId})`;
       return tratativaDe(tx, identidade);

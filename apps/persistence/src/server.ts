@@ -146,10 +146,13 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
         WHERE conrelid = '"ReconciliationRun"'::regclass AND conname = 'ReconciliationRun_evidence_pair_check'`;
       if (par?.n !== 1) throw new Error("migration 202612270001 ausente");
       // SPEC 04A-2b.5: chave fora de 44 dígitos só com a coluna maior e o CHECK de formato (migration 202612280001).
+      // SPEC 04D-2: proposta, aceite e reabertura só com o CHECK de par tipo/situação (migration 202612290002).
       const [formato] = await prisma.$queryRaw<{ n: number }[]>`
         SELECT count(*)::int AS "n" FROM pg_constraint
-        WHERE conrelid = '"ReconciliationFinding"'::regclass AND conname = 'ReconciliationFinding_key_format_check'`;
-      if (formato?.n !== 1) throw new Error("migration 202612280001 ausente");
+        WHERE conrelid = '"ReconciliationFinding"'::regclass AND conname = 'ReconciliationFinding_key_format_check'
+          AND EXISTS (SELECT 1 FROM pg_constraint
+            WHERE conrelid = '"TratativaEvento"'::regclass AND conname = 'TratativaEvento_tipo_situacao_check')`;
+      if (formato?.n !== 1) throw new Error("migration 202612280001 ou 202612290002 ausente");
       // SPEC 04D-1: tratativa de um resultado (migration 202612290001).
       await prisma.tratativaCaso.findFirst({ select: { id: true, evidenceKind: true, chave: true } });
       await prisma.tratativaEvento.findFirst({ select: { id: true, revisao: true, findingId: true, situacao: true, autorNome: true } });
