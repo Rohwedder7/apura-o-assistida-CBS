@@ -1,4 +1,5 @@
 """SPEC 05L: caixa (pagamentos e recolhimentos), composição dos débitos, APIs e histórico do documento.
+AT-12 (SPEC 04C): RAD nas duas perspectivas e PCONT sem chave achado pelo número do DARF.
 
 Somente dados sintéticos (raiz 00123456, NI 99900xxx, DARF 999…). A vigência, os filtros e a paginação reais estão em
 `apps/persistence/test/rfbCaixa.db.test.mjs`; aqui a persistência é o fake do cenário 05H estendido.
@@ -84,6 +85,31 @@ def test_caixa_recolhimentos_isolado_e_contraparte_fornecedor(cliente):  # noqa:
     assert corpo["totais"]["total"] == "3.00" and corpo["linhas"][0]["contraparte"] == FORN
     feeds = [p["feed"] for p in cliente.store.banco.pedidos_caixa]
     assert feeds == ["RECOLHIMENTOS"], "uma perspectiva por chamada, nunca somada com a outra"
+
+
+def test_04c_rad_nas_duas_perspectivas_e_pcont_pela_identidade_financeira(cliente):  # noqa: F811
+    """AT-12 · SPEC 04C, critério 2: cada visão conta o RAD uma vez; PCONT sem chave é achado pelo número do DARF."""
+    rad = {"tipo": 1, "seq": 1, "principal": "10.00", "multa": "0.20", "juros": "0.13", "total": "10.33",
+           "chave": "SINT-04C-RAD"}
+    cliente.store.banco.caixa = {
+        ("demo", "00123456", "PAGAMENTOS"): [
+            linha(D1, **rad, venc_em=datetime(2026, 9, 20, 12, tzinfo=UTC), adq=ADQ),
+            linha(D2, tipo=2, principal="5.00", total="5.00", venc_data="2026-09-20")],
+        ("demo", "00123456", "RECOLHIMENTOS"): [
+            linha(D1, **rad, venc_data="2026-09-20", forn=FORN),
+            linha(D3, tipo=1, principal="3.00", total="3.00", venc_data="2026-09-20", forn=FORN)],
+    }
+    esperado = {"pagamentos": ([D1, D2], "15.33", ADQ), "recolhimentos": ([D1, D3], "13.33", FORN)}
+    for perspectiva, (darfs, total, contraparte) in esperado.items():
+        corpo = caixa_get(cliente, perspectiva).json()
+        assert [item["numeroDarf"] for item in corpo["linhas"]] == darfs, perspectiva
+        assert (corpo["total"], corpo["totais"]["total"], corpo["linhas"][0]["contraparte"]) == (2, total, contraparte)
+        assert (corpo["contexto"]["perspectiva"], corpo["contexto"]["aprovacaoFiscal"]) == (perspectiva, "NAO_APROVADA")
+    corpo = caixa_get(cliente, "pagamentos", numeroDarf=D2).json()
+    assert corpo["total"] == 1 and corpo["totais"]["total"] == "5.00"
+    pcont = corpo["linhas"][0]
+    assert (pcont["numeroDarf"], pcont["tipo"], pcont["sequencial"]) == (D2, 2, 1)
+    assert (pcont["chaveDfe"], pcont["contraparte"]) == (None, None), "nenhum vínculo documental inventado"
 
 
 def test_caixa_vazio_e_null_e_paginas_somam_os_totais(cliente):  # noqa: F811

@@ -101,7 +101,7 @@ class AcceptanceRegistryTests(unittest.TestCase):
         status = {entry["id"]: entry["status"] for entry in registry["tests"]}
         self.assertEqual(
             [identifier for identifier, value in status.items() if value != "pendente"],
-            ["AT-02", "AT-03", "AT-04", "AT-05", "AT-06", "AT-07", "AT-08", "AT-14", "AT-19"],
+            ["AT-02", "AT-03", "AT-04", "AT-05", "AT-06", "AT-07", "AT-08", "AT-12", "AT-14", "AT-19"],
         )
         self.assertEqual(
             (status["AT-05"], status["AT-06"], status["AT-08"], status["AT-14"], status["AT-19"]), ("implementado",) * 5
@@ -114,7 +114,9 @@ class AcceptanceRegistryTests(unittest.TestCase):
         # identidade/pista de PA (AT-10) e ajustes/estorno (AT-21) continuam pendentes: faltam ponteiro da linha SAP,
         # pista de competência, adaptador sobre fatos persistidos, cobertura real e regra fiscal de sinal.
         self.assertEqual((status["AT-09"], status["AT-10"], status["AT-21"]), ("pendente",) * 3)
-        self.assertEqual(check_acceptance.verify(), {"pendente": 12, "implementado": 9, "validado": 0})
+        # SPEC 04C: composição por DARF e sequencial, RAD nas duas perspectivas e PCONT sem chave, com dados sintéticos.
+        self.assertEqual(status["AT-12"], "implementado")
+        self.assertEqual(check_acceptance.verify(), {"pendente": 11, "implementado": 10, "validado": 0})
 
 
 if __name__ == "__main__":

@@ -34,9 +34,11 @@ Toda composição traz `sequencial` (1 a 99999999), `pa` (`MM/AAAA`), `venciment
 
 ## Critérios de aceite
 
-- [ ] Um DARF com dois sequenciais gera duas composições rastreáveis.
-- [ ] Um RAD observado nas duas perspectivas não duplica o total de uma visão; PCONT sem chave de DF-e continua investigável por identidade financeira.
-- [ ] No formato oficial ([pagamentos](referencias/api-rfb/04-pagamentos.md), [recolhimentos](referencias/api-rfb/05-recolhimentos.md)), o tipo discrimina RAD (1) e PCONT (2). Em pagamentos, o vencimento é date-time no RAD e date no PCONT; em recolhimentos é date. `numeroDARF` tem 17 dígitos em texto. `principal`, `multa`, `juros` e `total` são obrigatórios na composição. Recolhimento rejeita tipo 2 e composição sem `niFornecedor`, e o vetor interno se chama `pagamentos`.
+- [x] Um DARF com dois sequenciais gera duas composições rastreáveis.
+- [x] Um RAD observado nas duas perspectivas não duplica o total de uma visão; PCONT sem chave de DF-e continua investigável por identidade financeira.
+- [x] No formato oficial ([pagamentos](referencias/api-rfb/04-pagamentos.md), [recolhimentos](referencias/api-rfb/05-recolhimentos.md)), o tipo discrimina RAD (1) e PCONT (2). Em pagamentos, o vencimento é date-time no RAD e date no PCONT; em recolhimentos é date. `numeroDARF` tem 17 dígitos em texto. `principal`, `multa`, `juros` e `total` são obrigatórios na composição. Recolhimento rejeita tipo 2 e composição sem `niFornecedor`, e o vetor interno se chama `pagamentos`.
+
+Os três critérios foram aceitos pelo Fiscal em 2026-12-29: os dois primeiros pelo percurso na visão Caixa de `/relatorios` com dados sintéticos, o terceiro pela evidência dos testes. "Visão" é cada perspectiva (pagamentos ou recolhimentos), sem total consolidado. DARF, sequencial, PA e perspectiva aparecem na tela; lote e origem, só em `fatos-rfb`. Continuam sem entrega: a marca "não comparável" para componente sem extrato SAP (item 3 da implementação), o lote na linha da Caixa e a validação do vínculo com DF-e.
 
 ## Passagem para a próxima etapa
 

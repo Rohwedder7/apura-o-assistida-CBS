@@ -148,8 +148,12 @@
       "rf": [
         "RF-09"
       ],
-      "status": "pendente",
-      "teste": null
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_rfb_oficial.py",
+        "apps/api/tests/test_relatorios_caixa_05l.py",
+        "apps/persistence/test/rfbCaixa.db.test.mjs"
+      ]
     },
     {
       "id": "AT-13",

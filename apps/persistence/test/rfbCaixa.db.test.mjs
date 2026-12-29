@@ -1,6 +1,7 @@
 // SPEC 05L · linhas de caixa (darf-lines), versões do documento (versions) e estado dos feeds (feeds) em PostgreSQL real
 // (CBS_TEST_DATABASE_URL). Somente dados sintéticos (raízes 94xxxxxx, chaves SINT-05L-*, NI 99900xxx, DARF 999…);
 // nenhuma chamada à Receita. Lotes promovidos pela rota real com `historico` (paridade da 02H).
+// AT-12 (SPEC 04C): composição por sequencial com o lote de origem e RAD nas duas perspectivas.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
@@ -217,6 +218,48 @@ describe("05L-F1 · darf-lines · vigência por (pa, itemKey), uma linha só", (
     const rec = await lines(base, { feed: "RECOLHIMENTOS" });
     assert.deepEqual([rec.linhas.map((l) => l.numeroDarf), rec.totais.total, rec.linhas[0].niFornecedor], [[D2], "3.00", FORN]);
     assert.deepEqual((await lines(base, { environment: "homologacao" })).totais.total, "4.00");
+  });
+
+  test("AT-12 · 04C critério 1: DARF com dois sequenciais = duas linhas, total = soma, cada uma com o seu lote", async () => {
+    const base = fresh();
+    const anterior = await promoteDarf(base, "PAGAMENTOS", T0, [{ darf: D1, tipo: 2, principal: "1.00", total: "1.00" }]);
+    const lote = await promoteDarf(base, "PAGAMENTOS", T1, [
+      { darf: D2, tipo: 2, sequencial: 1, principal: "10.00", multa: "2.00", juros: "1.00", total: "13.00" },
+      { darf: D2, tipo: 2, sequencial: 2, principal: "20.00", multa: "4.00", juros: "3.00", total: "27.00" },
+    ]);
+    assert.notEqual(lote, anterior);
+    const caixa = await lines(base, { numeroDarf: D2, ordenar: "numeroDarf", direcao: "asc" });
+    assert.deepEqual(caixa.linhas.map((l) => [l.numeroDarf, l.sequencial, l.principal, l.multa, l.juros, l.total]), [
+      [D2, 1, "10.00", "2.00", "1.00", "13.00"], [D2, 2, "20.00", "4.00", "3.00", "27.00"]]);
+    assert.deepEqual([caixa.total, caixa.totais], [2, { principal: "30.00", multa: "6.00", juros: "4.00", total: "40.00" }]);
+    const gravadas = await db(`SELECT "sequencial", "itemKey", "batchId"::text AS "batchId" FROM "RfbDarfComposicao"
+      WHERE "baseCnpj" = $1 AND "numeroDarf" = $2 ORDER BY "sequencial"`, [base, D2]);
+    assert.deepEqual(gravadas, [1, 2].map((sequencial) => ({ sequencial, itemKey: `of1:2:${D2}:${sequencial}`, batchId: lote })));
+    const response = await get(`/rfb-facts?environment=demo&baseCnpj=${base}&feed=PAGAMENTOS&pa=2026-08`);
+    assert.equal(response.statusCode, 200, response.body);
+    const { facts } = response.json();
+    const totais = facts.filter((f) => f.metric === "PAGAMENTO_TOTAL")
+      .map((f) => [f.itemKey, f.amount, f.batchId, f.sourcePointer]);
+    assert.deepEqual(totais, [
+      [`of1:2:${D1}:1`, "1.00", anterior, "/apuracao/0/pagamentos/0/composicao/0/total"],
+      [`of1:2:${D2}:1`, "13.00", lote, "/apuracao/0/pagamentos/0/composicao/0/total"],
+      [`of1:2:${D2}:2`, "27.00", lote, "/apuracao/0/pagamentos/0/composicao/1/total"]]);
+    assert.equal(facts.filter((f) => f.batchId === lote).length, 8);
+  });
+
+  test("AT-12 · 04C critério 2: RAD nos dois feeds conta uma vez em cada visão, mesmo com reentrega", async () => {
+    const base = fresh();
+    const rad = { darf: D1, tipo: 1, sequencial: 1, chave: "SINT-04C-RAD", principal: "10.00", multa: "0.20", juros: "0.13",
+      total: "10.33" };
+    const pagamentos = [rad, { darf: D2, tipo: 2, principal: "5.00", total: "5.00" }];
+    await promoteDarf(base, "PAGAMENTOS", T1, pagamentos);
+    await promoteDarf(base, "RECOLHIMENTOS", T1, [rad, { darf: D3, principal: "3.00", total: "3.00" }]);
+    await promoteDarf(base, "PAGAMENTOS", T2, pagamentos); // reentrega em arquivo mais novo
+    for (const [feed, exclusivo, total] of [["PAGAMENTOS", D2, "15.33"], ["RECOLHIMENTOS", D3, "13.33"]]) {
+      const visao = await lines(base, { feed, ordenar: "numeroDarf", direcao: "asc" });
+      assert.deepEqual(visao.linhas.map((l) => [l.numeroDarf, l.sequencial]), [[D1, 1], [exclusivo, 1]], feed);
+      assert.deepEqual([visao.total, visao.totais.total, visao.conflitos], [2, total, 0], feed);
+    }
   });
 
   test("lote sem histórico conta em semHistorico; corte futuro = 409; campo desconhecido = 400", async () => {

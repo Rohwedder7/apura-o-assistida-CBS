@@ -1,7 +1,8 @@
 """SPEC 02D-2 · parser puro do formato oficial da Receita (schemas 1.0.0 fixados por hash; ADR 013).
 
-AT-05/AT-06 (ingestão íntegra e quarentena do lote incompatível) e AT-08 (fatos versionados com origem). Somente
-fixtures sintéticas derivadas dos exemplos publicados (fixtures/rfb-objetos/oficial); nenhuma rede.
+AT-05/AT-06 (ingestão íntegra e quarentena do lote incompatível), AT-08 (fatos versionados com origem) e AT-12
+(composição financeira por DARF e sequencial, SPEC 04C). Somente fixtures sintéticas derivadas dos exemplos publicados
+(fixtures/rfb-objetos/oficial); nenhuma rede.
 """
 import copy
 import hashlib
@@ -182,6 +183,36 @@ def test_collection_example_is_acquirer_perspective(catalog):
     assert total.attributes["niFornecedor"] == "99900003000100"
 
 
+@pytest.mark.parametrize("index, tipo", [(0, 1), (1, 2)])  # RAD e PCONT
+def test_04c_darf_with_two_sequentials_yields_two_traceable_compositions(catalog, index, tipo):
+    """AT-12 · SPEC 04C, critério 1: cada sequencial tem identidade e ponteiro de origem próprios."""
+    document = fixture("PAGAMENTOS")
+    payment = document["apuracao"][0]["pagamentos"][index]
+    first = payment["composicao"][0]
+    payment["composicao"] = [
+        {**first, "sequencial": 1, "principal": 10, "multa": 2, "juros": 1, "total": 13},
+        {**first, "sequencial": 2, "principal": 20, "multa": 4, "juros": 3, "total": 27},
+    ]
+    document["apuracao"][0]["pagamentos"] = [payment]
+    batch = parse(catalog, "PAGAMENTOS", encode(document))
+    darf = payment["numeroDARF"]
+    assert batch.record_count == 2 and len(batch.facts) == 8
+    composicoes = {}
+    for fact in batch.facts:
+        assert (fact.numero_darf, fact.tipo, fact.perspective) == (darf, tipo, "CONTRIBUINTE")
+        pointer, _, _campo = fact.source_pointer.rpartition("/")
+        composicoes.setdefault((fact.item_key, fact.sequencial, pointer), {})[fact.metric] = fact.amount
+    at = "/apuracao/0/pagamentos/0/composicao"
+    assert composicoes == {
+        (f"of1:{tipo}:{darf}:1", 1, f"{at}/0"): {
+            "PAGAMENTO_PRINCIPAL": Decimal("10.00"), "PAGAMENTO_MULTA": Decimal("2.00"),
+            "PAGAMENTO_JUROS": Decimal("1.00"), "PAGAMENTO_TOTAL": Decimal("13.00")},
+        (f"of1:{tipo}:{darf}:2", 2, f"{at}/1"): {
+            "PAGAMENTO_PRINCIPAL": Decimal("20.00"), "PAGAMENTO_MULTA": Decimal("4.00"),
+            "PAGAMENTO_JUROS": Decimal("3.00"), "PAGAMENTO_TOTAL": Decimal("27.00")},
+    }
+
+
 def test_empty_apuracao_is_a_valid_batch_without_facts(catalog):
     for feed in SCHEMA_FILES:
         document = fixture(feed)
@@ -345,6 +376,39 @@ def test_swapped_due_date_format_fails_in_both_directions(catalog, feed, index, 
     document = fixture(feed)
     document["apuracao"][0]["pagamentos"][index]["composicao"][0]["vencimento"] = value
     assert rejected(catalog, feed, document).code == "ARQUIVO_SCHEMA_INCOMPATIVEL"
+
+
+@pytest.mark.parametrize("feed", ["PAGAMENTOS", "RECOLHIMENTOS"])
+@pytest.mark.parametrize("field", ["principal", "multa", "juros", "total"])
+def test_04c_missing_composition_amount_is_quarantined(catalog, feed, field):
+    """AT-12 · SPEC 04C, critério 3: valor ausente recusa o arquivo, nunca vira zero."""
+    document = fixture(feed)
+    document["apuracao"][0]["pagamentos"][0]["composicao"][0].pop(field)
+    error = rejected(catalog, feed, document)
+    assert error.code == "ARQUIVO_SCHEMA_INCOMPATIVEL" and error.quarantine and not error.retryable
+    assert error.path.startswith("/apuracao/0/pagamentos/0")
+
+
+@pytest.mark.parametrize("feed", ["PAGAMENTOS", "RECOLHIMENTOS"])
+@pytest.mark.parametrize("value", ["9990000000000000", "999000000000000001", 99900000000000001],
+                         ids=["16-digitos", "18-digitos", "numero"])
+def test_04c_darf_number_must_be_17_digits_as_text(catalog, feed, value):
+    """AT-12 · SPEC 04C, critério 3."""
+    document = fixture(feed)
+    document["apuracao"][0]["pagamentos"][0]["numeroDARF"] = value
+    error = rejected(catalog, feed, document)
+    assert error.code == "ARQUIVO_SCHEMA_INCOMPATIVEL" and error.quarantine
+
+
+@pytest.mark.parametrize("feed", ["PAGAMENTOS", "RECOLHIMENTOS"])
+def test_04c_renamed_inner_vector_is_quarantined(catalog, feed):
+    """AT-12 · SPEC 04C, critério 3: o vetor interno se chama `pagamentos` nos dois recursos."""
+    document = fixture(feed)
+    group = document["apuracao"][0]
+    group["recolhimentos"] = group.pop("pagamentos")
+    error = rejected(catalog, feed, document)
+    assert error.code == "ARQUIVO_SCHEMA_INCOMPATIVEL" and error.quarantine
+    assert error.path == "/apuracao/0"
 
 
 @pytest.mark.parametrize("where", ["root", "record", "cbs"])

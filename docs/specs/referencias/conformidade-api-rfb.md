@@ -23,7 +23,7 @@ Cada regra do pacote [api-rfb](api-rfb/00-indice.md) (consulta de 06/12/2026, re
 | Chave de documento de 1 a 100 caracteres | 12, 13 | [03A](../SPEC-03A-leitura-sap.md), [04A](../SPEC-04A-motor-debitos.md) | parcial: gravada na ingestão; na conciliação dos dados gravados, fora de 44 dígitos fica não comparável, com o valor visível (04A-2b.5); SAP aceita só 44 dígitos |
 | Métricas de débito e origem como dimensão | 02, 12 | [04A](../SPEC-04A-motor-debitos.md) | parcial: gravadas; motor ainda não lê os fatos oficiais |
 | Estágios do crédito | 03, 13 | [04B](../SPEC-04B-creditos.md) | parcial: gravados; sem comparação |
-| Composição por DARF, sequencial e perspectiva | 04, 05, 14, 15 | [04C](../SPEC-04C-financeiro.md) | parcial: gravada; sem comparação |
+| Composição por DARF, sequencial e perspectiva | 04, 05, 14, 15 | [04C](../SPEC-04C-financeiro.md) | parcial: gravada e consultável por perspectiva na Caixa (critérios da 04C aceitos); sem comparação |
 | Par `client_id`/`client_secret` com representação da empresa | 11 | [06A](../SPEC-06A-acessos.md) | falta: uma credencial para todas as raízes |
 | 403 auditado por matriz e operação | 11 | [06A](../SPEC-06A-acessos.md) | parcial: código gravado na solicitação |
 | Segredo, token e URL assinada fora de logs e do navegador | 07, 10, 11 | [02B](../SPEC-02B-download-rfb.md), [06A](../SPEC-06A-acessos.md) | feito |
