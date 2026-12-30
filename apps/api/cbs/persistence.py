@@ -562,6 +562,18 @@ class Persistence:
         """201 com o histórico. Conflict("REVISAO_CONFLITANTE") se outra pessoa registrou antes; Rejected("LIMITE_EVENTOS")."""
         return await self._call("POST", "/tratativa-eventos", evento)
 
+    # ---- Fechamento de uma execução (SPEC 04D-3, ADR 023). A forma da resposta é conferida em cbs.fechamentos. ----
+
+    async def get_fechamento(self, run_id: str | UUID, environment: str, base_cnpj: str) -> Any:
+        """Cobertura, diferenças com o aceite de cada uma e o fechamento, se houver. NotFound para id inexistente ou outro
+        escopo."""
+        params = {"environment": environment, "baseCnpj": base_cnpj}
+        return await self._call("GET", f"/reconciliation-runs/{UUID(str(run_id))}/fechamento", params=params)
+
+    async def create_fechamento(self, run_id: str | UUID, fechamento: dict[str, Any]) -> Any:
+        """201 com o estado. Conflict("EXECUCAO_JA_FECHADA"), ou Conflict("FECHAMENTO_CONFLITANTE") se uma tratativa mudou."""
+        return await self._call("POST", f"/reconciliation-runs/{UUID(str(run_id))}/fechamento", fechamento)
+
     # ---- Sincronização com a Receita (SPEC 02A). Cota, relógio e estados são do serviço TypeScript. ----
 
     async def create_sync(self, body: SyncCreateIn, correlation_id: str | None = None) -> SyncRegistration:

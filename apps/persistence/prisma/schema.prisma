@@ -541,6 +541,7 @@ model ReconciliationRun {
   findingCount   Int
   createdAt      DateTime                @default(now()) @db.Timestamptz(6)
   findings       ReconciliationFinding[]
+  cobertura      ExecucaoCobertura?
 
   @@unique([environment, baseCnpj, runKeySha256])
 }
@@ -616,6 +617,36 @@ model TratativaEvento {
   correlationId String                @db.VarChar(64)
 
   @@unique([casoId, revisao])
+}
+
+/// SPEC 04D-3 (ADR 023). Se a cobertura usada na execução estava comprovada nos dois lados e em todos os grupos, calculada
+/// pela FastAPI. Run anterior à fatia não tem linha até a mesma evidência ser executada de novo. Append-only.
+model ExecucaoCobertura {
+  runId       String               @id @db.Uuid
+  run         ReconciliationRun    @relation(fields: [runId], references: [id], onDelete: Restrict)
+  comprovada  Boolean
+  fechamentos FechamentoExecucao[]
+
+  @@unique([runId, comprovada])
+}
+
+/// SPEC 04D-3 (ADR 023). Fechamento de uma execução: um por run, append-only. `comprovada` é sempre true (CHECK) e a FK
+/// composta exige a cobertura gravada como comprovada. O escopo e o tipo de evidência são os do run, que também não muda.
+model FechamentoExecucao {
+  id            String            @id @default(uuid()) @db.Uuid
+  runId         String            @unique @db.Uuid
+  comprovada    Boolean
+  cobertura     ExecucaoCobertura @relation(fields: [runId, comprovada], references: [runId, comprovada], onDelete: Restrict, map: "FechamentoExecucao_cobertura_fkey")
+  resultHash    String            @db.Char(64)
+  /// FECHADA | FECHADA_COM_RESSALVAS
+  situacao      String            @db.VarChar(24)
+  /// [{findingId, casoId, revisao}]: a revisão do aceite que valia ao fechar, na ordem dos resultados.
+  ressalvas     Json
+  motivo        String            @db.VarChar(500)
+  autorId       String            @db.Uuid
+  autorNome     String            @db.VarChar(120)
+  fechadoEm     DateTime          @default(now()) @db.Timestamptz(6)
+  correlationId String            @db.VarChar(64)
 }
 
 /// Job durável (SPEC 01B, ADR 005). Intenção idempotente por escopo + kind + idempotencyKey; lease com fencing

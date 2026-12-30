@@ -23,13 +23,16 @@ POST /api/v1/casos/{id}/eventos leva a revisão esperada. POST /api/v1/conciliac
 ## Critérios de aceite
 
 - [x] Duas edições com a mesma revisão não se sobrescrevem.
-- [ ] Revisão de B conserva +0,10. Após novo lote, a consulta do run fechado ainda devolve o resultado original. Um relatório parcial continua identificável.
+- [x] Revisão de B conserva +0,10. Após novo lote, a consulta do run fechado ainda devolve o resultado original. Um relatório parcial continua identificável.
+
+O critério 2 foi aceito pelo Fiscal em 2026-12-30, com base no percurso feito pela sessão sobre o caso A–E sintético e nos testes. Só execução com cobertura injetada pode ser fechada: dados gravados não fecham enquanto a abrangência do SAP não for comprovada, e a permanência de um run gravado fechado após lote novo não foi demonstrada.
 
 ## Andamento (para retomada)
 
 - **04D-1 (2026-12-29).** Tratativa de um resultado em `/execucoes`: situação, motivo e referência de evidência, com histórico imutável e revisão esperada ([ADR 022](../decisions/022-tratativas.md)). Migration `202612290001_tratativa`, aditiva, e `rollback-0026.sql`, que aborta se houver registro. Resultados no [STATE](../memory/STATE.md). O Fiscal aceitou o percurso em 2026-12-29 e o primeiro critério está marcado. O segundo está só em parte: o valor calculado não muda, mas não há fechamento de run nem identificação de relatório parcial. AT-13 ficou para a 04D-2.
 - **04D-2 (2026-12-29).** Proposta com justificativa e evidência, aceite por outra pessoa com Operação concedida e reabertura ([adendo do ADR 022](../decisions/022-tratativas.md)). Migration `202612290002_tratativa_decisao`, sem coluna nova, e `rollback-0027.sql`, que aborta se houver proposta, aceite ou reabertura. AT-13 implementado, com dados sintéticos. O Fiscal declarou a fatia aprovada em 2026-12-29, sem percurso registrado no `cbs-local`. Na mesma data, a pedido dele, a sessão conferiu a tela no Chromium, com duas contas sintéticas em ambiente descartável (registro, proposta, aceite, reabertura, conflito e larguras de 1440, 768 e 390 px). Teclado, leitor de tela, perfil Leitura e o aviso de valores diferentes não foram conferidos na tela. Nenhum critério novo foi marcado.
-- **Falta nesta SPEC.** Responsável; revisão e fechamento do run (`POST /api/v1/conciliacoes/{id}/revisoes`); run sucessor com os achados que mudaram; fila de tratativas.
+- **04D-3 (2026-12-29).** Fechamento de uma execução em `/execucoes`, com bloqueio por cobertura e pendências, ressalvas congeladas e selo de relatório parcial ([ADR 023](../decisions/023-fechamento.md)). Migration `202612290003_fechamento_execucao`, aditiva, e `rollback-0028.sql`, que aborta se houver fechamento. AT-14 em parte: o fechamento não muda depois de nova execução, mas não há comparação com a execução sucessora. O Fiscal aceitou o segundo critério em 2026-12-30, com base no percurso da sessão. Resultados no [STATE](../memory/STATE.md).
+- **Falta nesta SPEC.** Responsável; run sucessor com os achados que mudaram; fila de tratativas; relatório parcial e fechamento nos relatórios e exportações.
 
 ## Passagem para a próxima etapa
 

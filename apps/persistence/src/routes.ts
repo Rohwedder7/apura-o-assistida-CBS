@@ -3,6 +3,7 @@ import type { PrismaClient } from "./generated/client.js";
 import { accessSelect, grantOnCreate, registerAccessRoutes, withAcessos } from "./access.js";
 import { registerBatchRoutes } from "./batches.js";
 import { registerCoverageRoutes } from "./coverage.js";
+import { registerFechamentoRoutes } from "./fechamentos.js";
 import { registerHistoricoJobRoutes } from "./historicoJobs.js";
 import { correlationOf, registerJobRoutes } from "./jobs.js";
 import { registerReconciliationRoutes } from "./reconciliation.js";
@@ -239,4 +240,5 @@ export function registerRoutes(
   registerSapLotRoutes(server, prisma);
   registerReconciliationRoutes(server, prisma);
   registerTratativaRoutes(server, prisma);
+  registerFechamentoRoutes(server, prisma);
 }

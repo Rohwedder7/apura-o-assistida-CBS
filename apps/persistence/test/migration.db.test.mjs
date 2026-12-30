@@ -37,6 +37,7 @@ const GRAVADOS_MIGRATION = "202612270001_conciliacao_dados_gravados";
 const CHAVE_MIGRATION = "202612280001_conciliacao_chave_oficial";
 const TRATATIVA_MIGRATION = "202612290001_tratativa";
 const DECISAO_MIGRATION = "202612290002_tratativa_decisao";
+const FECHAMENTO_MIGRATION = "202612290003_fechamento_execucao";
 const LEGACY_MIGRATIONS = ["202612030001_init", "202612040001_auth_empresas"];
 let legacyDir;
 let through0002Dir;
@@ -286,6 +287,7 @@ describe("migration 202612040003 (fila de jobs)", () => {
         COFRE_MIGRATION, CONFIG_MIGRATION, CRED_ENV_MIGRATION, EVENT_MIGRATION, HTTP_MIGRATION, DOMINIO_MIGRATION,
         HISTORICO_MIGRATION, JOBS_HISTORICO_MIGRATION, ACCESS_MIGRATION, SAP_CODE_MIGRATION,
         SAP_NFE_MIGRATION, GRAVADOS_MIGRATION, CHAVE_MIGRATION, TRATATIVA_MIGRATION, DECISAO_MIGRATION,
+        FECHAMENTO_MIGRATION,
       ]);
       // Mudança intencional da 02A (ADR 006): a 0003 não toca SyncRequest, mas o deploy completo inclui a 0004, que
       // acrescenta etaSeconds, errorCode e remoteOpenedAt; a 0005 (02B, ADR 007) acrescenta concludedAt. A relação com
@@ -385,6 +387,7 @@ describe("migration 202612040004 (cota e estados da sincronização, SPEC 02A)",
     assert.equal(deployAll(url).status, 0);
     await withClient(pg, url, async (client) => {
       // Ordem inversa: a 0009 (04A-2a), a 0008 (03B), a 0007 (03A), a 0006 (02C) e a 0005 (02B) saem antes da 0004.
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -559,6 +562,7 @@ describe("migration 202612050001 (download da Receita, SPEC 02B)", () => {
     const url = await createDatabase(pg, "cbs_download_rollback");
     assert.equal(deployAll(url).status, 0);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -648,6 +652,7 @@ describe("migration 202612050002 (fatos versionados e cobertura, SPEC 02C)", () 
     const before = await withClient(pg, url, snapshot);
     await withClient(pg, url, async (client) => {
       // Ordem inversa: a 0009, a 0008 e a 0007 saem antes da 0006.
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -729,6 +734,7 @@ describe("migration 202612050003 (rascunho SAP, SPEC 03A)", () => {
     await withClient(pg, url, seedLegacySap);
     const before = await withClient(pg, url, sapSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -805,6 +811,7 @@ describe("migration 202612050004 (promoção SAP, SPEC 03B)", () => {
     await withClient(pg, url, seedLegacySap);
     const before = await withClient(pg, url, sapSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -891,6 +898,7 @@ describe("migration 202612050005 (run de conciliação, SPEC 04A-2a)", () => {
       await prisma.$disconnect();
     }
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -945,6 +953,7 @@ describe("migration 202612070001 (token e codigoErro, SPEC 02D-1)", () => {
       assert.equal(nulls.rows[0].n, 0);
       await client.query(`INSERT INTO "RfbTokenReservation" ("id","environment","credentialRef","holder")
         VALUES (gen_random_uuid(), 'homologacao', 'cred-sintetica-01', 'worker-a')`);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1048,6 +1057,7 @@ describe("migration 202612070002 (fatos oficiais, SPEC 02D-3)", () => {
     await withClient(pg, url, seedSint2Facts);
     const evidence = await evidenceJson(url);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1135,6 +1145,7 @@ describe("migration 202612090001 (procedência do lote, SPEC 05I)", () => {
     await withClient(pg, url, seedSint2Facts);
     const before = await withClient(pg, url, batchSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1180,6 +1191,7 @@ describe("migration 202612090001 (procedência do lote, SPEC 05I)", () => {
     const before = await withClient(pg, url, batchSnapshot);
     const rollback = readFileSync(path.join(FIXTURES_DIR, "rollback-0013.sql"), "utf8");
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1385,6 +1397,7 @@ describe("migration 202612170001 (eventos da Receita, SPEC 06F-3)", () => {
       await assert.rejects(client.query(`INSERT INTO "RfbEvent" ("correlationId", "origem", "tipo", "ambiente",
         "codigo", "resultado", "versaoConfig") VALUES ('c', 'api', 'CONFIG_ALTERADA', 'producao', 'A', 'FALHA', 0)`),
       (error) => error.code === "23514");
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1443,6 +1456,7 @@ describe("migration 202612180001 (código HTTP e motivo, SPEC 06G)", () => {
       }
       await assert.rejects(client.query(`UPDATE "RfbEvent" SET "httpStatus" = 200`), (error) => error.code === "55000");
       await assert.rejects(client.query(`DELETE FROM "RfbEvent"`), (error) => error.code === "55000");
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1528,6 +1542,7 @@ describe("migration 202612190001 (domínio 5.1 das páginas 1.5, SPEC 02G)", () 
     await withClient(pg, url, seedSint2Facts);
     const before = await withClient(pg, url, factSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1642,6 +1657,7 @@ describe("migration 202612200001 (histórico tipado, SPEC 02H)", () => {
     await withClient(pg, url, seedSint2Facts);
     const before = await withClient(pg, url, factSnapshot);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1706,6 +1722,7 @@ describe("migration 202612200002 (jobs do histórico, SPEC 02H-S3/S4)", () => {
     const url = await createDatabase(pg, "cbs_jobs_hist_rb");
     assert.equal(deployAll(url).status, 0);
     await withClient(pg, url, async (client) => {
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1824,6 +1841,7 @@ describe("migration 202612210001 (acesso por empresa, SPEC 06A)", () => {
       await company(client, "ACED0001000100");
       await client.query(`INSERT INTO "UserCompanyAccess" ("userId", "baseCnpj", "papel") VALUES ($1, 'ACED0001', 'LEITURA')`,
         [admin]);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1907,6 +1925,7 @@ describe("migration 202612240001 (código SAP por raiz, SPEC 03C F2)", () => {
     await withClient(pg, url, async (client) => {
       await client.query(`INSERT INTO "Company" ("id", "cnpj", "legalName", "updatedAt")
         VALUES (gen_random_uuid(), 'SAPA0001000100', 'Empresa sintética', now())`);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -1990,6 +2009,7 @@ describe("migration 202612240002 (atributos da nota no staging SAP, SPEC 03C F3)
     await withClient(pg, url, async (client) => {
       await seedDraft(client, "sap-sint-1", "valor");
       const before = await oldRows(client);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -2061,6 +2081,7 @@ describe("migration 202612270001 (run de dados gravados, SPEC 04A-2b.1)", () => 
     await withClient(pg, url, async (client) => {
       await insertRun(client, "sintetico", "SINTETICA_SOFTWARE", "INJETADA");
       const before = await runs(client);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0025.sql"), "utf8"));
@@ -2166,6 +2187,7 @@ describe("migration 202612280001 (chave oficial de 1 a 100 caracteres, SPEC 04A-
     await withClient(pg, url, async (client) => {
       await insertRun(client, "gravado");
       const before = await rows(client);
+      await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8"));
       await client.query(readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8"));
       await client.query(sql0025());
@@ -2187,9 +2209,10 @@ describe("migration 202612280001 (chave oficial de 1 a 100 caracteres, SPEC 04A-
   });
 });
 
-describe("migrations 202612290001 e 202612290002 (tratativa e decisão, SPEC 04D-1 e 04D-2)", () => {
+describe("migrations 202612290001 a 202612290003 (tratativa, decisão e fechamento, SPEC 04D-1 a 04D-3)", () => {
   const sql0026 = () => readFileSync(path.join(FIXTURES_DIR, "rollback-0026.sql"), "utf8");
   const sql0027 = () => readFileSync(path.join(FIXTURES_DIR, "rollback-0027.sql"), "utf8");
+  const sql0028 = () => readFileSync(path.join(FIXTURES_DIR, "rollback-0028.sql"), "utf8");
   const TABELAS = ["TratativaCaso", "TratativaEvento"];
 
   /** Run com um resultado, por SQL e numa transação (os gatilhos exigem o run completo no commit). Devolve o resultado. */
@@ -2258,6 +2281,7 @@ describe("migrations 202612290001 e 202612290002 (tratativa e decisão, SPEC 04D
     await withClient(pg, url, async (client) => {
       await inserirRun(client);
       const before = await foto(client);
+      await client.query(sql0028());
       await client.query(sql0027());
       await client.query(sql0026());
       assert.deepEqual(await foto(client), before);
@@ -2344,10 +2368,75 @@ describe("migrations 202612290001 e 202612290002 (tratativa e decisão, SPEC 04D
       const registrar = await abrirCaso(client, await inserirRun(client));
       await registrar(1, "ANALISE", "EM_ANALISE");
       const antes = await eventos(client);
+      await client.query(sql0028());
       await client.query(sql0027());
       assert.deepEqual([await eventos(client), await forma(client)], [antes, forma0026]);
       const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
         [DECISAO_MIGRATION]);
+      assert.equal(record.rows[0].n, 0);
+    });
+    assert.equal(await readiness(url), 503);
+    const again = deployAll(url);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(await readiness(url), 200);
+    assert.equal(drift(url).status, 0);
+  });
+
+  /** Tabelas e funções do fechamento, como o banco as guarda. */
+  const fechamento = async (client) => ({
+    tabelas: (await client.query(`SELECT "tablename" FROM pg_tables
+      WHERE "tablename" IN ('ExecucaoCobertura', 'FechamentoExecucao') ORDER BY "tablename"`)).rows.map((row) => row.tablename),
+    funcoes: (await client.query(`SELECT count(*)::int AS n FROM pg_proc WHERE "proname" LIKE 'cbs_fechamento%'`)).rows[0].n,
+  });
+
+  test("base na 0027: linhas intactas, tabelas do fechamento vazias, readiness 503->200, sem drift; rollback-0028 aborta com fechamento", async () => {
+    const url = await createDatabase(pg, "cbs_fechamento_mig");
+    const dir = through0026();
+    cpSync(path.join(PERSISTENCE_DIR, "prisma", "migrations", DECISAO_MIGRATION), path.join(dir, DECISAO_MIGRATION), { recursive: true });
+    deployLegacy(url, dir);
+    const [antes, historico] = await withClient(pg, url, async (client) => {
+      const registrar = await abrirCaso(client, await inserirRun(client));
+      await registrar(1, "PROPOSTA", "PROPOSTA", "Chamado 1");
+      return [await foto(client), await eventos(client)];
+    });
+    assert.equal(await readiness(url), 503, "sem a 0028 a persistência fica indisponível");
+    const deployed = deployAll(url);
+    assert.equal(deployed.status, 0, deployed.output);
+    assert.equal(await readiness(url), 200);
+    assert.equal(drift(url).status, 0, drift(url).output);
+    await withClient(pg, url, async (client) => {
+      assert.deepEqual([await foto(client), await eventos(client)], [antes, historico]);
+      assert.equal((await client.query(`SELECT count(*)::int AS n FROM "ExecucaoCobertura"`)).rows[0].n, 0,
+        "a cobertura de run anterior não é presumida");
+      const run = antes.runs[0].id;
+      await client.query(`INSERT INTO "ExecucaoCobertura" ("runId", "comprovada") VALUES ($1, true)`, [run]);
+      await client.query(`INSERT INTO "FechamentoExecucao" ("id", "runId", "comprovada", "resultHash", "situacao", "ressalvas",
+          "motivo", "autorId", "autorNome", "correlationId")
+        VALUES (gen_random_uuid(), $1, true, $2, 'FECHADA', '[]', 'sintético', gen_random_uuid(), 'Sintética', 'mig')`,
+      [run, sha("tratativa")]);
+      const atual = await fechamento(client);
+      await assert.rejects(client.query(sql0028()), /rollback-0028 abortado: 1 fechamento/);
+      await client.query("ROLLBACK");
+      assert.deepEqual(await fechamento(client), atual, "nada muda depois do aborto");
+      assert.equal((await client.query(`SELECT count(*)::int AS n FROM "FechamentoExecucao"`)).rows[0].n, 1);
+    });
+    assert.equal(await readiness(url), 200);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("rollback-0028 sem fechamento remove tabelas e função, preserva run e tratativa e permite reaplicar", async () => {
+    const url = await createDatabase(pg, "cbs_fechamento_rb");
+    assert.equal(deployAll(url).status, 0);
+    await withClient(pg, url, async (client) => {
+      const registrar = await abrirCaso(client, await inserirRun(client));
+      await registrar(1, "PROPOSTA", "PROPOSTA", "Chamado 1");
+      const antes = [await foto(client), await eventos(client)];
+      await client.query(`INSERT INTO "ExecucaoCobertura" ("runId", "comprovada") VALUES ($1, true)`, [antes[0].runs[0].id]);
+      await client.query(sql0028());
+      assert.deepEqual([await foto(client), await eventos(client)], antes);
+      assert.deepEqual(await fechamento(client), { tabelas: [], funcoes: 0 });
+      const record = await client.query(`SELECT count(*)::int AS n FROM "_prisma_migrations" WHERE "migration_name" = $1`,
+        [FECHAMENTO_MIGRATION]);
       assert.equal(record.rows[0].n, 0);
     });
     assert.equal(await readiness(url), 503);

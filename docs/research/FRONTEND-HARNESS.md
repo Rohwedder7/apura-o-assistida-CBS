@@ -14,6 +14,7 @@ Camada de design sobre a Harness existente (Scout → Planner → Build, Orquest
 | ui-ux-pro-max | `eceaaca` (já instalada) | projeto | idem | Usar só `search.py`, sem `--persist` |
 | design-motion-principles | `4a9ca87` | projeto | `.github/skills/design-motion-principles` + espelho (15 arquivos, íntegra) | **Novo.** Modo auditoria padrão grava HTML em `motion-audits/`; use o modo terminal |
 | Taste Skill (`design-taste-frontend`) | `952435f` v2.5.1 | projeto | `.github/skills/design-taste-frontend` + espelho (25 arquivos) | **Novo, reduzido.** Ver §6 |
+| Playwright MCP | `@playwright/mcp@0.0.88` | projeto | `.mcp.json`, `.vscode/mcp.json` | stdio via `npx`; `--isolated --headless --browser chromium`. Percurso de validação da sessão (`AGENTS.md`). O navegador vem de `npx @playwright/mcp@0.0.88 install-browser chrome-for-testing`; `browser_evaluate`, `browser_run_code_unsafe`, `browser_file_upload` e `browser_drop` estão no `deny` |
 | Chrome DevTools MCP | `chrome-devtools-mcp@1.15.0` | projeto | `.mcp.json`, `.vscode/mcp.json` | stdio via `npx`; `--isolated --no-usage-statistics --no-performance-crux`; 33 ferramentas, 25 liberadas ao Build |
 | Awesome Claude Design | `8f746b5` | referência | [catálogo](../../.github/skills/frontend-ux-cbs/references/catalogo-awesome-claude-design.md) | Índice consultado sob demanda; não é skill |
 | Design.md Chrome (TypeUI) | `8e07614` | extensão do navegador | instalação **manual** (§5) | MIT; permissões `activeTab`, `scripting`, `storage`, `downloads`; sem chamada de rede no código |

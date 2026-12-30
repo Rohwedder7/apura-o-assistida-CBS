@@ -15,5 +15,6 @@ __pycache__/
 .claude/settings.local.json
 **/.DS_Store
 playwright-report/
+.playwright-mcp/
 test-results/
 apps/persistence/src/generated/

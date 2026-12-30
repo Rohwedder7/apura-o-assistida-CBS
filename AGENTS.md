@@ -39,6 +39,14 @@ Declare "nenhum" quando um item não tiver conteúdo. Informe só os agentes efe
 - Ao concluir a fatia, execute `python3 harness/gate.py qualidade` e `python3 harness/gate.py seguranca`. Reexecute após correções que afetem os resultados. Em `check_coverage.py`, use `--aceitar-piora` só com decisão do usuário.
 - Para migrations e consultas, valide também `test:db` em PostgreSQL isolado. Para UI e fluxos integrados, confira a aplicação com dados sintéticos em loopback. Os gates não comprovam esses testes. Consulte `harness/README.md` e `COMECE-AQUI.md` para o ambiente e os comandos. Preserve os volumes do usuário.
 
+## Percurso de validação em navegador
+
+- Em fatia que muda tela ou fluxo, o percurso de validação é feito pela própria sessão, com o MCP `playwright`, antes de pedir o aceite. Não peça ao usuário para executar o percurso.
+- Use projeto Compose descartável em loopback, com contas e dados sintéticos. Não use o `cbs-local` nem credencial do usuário; remova o projeto ao terminar.
+- Percorra os caminhos de aceite e de recusa, as larguras 390, 768 e 1440, o console e a rede. Informe o que foi conferido e o que não foi, e confira no banco quando houver gravação.
+- Se o MCP `playwright` não estiver disponível na sessão, diga isso e o que usou no lugar. Não registre como conferido o que não foi.
+- O percurso é validação de software, não aprovação fiscal. O aceite de critério da SPEC continua sendo decisão do usuário, registrada com a base (percurso da sessão).
+
 ## Skills externas do projeto
 
 As skills vendorizadas ficam em `.github/skills` para o Copilot e são espelhadas em `.claude/skills`. A proveniência, licenças, exclusões e integridade estão em `third-party/skills-manifest.json`. Elas complementam, nunca substituem, as regras locais, specs, ADRs, agentes, hooks ou gates.

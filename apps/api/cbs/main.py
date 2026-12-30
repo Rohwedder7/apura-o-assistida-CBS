@@ -23,6 +23,7 @@ from cbs import (
     cobertura,
     companies,
     conciliacao,
+    fechamentos,
     historico_rfb_api,
     importacoes,
     lotes_rfb,
@@ -82,6 +83,7 @@ app.include_router(lotes_rfb.facts_router)
 app.include_router(conciliacao.router)
 app.include_router(conciliacao.resultados_router)
 app.include_router(tratativas.router)
+app.include_router(fechamentos.router)
 app.include_router(relatorios_api.router)
 app.include_router(rfb_credenciais.router)
 app.include_router(rfb_configuracao.router)

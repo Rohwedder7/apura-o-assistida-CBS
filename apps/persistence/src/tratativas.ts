@@ -49,7 +49,7 @@ interface EventoIn extends Scope {
   casoId: string; resultadoId: string; revisaoEsperada: number; tipo: string; situacao: string; motivo: string;
   evidencia: string | null; autorId: string; autorNome: string;
 }
-interface Identidade extends Scope {
+export interface Identidade extends Scope {
   evidenceKind: string; pa: string; natureza: string; modelo: string; origem: string; chave: string; metrica: string;
 }
 interface EventoRow {
@@ -58,6 +58,11 @@ interface EventoRow {
   resultadoId: string; runId: string; rfb: string | null; sap: string | null; delta: string | null;
 }
 type Tx = Prisma.TransactionClient;
+
+/** Chave do lock 727013: a identidade, sempre nesta ordem. O fechamento (04D-3) trava os mesmos documentos por ela. */
+export const chaveDoDocumento = (
+  { environment, baseCnpj, evidenceKind, pa, natureza, modelo, origem, chave, metrica }: Identidade,
+): string => JSON.stringify({ environment, baseCnpj, evidenceKind, pa, natureza, modelo, origem, chave, metrica });
 
 async function identidadeDe(tx: Tx, resultadoId: string, scope: Scope): Promise<Identidade> {
   const rows = await tx.$queryRaw<Identidade[]>`
@@ -114,7 +119,7 @@ export function registerTratativaRoutes(server: FastifyInstance, prisma: PrismaC
     const tratativa = await prisma.$transaction(async (tx) => {
       const identidade = await identidadeDe(tx, body.resultadoId, body);
       // A chave do lock é a identidade, não o casoId recebido: dois ids para o mesmo documento ainda se excluem.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TRATATIVA_LOCK}::int4, hashtext(${JSON.stringify(identidade)}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TRATATIVA_LOCK}::int4, hashtext(${chaveDoDocumento(identidade)}))`;
       const atual = await tratativaDe(tx, identidade);
       if (atual.eventos.length !== body.revisaoEsperada) throw new JobRejection(409, "REVISAO_CONFLITANTE");
       if (atual.eventos.length >= MAX_EVENTOS) throw new JobRejection(422, "LIMITE_EVENTOS");

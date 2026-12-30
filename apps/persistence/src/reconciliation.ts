@@ -142,6 +142,8 @@ export const runBody = {
       properties: { rfb: count(MAX_ITEMS), sap: count(MAX_ITEMS) },
     },
     contagens, ponte,
+    // SPEC 04D-3: opcional, porque a API anterior não a envia; sem ela, a execução fica sem cobertura registrada.
+    coberturaComprovada: { type: "boolean" },
     findingCount: count(MAX_FINDINGS),
     findings: { type: "array", maxItems: MAX_FINDINGS, items: finding },
     correlationId,
@@ -182,6 +184,7 @@ export interface RunIn extends Scope {
   coverageOrigin: string; itemCounts: { rfb: number; sap: number };
   contagens: { grupos: number; porStatus: Record<string, number> } & Record<string, unknown>;
   ponte: Record<string, unknown>; findingCount: number; findings: FindingIn[]; correlationId?: string;
+  coberturaComprovada?: boolean;
 }
 interface RunsQuery extends Scope { pa: string; after?: string; limit: number }
 interface FindingsQuery extends Scope { afterOrdinal: number; limit: number }
@@ -264,6 +267,16 @@ interface RunSummaryRow {
   id: string; evidenceKind: string; corte: string; createdAt: string; findingCount: number; contagens: unknown;
 }
 
+/**
+ * SPEC 04D-3 (ADR 023): cobertura que o run usou, gravada uma vez. O reenvio também passa aqui, então executar de novo a mesma
+ * evidência registra a de um run anterior; a já gravada nunca muda (a mesma chave tem a mesma cobertura).
+ */
+async function registrarCobertura(tx: Prisma.TransactionClient, runId: string, comprovada: boolean | undefined) {
+  if (comprovada === undefined) return;
+  await tx.$executeRaw`INSERT INTO "ExecucaoCobertura" ("runId", "comprovada") VALUES (${runId}::uuid, ${comprovada})
+    ON CONFLICT DO NOTHING`;
+}
+
 export function registerReconciliationRoutes(server: FastifyInstance, prisma: PrismaClient): void {
   const base = "/internal/v1/reconciliation-runs";
 
@@ -324,6 +337,7 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
       });
       if (existing !== null) {
         if (existing.resultHash !== body.resultHash) throw new JobRejection(409, "RUN_CONFLICT");
+        await registrarCobertura(tx, existing.id, body.coberturaComprovada);
         return { id: existing.id, created: false };
       }
       const id = randomUUID();
@@ -349,6 +363,7 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
             "ladoObservado" text, "rfb" text, "sap" text, "delta" text, "efeitoPonte" text, "composicao" jsonb)
           ORDER BY f."ordinal"`;
       }
+      await registrarCobertura(tx, id, body.coberturaComprovada);
       return { id, created: true };
     }, TX_OPTIONS);
     const run = await findRun(outcome.id, body);

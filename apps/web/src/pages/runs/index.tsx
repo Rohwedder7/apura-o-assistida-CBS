@@ -31,6 +31,7 @@ import { DEFAULT_RUN_SCOPE, mergeScopeOptions, parseRunScope, raizFromCnpj, type
 import { cn } from "@/lib/utils";
 import { CriarGravado } from "./criar-gravado";
 import { type DetailStatus, RunDetail } from "./detail";
+import { Fechamento } from "./fechamento";
 
 /** Envio do caso A–E. O do run de dados gravados é o EnvioGravado de lib/execucao-gravada.ts. */
 type Send =
@@ -290,6 +291,8 @@ export default function RunsPage() {
         </Panel>
         {detailStatus && <RunDetail status={detailStatus} raiz={scope.raiz} headingRef={headingRef} onClose={closeDetail}
           onRetry={() => setDetailAttempt((value) => value + 1)} />}
+        {run && state.page?.runId === run && !runScopeMismatch(state.page.manifesto.escopo, scope) &&
+          <Fechamento key={`${scopeKey}:${run}:${versao}`} runId={run} raiz={scope.raiz} />}
       </div>
     </div>
   </>;

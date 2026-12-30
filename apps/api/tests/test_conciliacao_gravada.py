@@ -238,6 +238,8 @@ def test_a2_receita_completa_nao_basta_porque_o_sap_nunca_e_completa(client, sto
     dados = criar(client).json()
     assert dados["manifesto"]["layout"] == "SEM_LOTE_SAP"
     assert [i["status"] for i in itens(client, dados["runId"])] == ["COBERTURA_PENDENTE"]
+    # SPEC 04D-3: a execução vai à persistência como não comprovada, então nunca pode ser fechada.
+    assert store.sent[0]["coberturaComprovada"] is False
 
 
 def test_origem_diferente_de_zero_forma_grupo_proprio_e_fica_pendente(client, store):

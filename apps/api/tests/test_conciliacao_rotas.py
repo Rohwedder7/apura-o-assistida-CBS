@@ -940,7 +940,25 @@ def test_shared_vector_with_typescript_is_the_current_command():
     from cbs.conciliacao import ConciliacaoIn, comando_run
     vector = API_DIR.parent / "persistence" / "test" / "fixtures" / "reconciliation-run-ae.json"
     cmd = comando_run(ConciliacaoIn.model_validate(body()), executar(fx.entrada()), None)
+    # SPEC 04D-3: a cobertura vai no comando e é opcional no serviço; o vetor fica como o de quem ainda não a envia.
+    assert cmd.pop("coberturaComprovada") is True
     assert json.loads(vector.read_text(encoding="utf8")) == cmd
+
+
+def _grupo(comprovada):
+    return {"comprovada": True, "grupos": [{"identidade": fx.identidade("A"), "comprovada": comprovada}]}
+
+
+@pytest.mark.parametrize(("rfb", "sap", "esperada"), [
+    (_grupo(True), _grupo(True), True), (_grupo(False), _grupo(True), False), (_grupo(True), _grupo(False), False),
+    ({"comprovada": False, "grupos": []}, _grupo(True), False), (_grupo(True), {"comprovada": False, "grupos": []}, False),
+    ({**_grupo(True), "comprovada": False}, _grupo(True), False),
+])
+def test_command_declares_coverage_of_both_sides_and_every_group(rfb, sap, esperada):
+    """SPEC 04D-3: só é comprovada com os dois lados e todos os grupos."""
+    from cbs.conciliacao import ConciliacaoIn, comando_run
+    entrada = ConciliacaoIn.model_validate(body(cobertura={"rfb": rfb, "sap": sap}))
+    assert comando_run(entrada, executar(entrada), None)["coberturaComprovada"] is esperada
 
 
 def test_command_has_no_correlation_when_absent_and_hashes_are_hex():

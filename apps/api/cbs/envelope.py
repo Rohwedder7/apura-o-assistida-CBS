@@ -3,7 +3,7 @@
 Toda resposta sob /api/v1/ leva X-Correlation-Id. Erros saem como {code, message (pt-BR), correlationId, retryable}
 (+ nextEligibleAt só em QUOTA_EXHAUSTED e quantidade só em CHAVE_NAO_COMPARAVEL), inclusive 401/403/404/405 e
 validação. Rotas legadas /api/... mantêm {"detail"}. Nada recebido é ecoado: o código vem do catálogo de
-cbs.jobs (ou das recusas da tratativa) e o correlationId só é aceito no formato seguro.
+cbs.jobs (ou das recusas da SPEC 04D) e o correlationId só é aceito no formato seguro.
 """
 import uuid
 from datetime import datetime
@@ -19,8 +19,8 @@ STATUS_CODES = {
     401: "UNAUTHENTICATED", 403: "FORBIDDEN", 404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED", 409: "INTERNAL",
     422: "INVALID", 503: "SERVICE_UNAVAILABLE",
 }
-# SPEC 04D · recusas da tratativa. Só a API as emite, então ficam fora do catálogo de jobs; nenhuma se resolve repetindo.
-MENSAGENS_TRATATIVA = {
+# SPEC 04D · recusas da tratativa e do fechamento. Só a API as emite, então ficam fora do catálogo de jobs; nenhuma se resolve repetindo.
+MENSAGENS_04D = {
     "CASO_NAO_ENCONTRADO": "Tratativa não encontrada para este resultado.",
     "REVISAO_CONFLITANTE": "Outra pessoa registrou antes. Recarregue o histórico e confira antes de enviar.",
     "LIMITE_EVENTOS": "Este documento atingiu o limite de 200 registros de tratativa.",
@@ -32,6 +32,11 @@ MENSAGENS_TRATATIVA = {
     "VALORES_ALTERADOS": "Os valores desta execução são diferentes dos citados na proposta. Registre Em análise e proponha "
                          "de novo.",
     "EVIDENCIA_OBRIGATORIA": "Informe a referência da evidência para propor a justificativa.",
+    # Fechamento da execução (04D-3).
+    "FECHAMENTO_BLOQUEADO": "Esta execução ainda tem pendências que impedem o fechamento. Recarregue e confira.",
+    "FECHAMENTO_CONFLITANTE": "A tratativa mudou depois que você abriu esta tela. Recarregue e confira.",
+    "EXECUCAO_JA_FECHADA": "Esta execução já foi fechada.",
+    "FECHAMENTO_SEM_VINCULO": "Para fechar, é preciso ter acesso de Operação concedido nesta empresa.",
 }
 
 
@@ -58,8 +63,8 @@ def error_response(
     headers: dict[str, str] | None = None, quantidade: int | None = None,
 ) -> JSONResponse:
     correlation = correlation_of(request)
-    if code in MENSAGENS_TRATATIVA:
-        error = PublicJobError(code=code, message=MENSAGENS_TRATATIVA[code], correlationId=correlation, retryable=False)
+    if code in MENSAGENS_04D:
+        error = PublicJobError(code=code, message=MENSAGENS_04D[code], correlationId=correlation, retryable=False)
     else:
         error = public_error(code, correlation)
     content: dict[str, object] = {

@@ -156,6 +156,9 @@ export function buildServer({ prisma, serviceToken, secretKey, quota = DEFAULT_Q
       // SPEC 04D-1: tratativa de um resultado (migration 202612290001).
       await prisma.tratativaCaso.findFirst({ select: { id: true, evidenceKind: true, chave: true } });
       await prisma.tratativaEvento.findFirst({ select: { id: true, revisao: true, findingId: true, situacao: true, autorNome: true } });
+      // SPEC 04D-3: cobertura e fechamento de uma execução (migration 202612290003).
+      await prisma.execucaoCobertura.findFirst({ select: { runId: true, comprovada: true } });
+      await prisma.fechamentoExecucao.findFirst({ select: { id: true, runId: true, situacao: true, ressalvas: true } });
       // SPEC 06A: vínculos por raiz e trilha de acesso (migration 202612210001).
       await prisma.userCompanyAccess.findFirst({ select: { userId: true, baseCnpj: true, papel: true, grantedAt: true } });
       await prisma.accessAudit.findFirst({

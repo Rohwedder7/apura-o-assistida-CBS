@@ -152,6 +152,7 @@ def comando_run(entrada: Entrada, execucao: Execucao, correlation_id: str | None
     if evidence_kind != EVIDENCE_KIND:
         chave["evidencia"] = evidence_kind
     escopo = execucao.manifesto.escopo
+    cobertura = (entrada.cobertura.rfb, entrada.cobertura.sap)
     body: dict[str, Any] = {
         "environment": escopo.ambiente, "baseCnpj": escopo.baseCnpj, "pa": escopo.pa,
         "corte": manifesto["corte"], "layout": manifesto["layout"], "regraVersao": manifesto["regraVersao"],
@@ -159,6 +160,8 @@ def comando_run(entrada: Entrada, execucao: Execucao, correlation_id: str | None
         "manifestSha256": _sha256(manifesto), "inputSha256": input_sha256,
         "runKeySha256": _sha256(chave),
         "resultHash": execucao.hash, "evidenceKind": evidence_kind, "coverageOrigin": coverage_origin,
+        # SPEC 04D-3: já está em inputSha256, por lado e por grupo; aqui vai só o resumo, fora das chaves e dos hashes.
+        "coberturaComprovada": all(lado.comprovada and all(grupo.comprovada for grupo in lado.grupos) for lado in cobertura),
         "itemCounts": {"rfb": len(entrada.rfb), "sap": len(entrada.sap)},
         "contagens": execucao.contagens.model_dump(mode="json"), "ponte": execucao.ponte.model_dump(mode="json"),
         "findingCount": len(execucao.resultados),

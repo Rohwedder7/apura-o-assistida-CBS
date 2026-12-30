@@ -175,6 +175,7 @@ MATRIZ_QUERY = [
     (f"/api/v1/importacoes/{IMP}/erros", {}),
     ("/api/v1/conciliacoes", {"pa": "2026-08"}),
     (f"/api/v1/conciliacoes/{RUN}/resultados", {}),
+    (f"/api/v1/conciliacoes/{RUN}/revisoes", {}),
     (f"/api/v1/resultados/{FIND}", {}),
     (f"/api/v1/resultados/{FIND}/caso", {}),
     ("/api/v1/historico-rfb/status", {}),
@@ -218,6 +219,22 @@ def test_tratativa_com_raiz_de_b_e_404_e_com_leitura_e_403_sem_dados(ambiente):
     assert (evento["acao"], evento["baseCnpj"], evento["resultado"]) == ("NEGACAO_ESCOPO", RAIZ_B, "NEGADO")
     assert evento["recurso"] == "/api/v1/casos/{caso_id}/eventos" and "motivo-sintetico" not in json.dumps(store.auditoria)
     leitura = leitora.call("POST", caminho, params=_escopo(RAIZ_A), json=TRATATIVA)
+    assert (leitura.status_code, leitura.json()["code"]) == (403, "FORBIDDEN")
+    assert store.dados == []
+
+
+def test_fechamento_com_raiz_de_b_e_404_e_com_leitura_e_403_sem_dados(ambiente):
+    """SPEC 04D-3: fechar uma execução segue a mesma política de escopo da tratativa."""
+    store = ambiente["store"]
+    caminho = f"/api/v1/conciliacoes/{RUN}/revisoes"
+    corpo = {"motivo": "motivo-sintetico", "versaoEsperada": "0" * 64}
+    leitora, _ = usuario(ambiente, "leitora-04d3@exemplo.test", {RAIZ_A: "LEITURA"})
+    store.espiando = True
+    fora = ambiente["admin"].call("POST", caminho, params=_escopo(RAIZ_B), json=corpo)
+    assert (fora.status_code, fora.json()["code"]) == (404, "NOT_FOUND")
+    assert store.auditoria[-1]["recurso"] == "/api/v1/conciliacoes/{run_id}/revisoes"
+    assert "motivo-sintetico" not in json.dumps(store.auditoria)
+    leitura = leitora.call("POST", caminho, params=_escopo(RAIZ_A), json=corpo)
     assert (leitura.status_code, leitura.json()["code"]) == (403, "FORBIDDEN")
     assert store.dados == []
 
