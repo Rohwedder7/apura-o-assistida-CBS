@@ -19,6 +19,8 @@
         "cbs/conciliacao_fontes.py": {"linhas": 0, "branches": 0},
         "cbs/conciliacao_runs.py": {"linhas": 0, "branches": 0},
         "cbs/coverage.py": {"linhas": 6, "branches": 7},
+        "cbs/dossie.py": {"linhas": 0, "branches": 0},
+        "cbs/dossie_api.py": {"linhas": 0, "branches": 0},
         "cbs/envelope.py": {"linhas": 0, "branches": 0},
         "cbs/fechamentos.py": {"linhas": 0, "branches": 0},
         "cbs/historico_rfb.py": {"linhas": 0, "branches": 0},
@@ -112,13 +114,14 @@
     "apps/web": {
       "descobertos": {
         "src/lib/acessos.ts": {"linhas": 0, "branches": 1, "funcoes": 0},
-        "src/lib/api.ts": {"linhas": 12, "branches": 4, "funcoes": 3},
+        "src/lib/api.ts": {"linhas": 0, "branches": 2, "funcoes": 3},
         "src/lib/capabilities.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/codigo-sap.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/conciliacoes.ts": {"linhas": 0, "branches": 2, "funcoes": 0},
         "src/lib/coverage.ts": {"linhas": 0, "branches": 1, "funcoes": 0},
         "src/lib/dashboards.ts": {"linhas": 0, "branches": 5, "funcoes": 13},
         "src/lib/demo.ts": {"linhas": 0, "branches": 5, "funcoes": 0},
+        "src/lib/dossie.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/execucao-gravada.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/execucoes-lista.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/fechamento.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
@@ -142,6 +145,7 @@
         "src/lib/tratativas.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/url-state.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/utils.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
+        "src/pages/runs/exportar.tsx": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/pages/runs/fechamento.tsx": {"linhas": 0, "branches": 0, "funcoes": 0}
       },
       "nunca_carregados": [

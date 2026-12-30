@@ -31,6 +31,7 @@ import { DEFAULT_RUN_SCOPE, mergeScopeOptions, parseRunScope, raizFromCnpj, type
 import { cn } from "@/lib/utils";
 import { CriarGravado } from "./criar-gravado";
 import { type DetailStatus, RunDetail } from "./detail";
+import { ExportarExecucao } from "./exportar";
 import { Fechamento } from "./fechamento";
 
 /** Envio do caso A–E. O do run de dados gravados é o EnvioGravado de lib/execucao-gravada.ts. */
@@ -233,6 +234,7 @@ export default function RunsPage() {
     navigate(`${PATH}${changeScopeSearch(search, next)}`);
   };
   const header = runHeader(run, state);
+  const carregada = run !== undefined && state.page?.runId === run && !runScopeMismatch(state.page.manifesto.escopo, scope);
 
   return <>
     <PageHeader title={header.titulo} description={header.descricao}
@@ -283,6 +285,7 @@ export default function RunsPage() {
         </Panel>
         <Panel title="Resultados" headingId={RESULTS_HEADING}
           description="Um grupo por documento e métrica. Valores exatos, sem arredondamento." bodyClassName="p-0">
+          {carregada && <ExportarExecucao key={`${scopeKey}:${run}`} runId={run} raiz={scope.raiz} pa={scope.pa} />}
           <ResultsView run={run} cursor={cursor} scope={scope} state={state} stack={stack} selected={resultado} onOpen={openDetail}
             onScope={applyScope}
             onNext={(next) => go(next, [...stack, cursor])}
@@ -291,8 +294,7 @@ export default function RunsPage() {
         </Panel>
         {detailStatus && <RunDetail status={detailStatus} raiz={scope.raiz} headingRef={headingRef} onClose={closeDetail}
           onRetry={() => setDetailAttempt((value) => value + 1)} />}
-        {run && state.page?.runId === run && !runScopeMismatch(state.page.manifesto.escopo, scope) &&
-          <Fechamento key={`${scopeKey}:${run}:${versao}`} runId={run} raiz={scope.raiz} />}
+        {carregada && <Fechamento key={`${scopeKey}:${run}:${versao}`} runId={run} raiz={scope.raiz} />}
       </div>
     </div>
   </>;

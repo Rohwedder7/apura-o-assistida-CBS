@@ -23,6 +23,7 @@ from cbs import (
     cobertura,
     companies,
     conciliacao,
+    dossie_api,
     fechamentos,
     historico_rfb_api,
     importacoes,
@@ -84,6 +85,7 @@ app.include_router(conciliacao.router)
 app.include_router(conciliacao.resultados_router)
 app.include_router(tratativas.router)
 app.include_router(fechamentos.router)
+app.include_router(dossie_api.router)
 app.include_router(relatorios_api.router)
 app.include_router(rfb_credenciais.router)
 app.include_router(rfb_configuracao.router)

@@ -197,6 +197,11 @@ def _publicar(estado: _Estado, user: UserOut, raiz: str) -> RevisaoOut:
     )
 
 
+async def revisao_da_execucao(store: Persistence, run_id: UUID, environment: str, base_cnpj: str, user: UserOut) -> RevisaoOut:
+    """Situação, bloqueios e aceites válidos, como a tela os vê. A exportação (cbs.dossie_api) usa a mesma leitura."""
+    return _publicar(_estado(await store.get_fechamento(run_id, environment, base_cnpj), run_id), user, base_cnpj)
+
+
 @router.get("/{run_id}/revisoes", response_model=RevisaoOut)
 async def ler_revisao(
     request: Request, run_id: UUID, user: CurrentUser, store: Store,
@@ -205,7 +210,7 @@ async def ler_revisao(
     if environment != SUPPORTED_ENVIRONMENT:
         return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
     try:
-        return _publicar(_estado(await store.get_fechamento(run_id, environment, base_cnpj), run_id), user, base_cnpj)
+        return await revisao_da_execucao(store, run_id, environment, base_cnpj, user)
     except NotFound:
         return error_response(request, 404, "CONCILIACAO_NAO_ENCONTRADA")
 

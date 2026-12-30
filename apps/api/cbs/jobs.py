@@ -381,6 +381,9 @@ ERROR_MESSAGES: dict[str, str] = {
     "RAIZ_SEM_EMPRESA": "Não há empresa cadastrada com esta raiz de CNPJ.",
     "EXPORTACAO_ACIMA_DO_LIMITE": (
         "O recorte tem mais documentos do que o limite de exportação. Aplique filtros e exporte novamente."),
+    # SPEC 05B-1 · exportação de uma execução com as justificativas aceitas.
+    "EXPORTACAO_JUSTIFICATIVAS_ACIMA_DO_LIMITE": (
+        "A execução tem mais de 200 diferenças, o limite para exportar com as justificativas. Nenhum arquivo foi gerado."),
     # SPEC 06H: uma exportação contínua por vez na instalação.
     "EXPORTACAO_EM_ANDAMENTO": (
         "Outra exportação grande está sendo gerada nesta instalação. Aguarde alguns minutos e exporte novamente."),
