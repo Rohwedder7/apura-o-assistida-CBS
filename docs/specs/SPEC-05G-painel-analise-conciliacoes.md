@@ -6,7 +6,7 @@
 
 **Entrada.** [05C · Organizar a navegação e o contexto fiscal da aplicação](SPEC-05C-shell-e-navegacao.md) e [05D · Apresentar conciliações e relatórios com dados honestos](SPEC-05D-conciliacoes-e-relatorios.md).
 
-**Rastreabilidade.** RF-01, RF-06, RF-07, RF-10. Não cria cenário de aceite novo; AT-01 e AT-20 continuam pendentes.
+**Rastreabilidade.** RF-01, RF-06, RF-07, RF-10. Não cria cenário de aceite novo; AT-01 continua pendente e AT-20 foi implementado na 05B.
 
 **Pontos de partida no repositório.** apps/web/src/pages/reconciliations, apps/web/src/components/shell, apps/web/src/components/app-shell.tsx, apps/web/src/index.css, DESIGN.md.
 

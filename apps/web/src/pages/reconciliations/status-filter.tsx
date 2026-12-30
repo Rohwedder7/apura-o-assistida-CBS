@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 // Pressionado: em forced-colors o fundo some, então a borda de 3 px marca o estado (além do aria-pressed).
 const pressedChip = "border-tinta bg-tinta text-white forced-colors:border-[3px]";
 const chip = "inline-flex min-h-8 items-center gap-1.5 rounded-chip border px-2.5 text-[13px] font-medium cursor-pointer transition-colors pointer-coarse:min-h-11";
+export { chip, pressedChip };
 
 export function StatusFilter({ counts, total, value, onChange }: {
   counts: Record<Situacao, number>; total: number; value: Situacao | undefined; onChange(value: Situacao | undefined): void;

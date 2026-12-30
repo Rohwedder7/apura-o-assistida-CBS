@@ -1,7 +1,7 @@
 /** Rótulos de capacidades inacabadas. Texto exato exibido na interface; nada aqui simula backend. */
 export const PENDING = {
   motor: { title: "Motor de conciliação", text: "Demonstração com dados sintéticos fixos. O motor de conciliação real depende da SPEC 04A." },
-  exportacao: { title: "Exportação", text: "Em Execuções já é possível exportar uma execução em XLSX, só na demonstração. Exportar com filtros e com validade do arquivo: indisponível (SPEC 05B)." },
+  exportacao: { title: "Exportação", text: "Em Execuções já é possível exportar uma execução em XLSX, inteira ou só de uma situação, na demonstração. Validade do arquivo: indisponível (SPEC 05B)." },
   origem: { title: "Origem da linha", text: "Linha SAP, lote e tíquete da Receita: indisponíveis (SPEC 03B e 04A)." },
   tratativas: { title: "Tratativas", text: "Atribuir responsável e fechar o período: indisponível (SPEC 04D)." },
   importacaoSap: { title: "Importação SAP", text: "Em Importação SAP já é possível baixar o modelo, mandar o arquivo, conferir a prévia e gravar o lote. Gravar não concilia sozinho: a conciliação é criada em Execuções, só na demonstração e com débitos da Receita gravados para a raiz." },

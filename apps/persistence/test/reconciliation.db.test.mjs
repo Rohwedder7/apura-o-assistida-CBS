@@ -226,6 +226,63 @@ describe("leitura por keyset", () => {
   });
 });
 
+// SPEC 05B-2 · filtro por situação no banco (AT-17, AT-20).
+describe("filtro por status", () => {
+  /** Páginas de `limit` com o filtro: ordinais na ordem lida e o resumo, igual em todas elas. */
+  async function filtered(id, body, status, limit) {
+    const ordinals = [];
+    let resumo;
+    for (let after = 0; after !== null;) {
+      const response = await get(id, body, "/findings", `&status=${status}&afterOrdinal=${after}&limit=${limit}`);
+      assert.equal(response.statusCode, 200, response.body);
+      const page = response.json();
+      assert.ok(page.items.every((item) => item.status === status));
+      if (resumo) assert.deepEqual(page.resumo, resumo);
+      resumo = page.resumo;
+      ordinals.push(...page.items.map((item) => item.ordinal));
+      after = page.nextAfterOrdinal;
+    }
+    return { ordinals, resumo };
+  }
+
+  test("A–E: cada situação traz os próprios ordinais e somas; a união é a execução", async () => {
+    const body = vector();
+    const { id } = (await post(body)).json();
+    const expected = {
+      CONCILIADO: [[1, 5], "120.00", "120.00", "0.00"], DIVERGENTE: [[2], "80.00", "80.10", "0.10"],
+      SO_SAP: [[3], null, "35.00", "35.00"], SO_RECEITA: [[4], "50.00", null, "-50.00"], AMBIGUO: [[], null, null, null],
+    };
+    const all = [];
+    for (const [status, [ordinals, rfb, sap, efeitoPonte]] of Object.entries(expected)) {
+      const read = await filtered(id, body, status, 1);
+      assert.deepEqual(read, { ordinals, resumo: { status, grupos: ordinals.length, rfb, sap, efeitoPonte } });
+      all.push(...read.ordinals);
+    }
+    assert.deepEqual(all.sort(), [1, 2, 3, 4, 5]);
+  });
+
+  test("situações intercaladas em 1300 resultados: páginas de 500 e de 7 sem lacuna nem repetição", async () => {
+    const body = syntheticRun(1300);
+    const divergent = body.findings.filter((item) => item.ordinal % 3 === 0);
+    for (const item of divergent) Object.assign(item, { status: "DIVERGENTE", sap: "1.10", delta: "0.10", efeitoPonte: "0.10" });
+    Object.assign(body.contagens.porStatus, { CONCILIADO: 1300 - divergent.length, DIVERGENTE: divergent.length });
+    const { id } = (await post(body)).json();
+    for (const limit of [500, 7]) {
+      assert.deepEqual(await filtered(id, body, "DIVERGENTE", limit), {
+        ordinals: divergent.map((item) => item.ordinal),
+        resumo: { status: "DIVERGENTE", grupos: 433, rfb: "433.00", sap: "476.30", efeitoPonte: "43.30" },
+      });
+    }
+  });
+
+  test("outra raiz = 404, sem quantidade nem soma", async () => {
+    const { id } = (await post(vector())).json();
+    const response = await get(id, vector(), "/findings", "&status=DIVERGENTE");
+    assert.equal(response.statusCode, 404);
+    assert.ok(!response.body.includes("resumo"));
+  });
+});
+
 // SPEC 04A-2b.4 · lista dos runs de um escopo. O run é append-only: cada teste usa a própria raiz.
 describe("lista de runs do escopo", () => {
   const PA = "2027-01";

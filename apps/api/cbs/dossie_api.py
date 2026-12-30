@@ -1,9 +1,10 @@
-"""Exportação de uma execução em XLSX (SPEC 05B-1): GET /api/v1/conciliacoes/{run_id}/exportacao, download direto.
+"""Exportação de uma execução em XLSX (SPEC 05B-1 e 05B-2): GET /api/v1/conciliacoes/{run_id}/exportacao, download direto.
 
 - Só `demo`. Acesso pela política central (cbs.access): Leitura e Operação exportam; fora do escopo, 404 sem ler dado.
 - A planilha e a conferência estão em cbs.dossie. Leitura fora, conferência divergente ou auditoria não gravada = 503 sem arquivo.
-- Mais de MAX_RESSALVAS diferenças = 422: a persistência não devolve os aceites acima disso, e exportar parte esconderia
-  justificativa.
+- `situacao` leva só os resultados daquela situação. A execução é lida e conferida inteira do mesmo jeito.
+- Mais de MAX_RESSALVAS diferenças na execução = 422, mesmo com filtro: a persistência não devolve os aceites acima disso,
+  e exportar parte esconderia justificativa.
 - O autor é o usuário da sessão. O nome do arquivo não leva CNPJ nem chave, e a auditoria não leva o id da execução.
 """
 import logging
@@ -21,6 +22,7 @@ from cbs.conciliacao_runs import FindingOut
 from cbs.dossie import ConferenciaDivergente, Dossie, montar, quantidade_de_diferencas
 from cbs.envelope import correlation_of, error_response
 from cbs.fechamentos import MAX_RESSALVAS, SUPPORTED_ENVIRONMENT, revisao_da_execucao
+from cbs.motor_debitos import Status
 from cbs.observability import log_event
 from cbs.persistence import NotFound, Persistence, get_persistence
 from cbs.relatorios_exportacao import FORMATOS
@@ -48,6 +50,7 @@ async def _resultados(store: Persistence, run_id: UUID, environment: str, base_c
 async def exportar_execucao(
     request: Request, run_id: UUID, user: CurrentUser, store: Store,
     environment: Annotated[Environment, Query()], base_cnpj: BaseCnpjQuery,
+    situacao: Annotated[Status | None, Query()] = None,
 ):
     if environment != SUPPORTED_ENVIRONMENT:
         return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
@@ -61,13 +64,15 @@ async def exportar_execucao(
     revisao = await revisao_da_execucao(store, run_id, environment, base_cnpj, user)
     try:
         conteudo = await run_in_threadpool(montar, Dossie(
-            run=run, resultados=resultados, revisao=revisao, gerado_por=user.name, gerado_em=datetime.now(UTC)))
+            run=run, resultados=resultados, revisao=revisao, gerado_por=user.name, gerado_em=datetime.now(UTC),
+            situacao=situacao))
     except ConferenciaDivergente:
         log_event(logger, logging.WARNING, "execucao_exportacao", action="recusada", code="CONFERENCIA_DIVERGENTE")
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
     if not await access.auditar(request, store, user, "EXPORTACAO", base_cnpj, environment, formato="xlsx", obrigatoria=True):
         return error_response(request, 503, "SERVICE_UNAVAILABLE")
+    filtro = "" if situacao is None else "-" + situacao.lower().replace("_", "-")
     return Response(conteudo, media_type=FORMATOS["xlsx"][0], headers={
-        "Content-Disposition": f'attachment; filename="execucao-{run.pa}-{run.id[:8]}.xlsx"',
+        "Content-Disposition": f'attachment; filename="execucao-{run.pa}-{run.id[:8]}{filtro}.xlsx"',
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Correlation-Id": correlation_of(request),
     })

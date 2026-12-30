@@ -15,7 +15,7 @@ from cbs.conciliacao import comando_run
 from cbs.conciliacao_runs import FindingOut, RunOut
 from cbs.dossie import ConferenciaDivergente, Dossie, conferir, montar
 from cbs.fechamentos import FechamentoOut, Ressalva, RevisaoOut
-from cbs.motor_debitos import Entrada, executar
+from cbs.motor_debitos import Entrada, Status, executar
 
 AGORA = datetime(2027, 2, 12, 9, 30, tzinfo=UTC)
 RUN = "00000000-0000-4000-8000-0000000000e1"
@@ -203,3 +203,62 @@ def test_divergencia_impede_o_arquivo(estragar):
     conferir(dossie())
     with pytest.raises(ConferenciaDivergente):
         montar(estragar(dossie()))
+
+
+# ---- SPEC 05B-2 · arquivo filtrado por situação ----
+
+
+def filtrar(origem: Dossie, situacao: str) -> Dossie:
+    return replace(origem, situacao=Status(situacao))
+
+
+NOME_ARQUIVO = ("Resultados", "Itens da Receita", "Itens do SAP", "Receita", "SAP", "Efeito na ponte")
+
+
+@pytest.mark.parametrize(("situacao", "rotulo", "ordinais", "arquivo"), [
+    ("CONCILIADO", "Conciliado", [1, 5], (2, 2, 3, 120, 120, 0)),
+    ("DIVERGENTE", "Divergente", [2], (1, 1, 1, 80, 80.10, 0.10)),
+    ("SO_SAP", "Só SAP", [3], (1, 0, 1, NAO, 35, 35)),
+    ("SO_RECEITA", "Só Receita", [4], (1, 1, 0, 50, NAO, -50)),
+    ("AMBIGUO", "Ambíguo", [], (0, 0, 0, "Não somado", "Não somado", "Não somado")),
+])
+def test_at20_arquivo_filtrado_tem_so_a_situacao_e_separa_os_totais(situacao, rotulo, ordinais, arquivo):
+    livro = abrir(filtrar(dossie(), situacao))
+    assert [linha["Ordinal"].value for linha in linhas(livro, "Resultados")] == ordinais
+    assert {linha["Situação"].value for linha in linhas(livro, "Resultados")} <= {rotulo}
+    assert {linha["Ordinal"].value for linha in linhas(livro, "Itens")} == set(ordinais)
+    ctx = contexto(livro)
+    assert ctx["Filtros"] == f"Situação: {rotulo}"
+    assert tuple(ctx[f"Neste arquivo · {nome}"] for nome in NOME_ARQUIVO) == arquivo
+    # Os totais da execução continuam, com outro nome: nenhum rótulo sem dono.
+    assert (ctx["Execução inteira · Resultados"], ctx["Execução inteira · Total SAP comparável"],
+            ctx["Execução inteira · Total Receita comparável"], ctx["Execução inteira · Diferença (SAP − Receita)"]) == (
+        5, 235.10, 250, -14.90)
+    assert not {"Resultados", "Total SAP comparável", "Itens do SAP"} & set(ctx)
+
+
+def test_situacao_fora_da_ponte_no_arquivo_tem_valor_na_linha_e_nao_na_soma():
+    entrada = fx.entrada()
+    entrada["sap"].append(fx.item("A", "sap-A-1", "60.00"))
+    livro = abrir(filtrar(dossie(entrada), "AMBIGUO"))
+    [a] = linhas(livro, "Resultados")
+    ctx = contexto(livro)
+    assert (a["Receita"].value, ctx["Neste arquivo · Resultados"], ctx["Neste arquivo · Receita"]) == (100, 1, "Não somado")
+
+
+def test_at17_arquivo_filtrado_mantem_chave_texto_negativo_numerico_e_sem_formula():
+    """AT-17: filtrar e exportar chave longa, comentário iniciado por sinal de fórmula e valor negativo."""
+    livro = abrir(filtrar(dossie(ressalvas=[ressalva(4, justificativa="=1+1")]), "SO_RECEITA"))
+    [d] = linhas(livro, "Resultados")
+    assert (d["Chave"].data_type, d["Chave"].value, len(d["Chave"].value)) == ("s", fx.KEYS["D"], 44)
+    assert (d["Efeito na ponte"].data_type, d["Efeito na ponte"].value) == ("n", -50)
+    assert (d["Justificativa"].data_type, d["Justificativa"].value) == ("s", "'=1+1")
+    efeito = next(linha["Valor"] for linha in linhas(livro, "Contexto") if linha["Campo"].value == "Neste arquivo · Efeito na ponte")
+    assert (efeito.data_type, efeito.value) == ("n", -50)
+
+
+def test_at20_divergencia_fora_do_filtro_tambem_impede_o_arquivo():
+    """A execução inteira é conferida: o estrago está em B, e o arquivo pedido é só de D."""
+    abrir(filtrar(dossie(), "SO_RECEITA"))
+    with pytest.raises(ConferenciaDivergente):
+        montar(filtrar(trocar(dossie(), 2, sap="80.11"), "SO_RECEITA"))

@@ -1,9 +1,11 @@
-"""Planilha de uma execução da conciliação (SPEC 05B-1). Módulo puro: sem rede, banco ou relógio.
+"""Planilha de uma execução da conciliação (SPEC 05B-1 e 05B-2). Módulo puro: sem rede, banco ou relógio.
 
 - Abas "Resultados" (uma linha por documento e métrica), "Itens" (a composição de cada um) e "Contexto" (o que identifica a
   execução, a cobertura, a ponte e o fechamento).
 - `montar` confere antes de escrever: linhas, situações e somas comparáveis precisam ser as da execução. A soma segue a ponte
   (só os status elegíveis): resultado ambíguo pode ter valor de um lado e fica fora dela.
+- Com `situacao`, a execução inteira é conferida antes e só então filtrada: o arquivo traz os resultados daquela situação, com
+  os itens e aceites deles, e o Contexto separa os totais do arquivo dos totais da execução. Situação fora da ponte: "Não somado".
 - Dinheiro é célula numérica com duas casas, gravada com os dígitos do valor decimal, sem passar por float. Acima de 15 dígitos
   o Excel arredondaria: vai como texto. Chave e identificadores são texto. Ausente é "Não informado", nunca 0.
 - Só aparece o aceite válido, que vem pronto em `RevisaoOut.ressalvas` (na execução fechada, a revisão congelada). Análise e
@@ -70,6 +72,10 @@ class Dossie:
     revisao: RevisaoOut
     gerado_por: str
     gerado_em: datetime
+    situacao: Status | None = None
+
+    def filtrados(self) -> list[FindingOut]:
+        return [item for item in self.resultados if self.situacao in (None, item.status)]
 
 
 def quantidade_de_diferencas(run: RunOut) -> int:
@@ -123,8 +129,47 @@ def _sim(valor: bool) -> str:
     return "Sim" if valor else "Não"
 
 
+def _somado(situacao: Status, valores: list[str | None]) -> Valor:
+    """Soma do filtro como na tela: fora da ponte não se soma; sem nenhum valor é ausência, e não zero."""
+    if situacao not in ELEGIVEIS:
+        return "Não somado"
+    return Dinheiro(_soma(valores)) if any(valor is not None for valor in valores) else None
+
+
+def _totais_do_arquivo(situacao: Status, itens: list[FindingOut]) -> list[list[Valor]]:
+    return [["Neste arquivo · " + campo, valor] for campo, valor in (
+        ("Resultados", len(itens)),
+        ("Itens da Receita", sum(len(item.composicao.rfb) for item in itens)),
+        ("Itens do SAP", sum(len(item.composicao.sap) for item in itens)),
+        ("Receita", _somado(situacao, [item.rfb for item in itens])),
+        ("SAP", _somado(situacao, [item.sap for item in itens])),
+        ("Efeito na ponte", _somado(situacao, [item.efeitoPonte for item in itens])))]
+
+
+def _totais_da_execucao(run: RunOut) -> list[list[Valor]]:
+    ponte = run.ponte
+    return [
+        ["Resultados", run.findingCount],
+        *(["Resultados · " + rotulo, run.contagens.porStatus.get(status, 0)] for status, rotulo in STATUS_ROTULO.items()),
+        ["Itens da Receita", run.rfbItems], ["Itens do SAP", run.sapItems],
+        ["Total SAP comparável", _dinheiro(ponte.totalSap)], ["Total Receita comparável", _dinheiro(ponte.totalRfb)],
+        ["Diferença (SAP − Receita)", _dinheiro(ponte.diferencaTotais)], ["Diferenças dos pares", _dinheiro(ponte.somaDeltasPares)],
+        ["Só no SAP", _dinheiro(ponte.somaSoSap)], ["Só na Receita", _dinheiro(ponte.somaSoReceita)],
+        ["Ponte fecha", _sim(ponte.fecha)],
+    ]
+
+
+def _filtro_e_totais(dossie: Dossie) -> list[list[Valor]]:
+    execucao = _totais_da_execucao(dossie.run)
+    if dossie.situacao is None:
+        return [["Filtros", "Nenhum"], *execucao]
+    return [["Filtros", "Situação: " + STATUS_ROTULO[dossie.situacao]],
+            *_totais_do_arquivo(dossie.situacao, dossie.filtrados()),
+            *([f"Execução inteira · {campo}", valor] for campo, valor in execucao)]
+
+
 def _contexto(dossie: Dossie) -> list[list[Valor]]:
-    run, revisao, ponte, fechamento = dossie.run, dossie.revisao, dossie.run.ponte, dossie.revisao.fechamento
+    run, revisao, fechamento = dossie.run, dossie.revisao, dossie.revisao.fechamento
     return [
         ["Ambiente", AMBIENTE_ROTULO[run.environment]], ["Matriz (raiz do CNPJ)", run.baseCnpj], ["Período de apuração", run.pa],
         ["Corte", iso_z(run.corte)], ["Execução", run.id], ["Registrada em", iso_z(run.createdAt)],
@@ -133,14 +178,7 @@ def _contexto(dossie: Dossie) -> list[list[Valor]]:
         ["Layout", run.layout], ["Regra", run.regraVersao], ["Tolerância", _dinheiro(run.tolerancia)],
         ["Agregação", "; ".join(f"{metrica}: {regra}" for metrica, regra in run.agregacao.items()) or "Nenhuma"],
         ["Hash do resultado", run.resultHash], ["Hash da entrada", run.inputSha256], ["Chave da execução", run.runKeySha256],
-        ["Filtros", "Nenhum"],
-        ["Resultados", run.findingCount],
-        *(["Resultados · " + rotulo, run.contagens.porStatus.get(status, 0)] for status, rotulo in STATUS_ROTULO.items()),
-        ["Itens da Receita", run.rfbItems], ["Itens do SAP", run.sapItems],
-        ["Total SAP comparável", _dinheiro(ponte.totalSap)], ["Total Receita comparável", _dinheiro(ponte.totalRfb)],
-        ["Diferença (SAP − Receita)", _dinheiro(ponte.diferencaTotais)], ["Diferenças dos pares", _dinheiro(ponte.somaDeltasPares)],
-        ["Só no SAP", _dinheiro(ponte.somaSoSap)], ["Só na Receita", _dinheiro(ponte.somaSoReceita)],
-        ["Ponte fecha", _sim(ponte.fecha)],
+        *_filtro_e_totais(dossie),
         ["Situação do fechamento", SITUACAO_ROTULO[revisao.situacao]],
         ["Motivo do fechamento", fechamento and fechamento.motivo], ["Fechada por", fechamento and fechamento.autorNome],
         ["Fechada em", fechamento and iso_z(fechamento.fechadoEm)],
@@ -175,10 +213,11 @@ def _aba(livro: Workbook, nome: str, cabecalho: Iterable[str], linhas: Iterable[
 def montar(dossie: Dossie) -> bytes:
     """Arquivo inteiro, ou `ConferenciaDivergente`."""
     conferir(dossie)
+    resultados = dossie.filtrados()
     aceites = {str(ressalva.resultadoId): ressalva for ressalva in dossie.revisao.ressalvas}
     livro = Workbook(write_only=True)
-    _aba(livro, "Resultados", COLUNAS_RESULTADOS, (_linha(item, aceites.get(item.id)) for item in dossie.resultados))
-    _aba(livro, "Itens", COLUNAS_ITENS, _itens(dossie.resultados))
+    _aba(livro, "Resultados", COLUNAS_RESULTADOS, (_linha(item, aceites.get(item.id)) for item in resultados))
+    _aba(livro, "Itens", COLUNAS_ITENS, _itens(resultados))
     _aba(livro, "Contexto", ("Campo", "Valor"), _contexto(dossie))
     saida = io.BytesIO()
     livro.save(saida)

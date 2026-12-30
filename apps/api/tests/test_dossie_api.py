@@ -8,13 +8,14 @@ import io
 import json
 import logging
 import uuid
+from decimal import Decimal
 
 import fixtures_motor as fx
 import openpyxl
 import pytest
 import test_fechamentos_api as base
 from test_auth_companies import Client
-from test_conciliacao_rotas import assert_error
+from test_conciliacao_rotas import assert_error, results
 
 from cbs.persistence import NotFound, PersistenceError
 
@@ -249,3 +250,138 @@ def test_execucao_achada_sem_o_resto_e_indisponibilidade(client, store, pessoa, 
 
     monkeypatch.setattr(store, "get_fechamento", sumiu)
     sem_arquivo(exportar(ana, run_id), 503, "SERVICE_UNAVAILABLE")
+
+
+# ---- SPEC 05B-2 · o mesmo filtro da tela no arquivo (AT-17, AT-20) ----
+
+
+def test_at20_exportar_divergente_traz_so_b_com_itens_aceite_e_somas_da_tela(client, store, pessoa):
+    """Regressão principal: localizar B pela situação, justificar, aceitar por outra pessoa e exportar só B."""
+    ana, bruno = pessoa("Ana"), pessoa("Bruno")
+    run_id = base.executar(ana)
+    tela = results(ana, run_id, situacao="DIVERGENTE").json()
+    [b] = tela["itens"]
+    assert b["identidade"]["chave"] == fx.KEYS["B"]
+    base.aceitar(ana, bruno, b)
+    resposta = exportar(ana, run_id, situacao="DIVERGENTE")
+    livro = abrir(resposta)
+    [linha] = linhas(livro, "Resultados")
+    assert (linha["Ordinal"], linha["Situação"], linha["Chave"], linha["Receita"], linha["SAP"], linha["Efeito na ponte"],
+            linha["Tratativa"], linha["Justificativa"], linha["Aceita por"]) == (
+        2, "Divergente", fx.KEYS["B"], 80, 80.10, 0.10, "Aceita", "Arredondamento do emissor", "Bruno")
+    assert [(item["Ordinal"], item["Item"]) for item in linhas(livro, "Itens")] == [(2, "rfb-B-1"), (2, "sap-B-1")]
+    ctx = contexto(livro)
+    assert ctx["Filtros"] == "Situação: Divergente"
+    somas = tela["filtro"]["somas"]
+    assert [ctx[f"Neste arquivo · {nome}"] for nome in ("Resultados", "Receita", "SAP", "Efeito na ponte")] == [
+        tela["filtro"]["grupos"], *(float(somas[lado]) for lado in ("receita", "sap", "efeitoPonte"))]
+    assert resposta.headers["content-disposition"] == (
+        f'attachment; filename="execucao-2027-01-{run_id[:8]}-divergente.xlsx"')
+    assert len(exportacoes(store)) == 1
+
+
+def _cinco_divergentes() -> dict:
+    """A, B, D, E e um documento anterior a A divergem; C é só SAP e o último concilia. De dois em dois, B abre a 2ª página."""
+    entrada = fx.entrada()
+    antes, depois = fx.chave(0), fx.chave(9)
+    trocas = {"rfb-A-1": "101.00", "rfb-E-1": "21.00"}
+    rfb = [{**item, "valor": trocas.get(item["itemId"], item["valor"])} for item in entrada["rfb"]]
+    return {
+        "rfb": [*rfb, {**fx.item("A", "rfb-0", "10.00"), "chave": antes}, {**fx.item("A", "rfb-9", "5.00"), "chave": depois}],
+        "sap": [*entrada["sap"], fx.item("D", "sap-D-1", "49.00"), {**fx.item("A", "sap-0", "9.00"), "chave": antes},
+                {**fx.item("A", "sap-9", "5.00"), "chave": depois}]}
+
+
+def test_at20_do_indicador_ao_registro_da_causa_e_de_volta_a_mesma_pagina(client, store, pessoa):
+    """AT-20: contagem, 2ª página do filtro, item SAP de B, causa e retorno; contagem, tabela e dossiê concordam."""
+    ana, bruno = pessoa("Ana"), pessoa("Bruno")
+    run_id = base.executar(ana, **_cinco_divergentes())
+    badge = results(ana, run_id).json()["contagens"]["porStatus"]["DIVERGENTE"]
+    assert badge == 5
+    filtro = {"situacao": "DIVERGENTE", "limit": 2}
+    primeira = results(ana, run_id, **filtro).json()
+    cursor = primeira["proximoCursor"]
+    segunda = results(ana, run_id, **filtro, cursor=cursor).json()
+    terceira = results(ana, run_id, **filtro, cursor=segunda["proximoCursor"]).json()
+    assert terceira["proximoCursor"] is None
+    tabela = [item for pagina in (primeira, segunda, terceira) for item in pagina["itens"]]
+    assert len({item["id"] for item in tabela}) == len(tabela) == badge == segunda["filtro"]["grupos"]
+    assert [item["identidade"]["chave"] for item in segunda["itens"]] == [fx.KEYS["B"], fx.KEYS["D"]]
+
+    b = segunda["itens"][0]
+    url = f"/api/v1/resultados/{b['id']}"
+    detalhe = ana.call("GET", url, params=base.ESCOPO).json()
+    assert detalhe["linhasSap"] == [{"itemId": "sap-B-1", "valor": "80.10"}] == b["composicao"]["sap"]
+    valores = {"rfb": "80.00", "sap": "80.10", "delta": "0.10"}
+    for lido in (b, detalhe):
+        assert lido["status"] == "DIVERGENTE" and valores.items() <= lido.items()
+
+    causa = "Arredondamento do emissor na nota sintética"
+    base.registrar(ana, b["id"], "PROPOSTA", causa, "Chamado 1")
+    [evento] = ana.call("GET", f"{url}/caso", params=base.ESCOPO).json()["eventos"]
+    assert evento["motivo"] == causa and valores.items() <= evento.items()
+    # Voltar relê o mesmo filtro e cursor: a página inteira é a mesma, e o detalhe calculado também.
+    assert results(ana, run_id, **filtro, cursor=cursor).json() == segunda
+    assert ana.call("GET", url, params=base.ESCOPO).json() == detalhe
+
+    # A causa entra no dossiê depois do aceite por outra pessoa; o aceite também não muda a página.
+    base.registrar(bruno, b["id"], "ACEITE", "Conferido")
+    assert results(ana, run_id, **filtro, cursor=cursor).json() == segunda
+    livro = abrir(exportar(ana, run_id, situacao="DIVERGENTE"))
+    dossie = linhas(livro, "Resultados")
+    assert [linha["Ordinal"] for linha in dossie] == [item["ordinal"] for item in tabela]
+    assert contexto(livro)["Neste arquivo · Resultados"] == badge
+    for linha, item in zip(dossie, tabela, strict=True):
+        assert (linha["Situação"], linha["Chave"]) == ("Divergente", item["identidade"]["chave"])
+        assert [Decimal(str(linha[coluna])) for coluna in ("Receita", "SAP", "SAP − Receita")] == [
+            Decimal(item[campo]) for campo in ("rfb", "sap", "delta")]
+        assert linha["Justificativa"] == (causa if item["id"] == b["id"] else NAO)
+    assert [item["Item"] for item in linhas(livro, "Itens") if item["Ordinal"] == b["ordinal"]] == ["rfb-B-1", "sap-B-1"]
+
+
+@pytest.mark.parametrize("situacao", ["CONCILIADO", "DIVERGENTE", "SO_SAP", "SO_RECEITA"])
+def test_at17_leitura_filtra_e_exporta_as_mesmas_linhas(client, store, pessoa, situacao):
+    run_id = base.executar(client)
+    leitora = pessoa("Leitora", "LEITURA")
+    tela = results(leitora, run_id, situacao=situacao, limit=500).json()
+    arquivo = linhas(abrir(exportar(leitora, run_id, situacao=situacao)), "Resultados")
+    assert [linha["Ordinal"] for linha in arquivo] == [item["ordinal"] for item in tela["itens"]] != []
+
+
+def test_filtro_recusado_nao_gera_arquivo_nem_registro(client, store, pessoa):
+    ana = pessoa("Ana")
+    run_id = base.executar(ana)
+    store.vinculos[ana.call("GET", "/api/auth/me").json()["id"]]["00999999"] = "OPERACAO"
+    sem_arquivo(exportar(ana, run_id, situacao="OUTRA"), 422, "INVALID")
+    sem_arquivo(exportar(ana, run_id, situacao="DIVERGENTE", baseCnpj="00999999"), 404, "CONCILIACAO_NAO_ENCONTRADA")
+    assert exportacoes(store) == []
+
+
+def test_filtro_sem_vinculo_com_a_raiz_e_404(client, store, pessoa):
+    """Raiz fora da sintética aberta: sem vínculo, nem a tela nem o arquivo respondem."""
+    ana = pessoa("Ana")
+    run_id = base.executar(ana)
+    fora = {"situacao": "DIVERGENTE", "baseCnpj": "00999999"}
+    for resposta in (results(ana, run_id, **fora), exportar(ana, run_id, **fora)):
+        assert resposta.status_code == 404 and fx.KEYS["B"] not in resposta.text
+        assert "content-disposition" not in resposta.headers
+    assert exportacoes(store) == []
+
+
+def test_mais_de_200_diferencas_recusa_mesmo_filtrada(client, store, pessoa):
+    """D4: o limite é da execução, e não das linhas do filtro (aqui, um conciliado)."""
+    ana = pessoa("Ana")
+    rfb = [{**fx.item("D", f"rfb-{n}", "1.00"), "chave": f"{n:044d}"} for n in range(1, 202)]
+    run_id = base.executar(ana, rfb=[*rfb, fx.item("A", "rfb-A-1", "5.00")], sap=[fx.item("A", "sap-A-1", "5.00")])
+    sem_arquivo(exportar(ana, run_id, situacao="CONCILIADO"), 422, "EXPORTACAO_JUSTIFICATIVAS_ACIMA_DO_LIMITE")
+    assert exportacoes(store) == []
+
+
+@pytest.mark.parametrize("estragar", [_linha_a_menos, _soma_diferente])
+def test_at20_execucao_adulterada_e_503_mesmo_filtrada(client, store, pessoa, estragar):
+    """O estrago (B ou E) está fora da situação pedida."""
+    ana = pessoa("Ana")
+    run_id = base.executar(ana)
+    estragar(store, run_id)
+    sem_arquivo(exportar(ana, run_id, situacao="SO_SAP"), 503, "SERVICE_UNAVAILABLE")
+    assert exportacoes(store) == []

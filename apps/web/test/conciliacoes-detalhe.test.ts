@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import {
   buildRunSearch, classifyDetailError, closeDetailSearch, detailFocusPlan, detailPath, fetchDetail, openDetailSearch,
-  parseResultadoParam, parseRunSearch, toDetailView, type ResultadoDetalhe,
+  type PaginasAnteriores, parseResultadoParam, parseRunSearch, pilhaDaLista, toDetailView, type ResultadoDetalhe,
 } from "../src/lib/conciliacoes.ts";
 import { ApiError } from "../src/lib/api.ts";
-import { DEFAULT_RUN_SCOPE } from "../src/lib/url-state.ts";
+import { DEFAULT_RUN_SCOPE, parseRunScope, runScopeKey } from "../src/lib/url-state.ts";
 import { formatMoney, formatSignedMoney } from "../src/lib/money.ts";
 
 const original = globalThis.fetch;
@@ -124,4 +124,67 @@ test("foco: abrir vai ao título; fechar devolve ao botão Detalhe da mesma linh
   const other = "00000000-0000-4000-8000-0000000000b3";
   assert.deepEqual(detailFocusPlan(RES, other, true), { kind: "heading" });
   assert.deepEqual(detailFocusPlan(undefined, undefined, true), { kind: "none" });
+});
+
+test("AT-20: na 2ª página do filtro, abrir e fechar o detalhe conserva filtro, cursor e páginas anteriores e devolve o foco à linha", () => {
+  const escopo = { ...DEFAULT_RUN_SCOPE, pa: "2027-02" };
+  const pilha = (back: PaginasAnteriores, search: string) => {
+    const { run, cursor, situacao } = parseRunSearch(search);
+    return pilhaDaLista(back, run, runScopeKey(parseRunScope(search)), situacao, cursor);
+  };
+  const lista = buildRunSearch({ run: RUN, situacao: "DIVERGENTE", cursor: CURSOR, scope: escopo });
+  // Avançar da 1ª página (sem cursor) guarda essa página e a atual.
+  const back: PaginasAnteriores = { run: RUN, scope: runScopeKey(escopo), situacao: "DIVERGENTE", stack: [undefined, CURSOR] };
+  const aberto = openDetailSearch(lista, RES);
+  const fechado = closeDetailSearch(aberto);
+  assert.deepEqual(parseResultadoParam(aberto), { kind: "ok", id: RES });
+  assert.equal(fechado, lista);
+  for (const search of [lista, aberto, fechado]) {
+    assert.deepEqual(parseRunSearch(search), { run: RUN, situacao: "DIVERGENTE", cursor: CURSOR });
+    assert.deepEqual(pilha(back, search), [undefined], "Anterior continua levando à 1ª página");
+  }
+  assert.deepEqual(detailFocusPlan(undefined, RES, true), { kind: "heading" });
+  assert.deepEqual(detailFocusPlan(RES, undefined, true), { kind: "trigger", id: RES });
+  // Em outra execução, escopo ou filtro a pilha não vale: os cursores são de outra lista.
+  for (const outra of [
+    buildRunSearch({ run: RES, situacao: "DIVERGENTE", cursor: CURSOR, scope: escopo }),
+    buildRunSearch({ run: RUN, situacao: "DIVERGENTE", cursor: CURSOR }),
+    buildRunSearch({ run: RUN, situacao: "SO_SAP", cursor: CURSOR, scope: escopo }),
+    buildRunSearch({ run: RUN, cursor: CURSOR, scope: escopo }),
+  ]) assert.deepEqual(pilha(back, outra), []);
+});
+
+test("AT-20: Voltar e Avançar do navegador mudam só o cursor; a página anterior acompanha a página exibida", () => {
+  const scope = runScopeKey(DEFAULT_RUN_SCOPE);
+  let back: PaginasAnteriores = { stack: [] };
+  const anteriores = (cursor?: string) => pilhaDaLista(back, RUN, scope, "DIVERGENTE", cursor);
+  // Mesma gravação de `go` em index.tsx: as páginas anteriores e a de destino. O navegador não passa por aqui.
+  const ir = (destino: string | undefined, pilha: (string | undefined)[]) => {
+    back = { run: RUN, scope, situacao: "DIVERGENTE", stack: [...pilha, destino] };
+  };
+  const proxima = (atual: string | undefined, destino: string) => ir(destino, [...anteriores(atual), atual]);
+  const anterior = (atual: string) => ir(anteriores(atual).at(-1), anteriores(atual).slice(0, -1));
+
+  assert.deepEqual(anteriores(undefined), []);
+  proxima(undefined, "p2");
+  assert.deepEqual(anteriores("p2"), [undefined]);
+  assert.deepEqual(anteriores(undefined), [], "Voltar à 1ª página desativa Anterior");
+  proxima("p2", "p3");
+  assert.deepEqual(anteriores("p3"), [undefined, "p2"]);
+  assert.deepEqual(anteriores("p2"), [undefined], "Voltar uma vez");
+  assert.deepEqual(anteriores(undefined), [], "Voltar duas vezes");
+  assert.deepEqual([anteriores("p2"), anteriores("p3")], [[undefined], [undefined, "p2"]], "Avançar");
+  // Voltar duas vezes e usar Próxima não repete a 1ª página na pilha.
+  proxima(undefined, "p2");
+  assert.deepEqual(anteriores("p2"), [undefined]);
+  // Anterior depois de Voltar (da 3ª para a 2ª) leva à 1ª.
+  proxima("p2", "p3");
+  anterior("p2");
+  assert.deepEqual(anteriores(undefined), []);
+  // Botão Anterior (3ª para 2ª) e Voltar à 3ª: fora do percurso guardado, vale Primeira página, nunca um salto errado.
+  proxima(undefined, "p2");
+  proxima("p2", "p3");
+  anterior("p3");
+  assert.deepEqual(anteriores("p2"), [undefined]);
+  assert.deepEqual(anteriores("p3"), []);
 });

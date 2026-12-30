@@ -21,6 +21,9 @@ e grava run + resultados numa transação (lock 727007 + UNIQUE), sem recalcular
   linha SAP persistida a apontar). Id inexistente e outro escopo recebem o mesmo 404 RESULTADO_NAO_ENCONTRADO.
 - SPEC 04A-2b.4: GET /api/v1/conciliacoes lista os runs de ambiente + raiz + PA, do mais recente para o mais antigo, só
   com o resumo (sem hashes). O cursor opaco {v, e, b, p, a} só vale no escopo em que foi emitido.
+- SPEC 05B-2: `situacao` em GET .../resultados filtra no servidor e preenche `filtro` com a quantidade e as somas da
+  situação no run inteiro. Situação fora da ponte tem só a quantidade. O cursor filtrado leva `s` e só vale no próprio
+  filtro. O que a persistência devolve é conferido com o run; se não confere, 503.
 - O motor e o hash canônico rodam no threadpool para não bloquear o loop com até 10000 grupos.
 """
 import base64
@@ -29,6 +32,7 @@ import hashlib
 import json
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -49,6 +53,7 @@ from cbs.conciliacao_runs import (
     EvidenceKind,
     FindingDetailOut,
     FindingOut,
+    FindingPage,
     RunOut,
     RunSummaryOut,
 )
@@ -57,6 +62,8 @@ from cbs.envelope import correlation_of, error_response
 from cbs.jobs import CanonicalError, canonical_json
 from cbs.motor_debitos import (
     CHAVE_44,
+    ELEGIVEIS,
+    ZERO,
     Composicao,
     Contagens,
     Entrada,
@@ -200,19 +207,20 @@ def _abrir_cursor(text: str, chaves: frozenset[str]) -> dict[str, Any]:
     return data
 
 
-def encode_cursor(run: RunOut, ordinal: int) -> str:
-    return _fechar_cursor({"v": 1, "r": run.id, "o": ordinal, "h": run.resultHash[:16]})
+def encode_cursor(run: RunOut, ordinal: int, situacao: Status | None = None) -> str:
+    filtro = {} if situacao is None else {"s": situacao.value}
+    return _fechar_cursor({"v": 1, "r": run.id, "o": ordinal, "h": run.resultHash[:16], **filtro})
 
 
-def decode_cursor(text: str, run: RunOut) -> int:
-    """Ordinal após o qual a página começa. Só aceita o texto exato que encode_cursor produziria para este run."""
-    data = _abrir_cursor(text, CURSOR_KEYS)
+def decode_cursor(text: str, run: RunOut, situacao: Status | None = None) -> int:
+    """Ordinal após o qual a página começa. Só aceita o texto exato que encode_cursor produziria para este run e filtro."""
+    data = _abrir_cursor(text, CURSOR_KEYS if situacao is None else CURSOR_KEYS | {"s"})
     ordinal = data["o"]
     if (type(ordinal) is not int or not 1 <= ordinal < run.findingCount or type(data["v"]) is not int
             or data["v"] != 1 or data["r"] != run.id or data["h"] != run.resultHash[:16]):
         raise CursorInvalido
     try:
-        canonical = encode_cursor(run, ordinal)
+        canonical = encode_cursor(run, ordinal, situacao)
     except CanonicalError:
         raise CursorInvalido from None
     if canonical != text:
@@ -319,9 +327,24 @@ class ResultadoDetalhe(BaseModel):
     rastreabilidade: Literal["ITEM_ID_INJETADO", "PONTEIRO_PERSISTIDO"]
 
 
+class SomasFiltro(BaseModel):
+    """Null = nenhum valor daquele lado ou situação fora da ponte, que não se soma. Nunca "0.00" por ausência."""
+
+    receita: str | None = None
+    sap: str | None = None
+    efeitoPonte: str | None = None
+
+
+class FiltroResultados(BaseModel):
+    situacao: Status
+    grupos: int
+    somas: SomasFiltro
+
+
 class PaginaResultados(ExecucaoResumo):
     itens: list[ResultadoItem]
     proximoCursor: str | None
+    filtro: FiltroResultados | None
 
 
 class ExecucaoListada(BaseModel):
@@ -371,6 +394,21 @@ def resultado_item(item: FindingOut) -> ResultadoItem:
     return ResultadoItem(id=item.id, ordinal=item.ordinal, identidade=identidade, status=item.status, motivo=item.motivo,
                          ladoObservado=item.ladoObservado, rfb=item.rfb, sap=item.sap, delta=item.delta,
                          efeitoPonte=item.efeitoPonte, composicao=item.composicao)
+
+
+def filtro_conferido(run: RunOut, situacao: Status, page: FindingPage) -> FiltroResultados:
+    """Quantidade e somas da situação, só se a leitura confere com o run. Fora da ponte, os valores não são somados."""
+    lido = page.resumo
+    if (lido is None or (lido.status, lido.grupos) != (situacao, run.contagens.porStatus.get(situacao, 0))
+            or any(item.status != situacao for item in page.items)):
+        raise PersistenceError("Leitura filtrada não confere com a execução")
+    somas = SomasFiltro()
+    if situacao in ELEGIVEIS:
+        receita, sap, efeito = (ZERO if valor is None else Decimal(valor) for valor in (lido.rfb, lido.sap, lido.efeitoPonte))
+        if efeito != sap - receita:
+            raise PersistenceError("Somas do filtro não fecham com a ponte")
+        somas = SomasFiltro(receita=lido.rfb, sap=lido.sap, efeitoPonte=lido.efeitoPonte)
+    return FiltroResultados(situacao=situacao, grupos=lido.grupos, somas=somas)
 
 
 def _calcular(body: ConciliacaoIn, correlation: str | None) -> dict[str, Any]:
@@ -454,6 +492,7 @@ async def resultados(
     request: Request, run_id: UUID, _user: CurrentUser, store: Store,
     environment: Annotated[Environment, Query()], base_cnpj: BaseCnpjQuery,
     limit: Annotated[int, Query(ge=1, le=500)] = 100, cursor: Annotated[str | None, Query()] = None,
+    situacao: Annotated[Status | None, Query()] = None,
 ):
     if environment != SUPPORTED_ENVIRONMENT:
         return error_response(request, 422, "AMBIENTE_NAO_SUPORTADO")
@@ -463,17 +502,18 @@ async def resultados(
     except NotFound:
         return error_response(request, 404, "CONCILIACAO_NAO_ENCONTRADA")
     try:
-        after = 0 if cursor is None else decode_cursor(cursor, run)
+        after = 0 if cursor is None else decode_cursor(cursor, run, situacao)
     except CursorInvalido:
         return error_response(request, 400, "CURSOR_INVALID")
     try:
         page = await store.list_reconciliation_findings(run_id, environment, base_cnpj, after_ordinal=after,
-                                                        limit=limit)
+                                                        limit=limit, status=situacao)
     except NotFound:
         return error_response(request, 404, "CONCILIACAO_NAO_ENCONTRADA")
-    following = None if page.nextAfterOrdinal is None else encode_cursor(run, page.nextAfterOrdinal)
+    filtro = None if situacao is None else filtro_conferido(run, situacao, page)
+    following = None if page.nextAfterOrdinal is None else encode_cursor(run, page.nextAfterOrdinal, situacao)
     return PaginaResultados(**resumo(run), itens=[resultado_item(item) for item in page.items],
-                            proximoCursor=following)
+                            proximoCursor=following, filtro=filtro)
 
 
 def _linhas(item: FindingDetailOut) -> dict[str, Any]:

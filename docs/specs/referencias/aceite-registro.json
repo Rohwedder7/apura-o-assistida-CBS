@@ -208,8 +208,15 @@
         "RF-10",
         "RF-16"
       ],
-      "status": "pendente",
-      "teste": null
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_dossie.py",
+        "apps/api/tests/test_dossie_api.py",
+        "apps/api/tests/test_conciliacao_rotas.py",
+        "apps/web/test/filtro-situacao.test.ts",
+        "apps/web/test/dossie-05b.test.ts",
+        "apps/persistence/test/reconciliation.db.test.mjs"
+      ]
     },
     {
       "id": "AT-18",
@@ -240,8 +247,15 @@
         "RF-10",
         "RF-11"
       ],
-      "status": "pendente",
-      "teste": null
+      "status": "implementado",
+      "teste": [
+        "apps/api/tests/test_dossie_api.py",
+        "apps/api/tests/test_conciliacao_rotas.py",
+        "apps/web/test/conciliacoes-detalhe.test.ts",
+        "apps/web/test/filtro-situacao.test.ts",
+        "apps/web/test/dossie-05b.test.ts",
+        "apps/persistence/test/reconciliation.db.test.mjs"
+      ]
     },
     {
       "id": "AT-21",

@@ -535,9 +535,13 @@ class Persistence:
 
     async def list_reconciliation_findings(
         self, run_id: str | UUID, environment: str, base_cnpj: str, after_ordinal: int = 0, limit: int = 100,
+        status: str | None = None,
     ) -> FindingPage:
-        """Keyset por ordinal (sem OFFSET). O cursor público opaco é montado em cbs.conciliacao."""
+        """Keyset por ordinal (sem OFFSET). O cursor público opaco é montado em cbs.conciliacao. Com `status` (SPEC 05B-2), só
+        os resultados dele, e a página traz `resumo`."""
         params = {"environment": environment, "baseCnpj": base_cnpj, "afterOrdinal": after_ordinal, "limit": limit}
+        if status is not None:
+            params["status"] = status
         return FindingPage.model_validate(
             await self._call("GET", f"/reconciliation-runs/{UUID(str(run_id))}/findings", params=params)
         )

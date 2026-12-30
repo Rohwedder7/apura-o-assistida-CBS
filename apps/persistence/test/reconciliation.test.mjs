@@ -147,10 +147,42 @@ describe("GET valida escopo e paginação sem tocar o banco", () => {
     "limit zero": `${base}/${RUN}/findings?${scope}&limit=0`,
     "limit acima de 500": `${base}/${RUN}/findings?${scope}&limit=501`,
     "offset não existe": `${base}/${RUN}/findings?${scope}&offset=10`,
+    "status fora do enum": `${base}/${RUN}/findings?${scope}&status=OUTRO`,
+    "status vazio": `${base}/${RUN}/findings?${scope}&status=`,
+    "status em lista": `${base}/${RUN}/findings?${scope}&status=SO_SAP&status=DIVERGENTE`,
   };
   for (const [name, url] of Object.entries(urls)) {
     test(name, async () => assertInvalid(await inject({ method: "GET", url })));
   }
+});
+
+// SPEC 05B-2 · filtro por situação, com quantidade e somas em um agregado.
+describe("GET findings filtra por status", () => {
+  const ask = async (query, ...responses) => {
+    const { prisma, issued } = queuedPrisma([{ id: RUN }], ...responses);
+    const app = server(prisma);
+    try {
+      return { response: await app.inject({ method: "GET", url: `${base}/${RUN}/findings?${scope}${query}`, headers: AUTH }), issued };
+    } finally {
+      await app.close();
+    }
+  };
+  const item = { ...VECTOR.findings[2], id: RUN };
+
+  test("com status: a página e o agregado usam o mesmo filtro, e a soma ausente é null", async () => {
+    const somas = { grupos: 1, rfb: null, sap: "35.00", efeitoPonte: "35.00" };
+    const { response, issued } = await ask("&status=SO_SAP&afterOrdinal=2&limit=1", [item], [somas]);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json(), { items: [item], nextAfterOrdinal: null, resumo: { status: "SO_SAP", ...somas } });
+    assert.deepEqual(issued.slice(1).map(({ values }) => values), [[RUN, 2, "SO_SAP", 2], [RUN, "SO_SAP"]]);
+    assert.doesNotMatch(issued[1].sql, /OFFSET/);
+  });
+
+  test("sem status: uma consulta de página e nenhum campo novo", async () => {
+    const { response, issued } = await ask("&limit=1", [item, VECTOR.findings[3]]);
+    assert.deepEqual(response.json(), { items: [item], nextAfterOrdinal: item.ordinal });
+    assert.equal(issued.length, 2);
+  });
 });
 
 // SPEC 04A-2b · detalhe de um resultado pelo id público (UUID), sempre no escopo do run.

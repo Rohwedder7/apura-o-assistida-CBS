@@ -137,6 +137,17 @@ class FindingDetailOut(FindingOut):
     ponteiros: Pointers | None = None  # SPEC 04A-2b.1: só em run DADOS_GRAVADOS
 
 
+class StatusSummary(_Out):
+    """SPEC 05B-2: quantidade e somas de um status no run inteiro, calculadas no banco. Lado sem nenhum valor é null."""
+
+    status: Status
+    grupos: Annotated[StrictInt, Field(ge=0, le=MAX_FINDINGS)]
+    rfb: Money | None
+    sap: Money | None
+    efeitoPonte: Money | None
+
+
 class FindingPage(_Out):
     items: list[FindingOut]
     nextAfterOrdinal: StrictInt | None
+    resumo: StatusSummary | None = None  # SPEC 05B-2: só na leitura filtrada por status

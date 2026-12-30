@@ -14,9 +14,9 @@ import { SELECTED_ITEM, Table, TableBody, TableCell, TableHead, TableHeader, Tab
 import { api, ApiError, companySchema } from "@/lib/api";
 import {
   buildRunBody, buildRunSearch, changeScopeSearch, classifyResultsError, closeDetailSearch, contagensTexto, createRun, detailFocusPlan,
-  evidenciaView, type ExecucaoCriada, fetchDetail, fetchResults, initialResults, openDetailSearch, type PaginaResultados, parseResultadoParam,
-  parseRunSearch, type ResultadoDetalhe, resultsReducer, type RunBody, runHeader, type RunRow, runScopeMismatch, scopeOfRun, statusView,
-  toDetailView, toRow,
+  evidenciaView, type ExecucaoCriada, fetchDetail, fetchResults, indicadores, initialResults, openDetailSearch, type PaginaResultados,
+  type PaginasAnteriores, parseResultadoParam, parseRunSearch, pilhaDaLista, type ResultadoDetalhe, resultsReducer, resumoDoFiltro,
+  type RunBody, runHeader, type RunRow, runScopeMismatch, scopeOfRun, situacaoInvalida, type StatusRun, statusView, toDetailView, toRow,
 } from "@/lib/conciliacoes";
 import { abbreviateKey, formatPa, splitKey } from "@/lib/demo";
 import { avancar, emCurso, type EnvioGravado, type ErrosGravado, iniciar, repetir } from "@/lib/execucao-gravada";
@@ -33,6 +33,7 @@ import { CriarGravado } from "./criar-gravado";
 import { type DetailStatus, RunDetail } from "./detail";
 import { ExportarExecucao } from "./exportar";
 import { Fechamento } from "./fechamento";
+import { FiltroSituacao } from "./filtro-situacao";
 
 /** Envio do caso A–E. O do run de dados gravados é o EnvioGravado de lib/execucao-gravada.ts. */
 type Send =
@@ -62,7 +63,7 @@ const companiesSchema = z.array(companySchema);
 
 export default function RunsPage() {
   const search = useSearch();
-  const { run, cursor } = parseRunSearch(search);
+  const { run, cursor, situacao } = parseRunSearch(search);
   const scope = parseRunScope(search);
   const scopeKey = runScopeKey(scope);
   const param = parseResultadoParam(search);
@@ -70,13 +71,15 @@ export default function RunsPage() {
   const [send, setSend] = useState<Send>({ kind: "idle" });
   const [envio, setEnvio] = useState<EnvioGravado>({ kind: "idle" });
   const [state, dispatch] = useReducer(resultsReducer, initialResults);
-  // Cursores das páginas anteriores desta navegação e escopo (vazio após reload; "Primeira página" continua disponível).
-  const [back, setBack] = useState<{ run?: string; scope?: string; stack: (string | undefined)[] }>({ stack: [] });
-  const stack = back.run === run && back.scope === scopeKey ? back.stack : [];
+  // Cursores das páginas percorridas nesta navegação, escopo e filtro (vazio após reload; "Primeira página" continua disponível).
+  const [back, setBack] = useState<PaginasAnteriores>({ stack: [] });
+  const stack = pilhaDaLista(back, run, scopeKey, situacao, cursor);
   const [attempt, setAttempt] = useState(0);
   const [detail, setDetail] = useState<DetailLoad>();
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [invalid, setInvalid] = useState<string>();
+  const filtroInvalido = situacaoInvalida(search);
+  const [avisoFiltro, setAvisoFiltro] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previous = useRef({ resultado, scope: scopeKey });
   // Muda quando uma execução é criada ou o mesmo escopo é reaplicado: a lista volta à primeira página.
@@ -128,20 +131,27 @@ export default function RunsPage() {
     return () => controller.abort();
   }, [passo]);
 
-  // Leitura por execução, escopo e cursor. Trocar o escopo descarta os totais antes do refetch (reducer); a resposta
+  // Leitura por execução, escopo, filtro e cursor. Trocar o escopo descarta os totais antes do refetch (reducer); a resposta
   // de um escopo anterior é abortada e, se chegar mesmo assim, ignorada.
   useEffect(() => {
     if (!run) { dispatch({ type: "clear" }); return; }
     const controller = new AbortController();
     const key = scopeKey;
-    dispatch({ type: "load", runId: run, scope: key, cursor });
-    fetchResults(run, scope, cursor, controller.signal)
-      .then((page) => dispatch({ type: "loaded", runId: run, scope: key, cursor, page }))
+    dispatch({ type: "load", runId: run, scope: key, cursor, situacao });
+    fetchResults(run, scope, cursor, controller.signal, situacao)
+      .then((page) => dispatch({ type: "loaded", runId: run, scope: key, cursor, situacao, page }))
       .catch((failure: unknown) => {
-        if (!controller.signal.aborted) dispatch({ type: "failed", runId: run, scope: key, cursor, error: asApiError(failure) });
+        if (!controller.signal.aborted) dispatch({ type: "failed", runId: run, scope: key, cursor, situacao, error: asApiError(failure) });
       });
     return () => controller.abort();
-  }, [run, cursor, attempt, scopeKey]);
+  }, [run, cursor, attempt, scopeKey, situacao]);
+
+  // Situação inválida na URL: sai (o cursor junto), sem nova entrada de histórico, e a tela avisa. O detalhe válido continua.
+  useEffect(() => {
+    if (!filtroInvalido) return;
+    setAvisoFiltro(true);
+    navigate(`${PATH}${buildRunSearch({ run, scope, resultado })}`, true);
+  }, [filtroInvalido, search]);
 
   // Resultado inválido na URL: fecha o detalhe na mesma página (mesmo cursor), sem nova entrada de histórico, e avisa.
   useEffect(() => {
@@ -211,15 +221,22 @@ export default function RunsPage() {
     setEnvio(inicio);
   };
   const go = (next: string | undefined, nextStack: (string | undefined)[]) => {
-    setBack({ run, scope: scopeKey, stack: nextStack });
-    navigate(`${PATH}${buildRunSearch({ run, cursor: next, scope })}`);
+    setBack({ run, scope: scopeKey, situacao, stack: [...nextStack, next] });
+    navigate(`${PATH}${buildRunSearch({ run, situacao, cursor: next, scope })}`);
     focusResults();
+  };
+  // Trocar o filtro volta à primeira página e fecha o detalhe, que pode não estar na lista nova. O foco fica no filtro.
+  const filtrar = (next: StatusRun | undefined) => {
+    setInvalid(undefined);
+    setAvisoFiltro(false);
+    if (next !== situacao) navigate(`${PATH}${buildRunSearch({ run, situacao: next, scope })}`);
   };
   // Abrir uma execução da lista: nova entrada de histórico no mesmo escopo, sem cursor nem resultado. Os avisos de
   // sucesso falam da execução anterior e saem. Na que já está aberta, só o foco muda.
   const abrir = (id: string) => {
     if (id !== run) {
       setInvalid(undefined);
+      setAvisoFiltro(false);
       setSend((atual) => atual.kind === "done" ? { kind: "idle" } : atual);
       setEnvio((atual) => atual.kind === "pronto" ? { kind: "idle" } : atual);
       navigate(`${PATH}${buildRunSearch({ run: id, scope })}`);
@@ -230,6 +247,7 @@ export default function RunsPage() {
   // título das execuções. Escopo igual ao atual não mexe na URL; recarrega a lista e leva o foco a ela.
   const applyScope = (next: RunScope) => {
     setInvalid(undefined);
+    setAvisoFiltro(false);
     if (runScopeKey(next) === scopeKey) { atualizarLista(); focusLista(); return; }
     navigate(`${PATH}${changeScopeSearch(search, next)}`);
   };
@@ -245,6 +263,10 @@ export default function RunsPage() {
     {invalid !== undefined && <Alert tone="warning" className="mb-5" bodyClassName="flex items-start justify-between gap-3">
       <span>O resultado indicado no endereço não é válido. O detalhe foi fechado e a lista continua na mesma página.</span>
       <Button variant="ghost" size="sm" onClick={() => setInvalid(undefined)}>Dispensar</Button>
+    </Alert>}
+    {avisoFiltro && <Alert tone="warning" className="mb-5" bodyClassName="flex items-start justify-between gap-3">
+      <span>A situação indicada no endereço não é válida. O filtro foi removido e a lista mostra todas as situações.</span>
+      <Button variant="ghost" size="sm" onClick={() => setAvisoFiltro(false)}>Dispensar</Button>
     </Alert>}
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:items-start">
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
@@ -285,9 +307,13 @@ export default function RunsPage() {
         </Panel>
         <Panel title="Resultados" headingId={RESULTS_HEADING}
           description="Um grupo por documento e métrica. Valores exatos, sem arredondamento." bodyClassName="p-0">
-          {carregada && <ExportarExecucao key={`${scopeKey}:${run}`} runId={run} raiz={scope.raiz} pa={scope.pa} />}
-          <ResultsView run={run} cursor={cursor} scope={scope} state={state} stack={stack} selected={resultado} onOpen={openDetail}
-            onScope={applyScope}
+          {carregada && state.page && <FiltroSituacao total={state.page.totalGrupos} itens={indicadores(state.page.contagens)}
+            situacao={situacao} resumo={resumoDoFiltro(state.page, situacao)} onChange={filtrar} />}
+          {carregada && !(situacao && !state.page?.contagens.porStatus[situacao])
+            && <ExportarExecucao key={`${scopeKey}:${run}:${situacao}`} runId={run} raiz={scope.raiz} pa={scope.pa}
+              situacao={situacao} />}
+          <ResultsView run={run} cursor={cursor} situacao={situacao} scope={scope} state={state} stack={stack} selected={resultado} onOpen={openDetail}
+            onScope={applyScope} onTodas={() => { filtrar(undefined); focusResults(); }}
             onNext={(next) => go(next, [...stack, cursor])}
             onPrevious={() => go(stack[stack.length - 1], stack.slice(0, -1))}
             onFirst={() => go(undefined, [])} onRetry={() => setAttempt((value) => value + 1)} />
@@ -421,10 +447,10 @@ function ListaExecucoes({ scope, versao, run, onAbrir }: {
   </div>;
 }
 
-function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onScope, onNext, onPrevious, onFirst, onRetry }: {
-  run?: string; cursor?: string; scope: RunScope; state: ReturnType<typeof resultsReducer>; stack: (string | undefined)[];
-  selected?: string; onOpen(id: string): void; onScope(scope: RunScope): void; onNext(cursor: string): void; onPrevious(): void;
-  onFirst(): void; onRetry(): void;
+function ResultsView({ run, cursor, situacao, scope, state, stack, selected, onOpen, onScope, onTodas, onNext, onPrevious, onFirst, onRetry }: {
+  run?: string; cursor?: string; situacao?: StatusRun; scope: RunScope; state: ReturnType<typeof resultsReducer>; stack: (string | undefined)[];
+  selected?: string; onOpen(id: string): void; onScope(scope: RunScope): void; onTodas(): void; onNext(cursor: string): void;
+  onPrevious(): void; onFirst(): void; onRetry(): void;
 }) {
   if (!run) {
     return <EmptyState embedded title="Nenhuma execução selecionada">
@@ -474,18 +500,31 @@ function ResultsView({ run, cursor, scope, state, stack, selected, onOpen, onSco
       A execução selecionada pertence a outra raiz. Nenhum total é exibido para a raiz <span className="font-mono">{scope.raiz}</span>.
     </EmptyState>;
   }
+  // A página em memória ainda é do filtro anterior: o resumo da execução vale, as linhas não.
+  if (page.filtro?.situacao !== situacao) {
+    return <div aria-busy>
+      <Summary page={page} />
+      <div className="p-gutter"><LoadingState label="Carregando os resultados do filtro" lines={4} /></div>
+    </div>;
+  }
   const rows = page.itens.map(toRow);
   const first = rows[0]?.ordinal;
   const last = rows[rows.length - 1]?.ordinal;
+  // Com filtro, os ordinais têm lacunas e não servem de contagem: vale a quantidade na página e no filtro.
+  const posicao = page.filtro ? `${rows.length} nesta página de ${page.filtro.grupos} no filtro` : `Grupos ${first} a ${last} de ${page.totalGrupos}`;
   return <div aria-busy={state.loading || undefined}>
     <Summary page={page} />
-    {rows.length === 0
-      ? <EmptyState embedded title="Esta execução não tem resultados">A evidência não gerou nenhum grupo para conciliar.</EmptyState>
-      : <ResultsTable rows={rows} selected={selected} onOpen={onOpen} />}
+    {rows.length > 0
+      ? <ResultsTable rows={rows} selected={selected} onOpen={onOpen} />
+      : situacao
+      ? <EmptyState embedded title={`Nenhum resultado em ${statusView(situacao).label}`}
+        action={<Button variant="outline" size="sm" onClick={onTodas}>Ver todas</Button>}>
+        A execução não tem documento nesta situação.</EmptyState>
+      : <EmptyState embedded title="Esta execução não tem resultados">A evidência não gerou nenhum grupo para conciliar.</EmptyState>}
     {/* Paginação por cursor: o servidor não informa o total de páginas, então não há números nem "Página X de Y". */}
     <Pager label="Paginação dos resultados">
       <p role="status" className="m-0 mr-auto tabular">
-        {state.loading ? "Carregando página…" : first === undefined ? "Nenhum grupo" : `Grupos ${first} a ${last} de ${page.totalGrupos}`}
+        {state.loading ? "Carregando página…" : first === undefined ? "Nenhum grupo" : posicao}
       </p>
       {cursor !== undefined && stack.length === 0 && <PageStep dir="first" disabled={state.loading} onClick={onFirst} />}
       <PageStep dir="prev" disabled={state.loading || stack.length === 0} onClick={onPrevious} />

@@ -6,7 +6,7 @@
 
 **Entrada.** [05C · Organizar a navegação e o contexto fiscal da aplicação](SPEC-05C-shell-e-navegacao.md) e [02C · Cobertura](SPEC-02C-cobertura.md).
 
-**Rastreabilidade.** RF-01, RF-06, RF-07, RF-10. Não cria cenário de aceite novo; AT-01 e AT-20 continuam pendentes até o motor da 04A e a 05B. Os critérios abaixo delimitam a parcela verificada nesta etapa.
+**Rastreabilidade.** RF-01, RF-06, RF-07, RF-10. Não cria cenário de aceite novo; AT-01 continua pendente e AT-20 foi implementado na 05B. Os critérios abaixo delimitam a parcela verificada nesta etapa.
 
 **Pontos de partida no repositório.** apps/web/src/pages/reconciliations, apps/web/src/pages/reports, apps/web/src/lib/demo.ts, apps/web/src/lib/coverage.ts, apps/web/src/lib/money.ts, apps/web/src/lib/url-state.ts.
 

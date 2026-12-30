@@ -14,6 +14,7 @@ import copy
 import json
 import random
 import threading
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -35,6 +36,12 @@ ENVELOPE = {"code", "message", "correlationId", "retryable"}
 SCOPE = {"environment": "demo", "baseCnpj": fx.BASE}
 TOKEN = "local-demo-test-token-0000000000"
 API_DIR = Path(__file__).resolve().parents[1]
+
+
+def _soma_sql(itens: list[dict[str, Any]], campo: str) -> str | None:
+    """Como o sum() do PostgreSQL: ignora null e, sem nenhum valor, devolve null."""
+    valores = [Decimal(item[campo]) for item in itens if item[campo] is not None]
+    return str(sum(valores)) if valores else None
 
 
 class FakeRunStore(Persistence):
@@ -80,13 +87,16 @@ class FakeRunStore(Persistence):
         self._runs_check()
         return RunOut.model_validate(self._run(run_id, environment, base_cnpj))
 
-    async def list_reconciliation_findings(self, run_id, environment, base_cnpj, after_ordinal=0, limit=100):
+    async def list_reconciliation_findings(self, run_id, environment, base_cnpj, after_ordinal=0, limit=100, status=None):
         self._runs_check()
         run = self._run(run_id, environment, base_cnpj)
-        rows = [item for item in self.findings[run["id"]] if item["ordinal"] > after_ordinal][: limit + 1]
+        todos = [item for item in self.findings[run["id"]] if status in (None, item["status"])]
+        rows = [item for item in todos if item["ordinal"] > after_ordinal][: limit + 1]
         page = rows[:limit]
         return FindingPage.model_validate({
-            "items": page, "nextAfterOrdinal": page[-1]["ordinal"] if len(rows) > limit else None})
+            "items": page, "nextAfterOrdinal": page[-1]["ordinal"] if len(rows) > limit else None,
+            "resumo": None if status is None else {
+                "status": status, "grupos": len(todos), **{lado: _soma_sql(todos, lado) for lado in ("rfb", "sap", "efeitoPonte")}}})
 
     async def list_reconciliation_runs(self, environment, base_cnpj, pa, after_id=None, limit=10):
         """Espelha GET /internal/v1/reconciliation-runs: escopo, (createdAt, id) decrescente e cursor relido no escopo."""
@@ -506,6 +516,139 @@ def test_cursor_tampered_other_run_or_other_hash_is_400(client):
 def test_read_requires_session(client):
     run_id = post(client, body()).json()["runId"]
     assert_error(Client().call("GET", f"{URL}/{run_id}/resultados", params=SCOPE), 401, "UNAUTHENTICATED")
+
+
+# ---- SPEC 05B-2 · filtro por situação (AT-17, AT-20) ----
+
+SEM_COBERTURA = {lado: {"comprovada": False, "grupos": []} for lado in ("rfb", "sap")}
+FILTROS_AE = [
+    ("CONCILIADO", [1, 5], {"receita": "120.00", "sap": "120.00", "efeitoPonte": "0.00"}),
+    ("DIVERGENTE", [2], {"receita": "80.00", "sap": "80.10", "efeitoPonte": "0.10"}),
+    ("SO_SAP", [3], {"receita": None, "sap": "35.00", "efeitoPonte": "35.00"}),
+    ("SO_RECEITA", [4], {"receita": "50.00", "sap": None, "efeitoPonte": "-50.00"}),
+]
+
+
+@pytest.mark.parametrize(("situacao", "ordinais", "somas"), FILTROS_AE, ids=[caso[0] for caso in FILTROS_AE])
+def test_at17_filtro_por_situacao_pagina_no_servidor_com_quantidade_e_somas(client, situacao, ordinais, somas):
+    run_id = post(client, body()).json()["runId"]
+    lidos, cursor = [], None
+    while True:
+        response = results(client, run_id, situacao=situacao, limit=1, **({"cursor": cursor} if cursor else {}))
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert page["filtro"] == {"situacao": situacao, "grupos": len(ordinais), "somas": somas}
+        assert {item["status"] for item in page["itens"]} == {situacao}
+        lidos += [item["ordinal"] for item in page["itens"]]
+        cursor = page["proximoCursor"]
+        if cursor is None:
+            break
+    assert lidos == ordinais
+    # O filtro não muda o que é da execução.
+    assert (page["totalGrupos"], page["ponte"]["totalRfb"], page["ponte"]["totalSap"], page["ponte"]["diferencaTotais"]) == (
+        5, "250.00", "235.10", "-14.90")
+
+
+def test_at20_as_somas_por_situacao_fecham_com_a_ponte(client):
+    created = post(client, body()).json()
+    ponte, porStatus = created["ponte"], created["contagens"]["porStatus"]
+    filtros = [results(client, created["runId"], situacao=status).json()["filtro"] for status in porStatus]
+    assert {filtro["situacao"]: filtro["grupos"] for filtro in filtros} == porStatus
+    total = {lado: sum(Decimal(filtro["somas"][lado] or 0) for filtro in filtros) for lado in ("receita", "sap", "efeitoPonte")}
+    assert total == {"receita": Decimal(ponte["totalRfb"]), "sap": Decimal(ponte["totalSap"]),
+                     "efeitoPonte": Decimal(ponte["diferencaTotais"])}
+
+
+def test_sem_filtro_a_resposta_so_ganha_filtro_nulo(client):
+    page = results(client, post(client, body()).json()["runId"]).json()
+    assert page["filtro"] is None and len(page["itens"]) == 5
+
+
+def _ambiguo(payload):
+    payload["sap"].append(fx.item("A", "sap-A-1", "60.00"))
+
+
+def _nao_comparavel(payload):
+    for lado in ("rfb", "sap"):
+        payload[lado] = [{**item, "metrica": "OUTRA_METRICA"} for item in payload[lado]]
+
+
+def _cobertura_pendente(payload):
+    payload["cobertura"] = SEM_COBERTURA
+
+
+@pytest.mark.parametrize(("preparar", "situacao", "grupos"), [
+    (_cobertura_pendente, "COBERTURA_PENDENTE", 2), (_ambiguo, "AMBIGUO", 1), (_nao_comparavel, "NAO_COMPARAVEL", 5)])
+def test_situacao_fora_da_ponte_tem_so_a_quantidade(client, preparar, situacao, grupos):
+    payload = body()
+    preparar(payload)
+    page = results(client, post(client, payload).json()["runId"], situacao=situacao).json()
+    # Há valor nas linhas, mas ele não é somado.
+    assert any(item["rfb"] or item["sap"] for item in page["itens"])
+    assert page["filtro"] == {"situacao": situacao, "grupos": grupos,
+                              "somas": {"receita": None, "sap": None, "efeitoPonte": None}}
+
+
+def test_situacao_sem_resultado_e_vazia_sem_zero_inventado(client):
+    page = results(client, post(client, body()).json()["runId"], situacao="AMBIGUO").json()
+    assert (page["itens"], page["proximoCursor"]) == ([], None)
+    assert page["filtro"] == {"situacao": "AMBIGUO", "grupos": 0, "somas": {"receita": None, "sap": None, "efeitoPonte": None}}
+
+
+@pytest.mark.parametrize("situacao", ["divergente", "OUTRA", "", "DIVERGENTE,SO_SAP"])
+def test_situacao_invalida_e_422(client, situacao):
+    run_id = post(client, body()).json()["runId"]
+    assert_error(results(client, run_id, situacao=situacao), 422, "INVALID")
+
+
+def test_cursor_so_vale_no_filtro_em_que_foi_emitido(client):
+    payload = body()
+    payload["sap"].append(fx.item("D", "sap-D-1", "49.00"))  # D passa a divergir: dois divergentes e dois conciliados
+    run_id = post(client, payload).json()["runId"]
+    livre = results(client, run_id, limit=1).json()["proximoCursor"]
+    divergente = results(client, run_id, limit=1, situacao="DIVERGENTE").json()["proximoCursor"]
+    assert json.loads(base64.urlsafe_b64decode(divergente + "=" * (-len(divergente) % 4)))["s"] == "DIVERGENTE"
+    assert results(client, run_id, limit=1, situacao="DIVERGENTE", cursor=divergente).json()["itens"][0]["ordinal"] == 4
+    for params in ({"situacao": "CONCILIADO", "cursor": divergente}, {"cursor": divergente},
+                   {"situacao": "DIVERGENTE", "cursor": livre}):
+        assert_error(results(client, run_id, limit=1, **params), 400, "CURSOR_INVALID")
+
+
+def test_filtro_em_outro_escopo_e_404(client):
+    run_id = post(client, body()).json()["runId"]
+    assert_error(results(client, run_id, situacao="DIVERGENTE", baseCnpj="00999999"), 404, "CONCILIACAO_NAO_ENCONTRADA")
+
+
+def _outra_situacao(page):
+    return page.model_copy(update={"items": [page.items[0].model_copy(update={"status": "CONCILIADO"})]})
+
+
+def _resumo(**campos):
+    return lambda page: page.model_copy(update={"resumo": page.resumo.model_copy(update=campos)})
+
+
+@pytest.mark.parametrize("estragar", [
+    _outra_situacao, _resumo(grupos=2), _resumo(status="CONCILIADO"), _resumo(sap="80.11"), _resumo(efeitoPonte=None),
+    lambda page: page.model_copy(update={"resumo": None}),
+], ids=["item de outra situação", "contagem", "outro status", "soma", "efeito ausente", "sem resumo"])
+def test_at20_persistencia_que_nao_confere_e_503(client, store, monkeypatch, estragar):
+    run_id = post(client, body()).json()["runId"]
+    original = store.list_reconciliation_findings
+
+    async def estragada(*args, **kwargs):
+        return estragar(await original(*args, **kwargs))
+
+    assert results(client, run_id, situacao="DIVERGENTE").status_code == 200
+    monkeypatch.setattr(store, "list_reconciliation_findings", estragada)
+    assert_error(results(client, run_id, situacao="DIVERGENTE"), 503, "SERVICE_UNAVAILABLE")
+
+
+def test_cliente_envia_o_status_e_le_o_resumo():
+    resumo = {"status": "SO_SAP", "grupos": 1, "rfb": None, "sap": "35.00", "efeitoPonte": "35.00"}
+    page = Recorder(200, {"items": [], "nextAfterOrdinal": None, "resumo": resumo})
+    lida = asyncio.run(page.store().list_reconciliation_findings(str(uuid4()), "demo", fx.BASE, status="SO_SAP"))
+    assert page.requests[0].url.params["status"] == "SO_SAP"
+    assert lida.resumo.model_dump(mode="json") == resumo
 
 
 # ---- SPEC 04A-2b · id público e detalhe GET /api/v1/resultados/{id} ----

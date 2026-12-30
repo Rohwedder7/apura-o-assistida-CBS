@@ -76,6 +76,14 @@ test("falha do navegador ao entregar o arquivo é erro, não sucesso", async () 
   assert.ok(estado?.kind === "erro" && estado.error.message === "Falha ao gerar o arquivo. Tente novamente.");
 });
 
+test("AT-20: a exportação leva a situação da tela e o nome equivalente a identifica", async () => {
+  const { pedidos, salvos } = servidor({ status: 200, corpo: "xlsx" }, { status: 200, corpo: "xlsx" });
+  await d.exportar({ ...ALVO, situacao: "DIVERGENTE" }, new AbortController().signal);
+  await d.exportar({ ...ALVO, situacao: "SO_SAP" }, new AbortController().signal);
+  assert.deepEqual(pedidos, [`GET ${CAMINHO}&situacao=DIVERGENTE`, `GET ${CAMINHO}&situacao=SO_SAP`]);
+  assert.deepEqual(salvos, ["execucao-2027-01-00000000-divergente.xlsx", "execucao-2027-01-00000000-so-sap.xlsx"]);
+});
+
 test("pedido cancelado não entrega arquivo nem muda a tela, com sucesso ou erro", async () => {
   for (const resposta of [arquivo, erro(503, "SERVICE_UNAVAILABLE", "x"), "sem rede"] as const) {
     const { salvos } = servidor(resposta);
@@ -121,7 +129,7 @@ type No = ReactElement<Props>;
 const nos = (arvore: unknown): No[] => Array.isArray(arvore) ? arvore.flatMap(nos)
   : arvore === null || typeof arvore !== "object" || !("props" in arvore) ? [] : [arvore as No, ...nos((arvore as No).props.children)];
 
-async function montar() {
+async function montar(alvo: d.Alvo = ALVO) {
   const celulas: unknown[] = [];
   let [celula, limpar] = [0, undefined as (() => void) | undefined];
   const guardar = (inicial: unknown) => {
@@ -135,7 +143,7 @@ async function montar() {
     useEffect: (rodar: () => () => void) => { limpar ??= rodar(); },
   };
   const { ExportarExecucao } = await import("../src/pages/runs/exportar.tsx");
-  const desenhar = () => { celula = 0; return ExportarExecucao(ALVO) as No; };
+  const desenhar = () => { celula = 0; return ExportarExecucao(alvo) as No; };
   let arvore = desenhar();
   return {
     html: () => renderToStaticMarkup(arvore),
@@ -192,7 +200,58 @@ test("tela: trocar de execução cancela o pedido e descarta o arquivo", async (
 test("montada só com a execução carregada no escopo da tela, uma por execução; o texto da pendência diz o que falta", () => {
   const pagina = readFileSync(new URL("pages/runs/index.tsx", WEB), "utf8");
   assert.match(pagina, /const carregada = run !== undefined && state\.page\?\.runId === run && !runScopeMismatch\(state\.page\.manifesto\.escopo, scope\)/);
-  assert.match(pagina, /\{carregada && <ExportarExecucao key=\{`\$\{scopeKey\}:\$\{run\}`\} runId=\{run\} raiz=\{scope\.raiz\} pa=\{scope\.pa\} \/>\}/);
-  assert.equal(PENDING.exportacao.text, "Em Execuções já é possível exportar uma execução em XLSX, só na demonstração. "
-    + "Exportar com filtros e com validade do arquivo: indisponível (SPEC 05B).");
+  // SPEC 05B-2: a chave inclui a situação, para trocar de filtro também cancelar o pedido.
+  assert.match(pagina, /<ExportarExecucao key=\{`\$\{scopeKey\}:\$\{run\}:\$\{situacao\}`\} runId=\{run\} raiz=\{scope\.raiz\} pa=\{scope\.pa\}\s+situacao=\{situacao\} \/>/);
+  assert.equal(PENDING.exportacao.text, "Em Execuções já é possível exportar uma execução em XLSX, inteira ou só de uma situação, na demonstração. "
+    + "Validade do arquivo: indisponível (SPEC 05B).");
+});
+
+// ---- Filtro por situação (SPEC 05B-2) ----
+
+test("tela: o botão diz qual situação sai no arquivo", async () => {
+  servidor();
+  const filtrada = texto((await montar({ ...ALVO, situacao: "DIVERGENTE" })).html());
+  assert.match(filtrada, /Exportar Divergente \(XLSX\)/);
+  assert.match(filtrada, /Só os resultados desta situação/);
+  assert.doesNotMatch(filtrada, /Exportar execução/);
+});
+
+type Indicador = Parameters<typeof import("../src/pages/runs/filtro-situacao.tsx").FiltroSituacao>[0];
+const indicador = (props: Partial<Indicador> = {}): Indicador => ({
+  total: 5, situacao: undefined, onChange: () => {}, resumo: { grupos: 5, somas: { receita: "250.00", sap: "235.10", efeito: "-14.90" }, fora: 0 },
+  itens: [{ status: "CONCILIADO", quantidade: 2 }, { status: "DIVERGENTE", quantidade: 1 }, { status: "AMBIGUO", quantidade: 1 }], ...props });
+async function desenhar(props?: Partial<Indicador>) {
+  const { FiltroSituacao } = await import("../src/pages/runs/filtro-situacao.tsx");
+  const arvore = FiltroSituacao(indicador(props)) as No;
+  return { botoes: nos(arvore).filter((no) => "onClick" in no.props), html: renderToStaticMarkup(arvore) };
+}
+
+const marcado = (no: No) => /aria-pressed="(\w+)"/.exec(renderToStaticMarkup(no))?.[1];
+
+test("AT-17: o indicador filtra ao clicar, marca o escolhido e um novo clique volta a Todas", async () => {
+  const pedidos: unknown[] = [];
+  const { botoes, html } = await desenhar({ situacao: "DIVERGENTE", onChange: (situacao) => pedidos.push(situacao) });
+  assert.match(html, /role="group" aria-label="Filtrar os resultados por situação"/);
+  assert.deepEqual(botoes.map((no) => [texto(renderToStaticMarkup(no)).trim(), marcado(no)]), [
+    ["Todas 5", "false"], ["Conciliado 2", "false"], ["Divergente 1", "true"], ["Ambíguo 1", "false"]]);
+  for (const no of botoes) (no.props.onClick as () => void)();
+  assert.deepEqual(pedidos, [undefined, "CONCILIADO", undefined, "AMBIGUO"]);
+  assert.equal(marcado((await desenhar()).botoes[0]), "true");
+});
+
+test("AT-20: as somas aparecem exatas; ausente não é zero e situação fora da ponte não é somada", async () => {
+  assert.match(texto((await desenhar()).html), /Quantidade 5 grupos Receita R\$ 250,00 SAP R\$ 235,10 Efeito na ponte −R\$ 14,90/);
+  const soSap = texto((await desenhar({ situacao: "SO_SAP", resumo: { grupos: 1, somas: { receita: null, sap: "35.00", efeito: "35.00" }, fora: 0 } })).html);
+  assert.match(soSap, /Quantidade 1 grupo Receita Não informado SAP R\$ 35,00 Efeito na ponte \+R\$ 35,00/);
+  const pendente = texto((await desenhar({ situacao: "COBERTURA_PENDENTE", resumo: { grupos: 2, somas: null, fora: 0 } })).html);
+  assert.match(pendente, /Quantidade 2 grupos Somas Não somado/);
+  assert.doesNotMatch(pendente, /R\$/);
+  const comFora = texto((await desenhar({ resumo: { ...indicador().resumo!, fora: 1 } })).html);
+  assert.match(comFora, /As somas não incluem 1 grupo fora da ponte/);
+});
+
+test("enquanto o filtro carrega ou não tem resultado, nenhuma soma aparece", async () => {
+  for (const resumo of [undefined, { grupos: 0, somas: null, fora: 0 }]) {
+    assert.doesNotMatch(texto((await desenhar({ situacao: "DIVERGENTE", resumo })).html), /R\$|Somas|Quantidade/);
+  }
 });

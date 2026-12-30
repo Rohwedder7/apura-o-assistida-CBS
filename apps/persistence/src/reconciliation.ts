@@ -22,6 +22,9 @@ import { correlationOf, JobRejection, jobErrorHandler, sendError, strictJobBody 
  * SPEC 04A-2b.4: GET /internal/v1/reconciliation-runs lista os runs de ambiente + raiz + PA, do mais recente para o mais
  * antigo, só com campos de resumo. O cursor é o id do último run e é relido no mesmo escopo (404 CURSOR_NOT_FOUND).
  *
+ * SPEC 05B-2: `status` na leitura dos resultados filtra a página e acrescenta `resumo`, com a quantidade e as somas daquele
+ * status no run inteiro. Lado sem nenhum valor soma null. Quais somas podem ser mostradas é decisão da API Python.
+ *
  * SPEC 04A-2b.5: a chave tem de 1 a 100 caracteres, gravada como veio; fora de 44 dígitos, só em run DADOS_GRAVADOS e só
  * com NAO_COMPARAVEL.
  */
@@ -167,6 +170,7 @@ const findingsQuery = {
     environment, baseCnpj,
     afterOrdinal: { type: "integer", minimum: 0, maximum: MAX_FINDINGS, default: 0 },
     limit: { type: "integer", minimum: 1, maximum: MAX_PAGE, default: 100 },
+    status,
   },
 } as const;
 
@@ -187,7 +191,8 @@ export interface RunIn extends Scope {
   coberturaComprovada?: boolean;
 }
 interface RunsQuery extends Scope { pa: string; after?: string; limit: number }
-interface FindingsQuery extends Scope { afterOrdinal: number; limit: number }
+interface FindingsQuery extends Scope { afterOrdinal: number; limit: number; status?: string }
+interface StatusSummary { grupos: number; rfb: Money; sap: Money; efeitoPonte: Money }
 interface FindingRow extends FindingIn { id: string }
 interface FindingDetailRow extends FindingRow {
   runId: string; resultHash: string; evidenceKind: string; coverageOrigin: string; rfbItems: number; sapItems: number;
@@ -409,18 +414,26 @@ export function registerReconciliationRoutes(server: FastifyInstance, prisma: Pr
     preValidation: strictQuery(findingsQuery),
     schema: { params: idParams, querystring: findingsQuery },
   }, guarded(async (request) => {
-    const { afterOrdinal, limit } = request.query;
+    const { afterOrdinal, limit, status } = request.query;
     const run = await findRun(request.params.id, request.query);
+    const onlyStatus = status === undefined ? Prisma.empty : Prisma.sql`AND "status" = ${status}`;
     // Keyset por (runId, ordinal), coberto pelo índice único; nunca OFFSET.
     const rows = await prisma.$queryRaw<FindingRow[]>`
       SELECT "id"::text AS "id", "ordinal", "pa", "natureza", "modelo", "origem", "chave", "metrica", "status", "motivo", "ladoObservado",
         "rfb"::text AS "rfb", "sap"::text AS "sap", "delta"::text AS "delta", "efeitoPonte"::text AS "efeitoPonte",
         "composicao"
       FROM "ReconciliationFinding"
-      WHERE "runId" = ${run.id}::uuid AND "ordinal" > ${afterOrdinal}::int
+      WHERE "runId" = ${run.id}::uuid AND "ordinal" > ${afterOrdinal}::int ${onlyStatus}
       ORDER BY "ordinal" LIMIT ${limit + 1}::int`;
     const page = rows.slice(0, limit);
-    return { items: page, nextAfterOrdinal: rows.length > limit ? page[page.length - 1].ordinal : null };
+    const result = { items: page, nextAfterOrdinal: rows.length > limit ? page[page.length - 1].ordinal : null };
+    if (status === undefined) return result;
+    // Segunda consulta sem transação: os resultados de um run são gravados de uma vez e não mudam.
+    const [summary] = await prisma.$queryRaw<StatusSummary[]>`
+      SELECT count(*)::int AS "grupos", sum("rfb")::text AS "rfb", sum("sap")::text AS "sap",
+        sum("efeitoPonte")::text AS "efeitoPonte"
+      FROM "ReconciliationFinding" WHERE "runId" = ${run.id}::uuid ${onlyStatus}`;
+    return { ...result, resumo: { status, ...summary } };
   }));
 
   // Detalhe por id público: uma query por PK com JOIN no run para filtrar o escopo; devolve só o resumo mínimo do run

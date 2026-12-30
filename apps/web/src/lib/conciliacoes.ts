@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { api, type ApiError } from "./api.ts";
+import { api, ApiError } from "./api.ts";
 import type { PendingId } from "./capabilities.ts";
 import { formatInstant } from "./coverage.ts";
 import { CASO_AE, type ItemEvidencia } from "./fixtures/conciliacao-caso-ae.ts";
@@ -36,6 +36,12 @@ export type RunBody = {
 export function buildRunBody(): RunBody {
   return structuredClone(CASO_AE) as unknown as RunBody;
 }
+
+/** Situações do motor, na ordem dele (cbs/motor_debitos.py). Na URL da tela vão em minúsculas, como em /conciliacoes. */
+export const STATUS_RUN = [
+  "CONCILIADO", "DIVERGENTE", "DENTRO_DA_TOLERANCIA", "SO_RECEITA", "SO_SAP", "AMBIGUO", "COBERTURA_PENDENTE", "NAO_COMPARAVEL",
+] as const;
+export type StatusRun = (typeof STATUS_RUN)[number];
 
 const money = z.string().regex(/^-?\d+\.\d{2}$/);
 const identidadeSchema = z.object({
@@ -85,9 +91,16 @@ export const resultadoItemSchema = z.object({
 });
 export type ResultadoItem = z.infer<typeof resultadoItemSchema>;
 
+/** Situação filtrada, com a quantidade e as somas dela na execução inteira. Somas nulas = sem valor ou fora da ponte. */
+const filtroSchema = z.object({
+  situacao: z.enum(STATUS_RUN), grupos: z.number().int(),
+  somas: z.object({ receita: money.nullable(), sap: money.nullable(), efeitoPonte: money.nullable() }),
+});
+
 export const paginaSchema = resumoSchema.extend({
   evidencia: z.discriminatedUnion("tipo", [evidenciaSinteticaSchema, evidenciaGravadaSchema]),
   itens: z.array(resultadoItemSchema), proximoCursor: z.string().nullable(),
+  filtro: filtroSchema.nullish(),
 });
 export type PaginaResultados = z.infer<typeof paginaSchema>;
 
@@ -108,14 +121,20 @@ export function createRunGravado(body: CorpoGravado, signal?: AbortSignal): Prom
  * parâmetro do contrato; ele é conferido contra o manifesto da execução (runScopeMismatch).
  * O cursor é opaco e vai intacto; o servidor recusa qualquer alteração com 400 CURSOR_INVALID.
  */
-export function resultsPath(runId: string, scope: RunScope, cursor: string | undefined, limit = RESULTS_LIMIT): string {
+export function resultsPath(runId: string, scope: RunScope, cursor: string | undefined, limit = RESULTS_LIMIT,
+  situacao?: StatusRun): string {
   const query = new URLSearchParams({ environment: scope.ambiente, baseCnpj: scope.raiz, limit: String(limit) });
+  if (situacao) query.set("situacao", situacao);
   if (cursor !== undefined) query.set("cursor", cursor);
   return `/v1/conciliacoes/${encodeURIComponent(runId)}/resultados?${query}`;
 }
 
-export function fetchResults(runId: string, scope: RunScope, cursor: string | undefined, signal?: AbortSignal): Promise<PaginaResultados> {
-  return api("GET", resultsPath(runId, scope, cursor), paginaSchema, undefined, signal);
+/** A página diz de qual filtro ela é. Se não for o pedido, é recusada: as linhas e as somas seriam de outra situação. */
+export async function fetchResults(runId: string, scope: RunScope, cursor: string | undefined, signal?: AbortSignal,
+  situacao?: StatusRun): Promise<PaginaResultados> {
+  const page = await api("GET", resultsPath(runId, scope, cursor, RESULTS_LIMIT, situacao), paginaSchema, undefined, signal);
+  if (page.filtro?.situacao !== situacao) throw new ApiError(0, "Resposta inesperada do servidor.");
+  return page;
 }
 
 /** Escopo de uma execução recém-criada (manifesto devolvido pelo servidor), validado como o da URL. */
@@ -162,6 +181,32 @@ export function statusView(status: string): { situacao?: Situacao; label: string
   const situacao = SITUACAO[status];
   const label = LABEL[status] ?? "Situação não reconhecida";
   return situacao ? { situacao, label } : { label };
+}
+
+// ---- Filtro por situação (SPEC 05B-2) ----
+
+export type Indicador = { status: StatusRun; quantidade: number };
+
+/** Contagens gravadas na execução, só das situações que ela tem. */
+export function indicadores({ porStatus }: PaginaResultados["contagens"]): Indicador[] {
+  return STATUS_RUN.map((status) => ({ status, quantidade: porStatus[status] ?? 0 })).filter(({ quantidade }) => quantidade > 0);
+}
+
+/** `somas` nula = não somado (situação fora da ponte). `fora` = grupos que as somas de Todas não incluem. */
+export type ResumoFiltro = {
+  grupos: number; somas: { receita: string | null; sap: string | null; efeito: string | null } | null; fora: number;
+};
+const FORA_DA_PONTE = ["AMBIGUO", "COBERTURA_PENDENTE", "NAO_COMPARAVEL"];
+
+/** Tudo vem do servidor: a ponte, sem filtro, ou o filtro da página. Undefined = a página em memória é de outro filtro. */
+export function resumoDoFiltro({ filtro, ponte, totalGrupos, contagens }: PaginaResultados, situacao: StatusRun | undefined): ResumoFiltro | undefined {
+  if (filtro?.situacao !== situacao) return undefined;
+  if (!filtro) {
+    const fora = FORA_DA_PONTE.reduce((soma, status) => soma + (contagens.porStatus[status] ?? 0), 0);
+    return { grupos: totalGrupos, somas: { receita: ponte.totalRfb, sap: ponte.totalSap, efeito: ponte.diferencaTotais }, fora };
+  }
+  const { receita, sap, efeitoPonte } = filtro.somas;
+  return { grupos: filtro.grupos, somas: efeitoPonte === null ? null : { receita, sap, efeito: efeitoPonte }, fora: 0 };
 }
 
 // ---- Textos por tipo de run ----
@@ -265,34 +310,36 @@ export function classifyResultsError(error: ApiError): ResultsFailure {
 
 /** `scope` é a chave do escopo (runScopeKey): ambiente, raiz e PA. */
 export type ResultsState = {
-  runId?: string; scope?: string; cursor?: string; page?: PaginaResultados; loading: boolean; error?: ApiError;
+  runId?: string; scope?: string; cursor?: string; situacao?: StatusRun; page?: PaginaResultados; loading: boolean; error?: ApiError;
 };
 export const initialResults: ResultsState = { loading: false };
 
+type ResultsRequest = { runId: string; scope: string; cursor: string | undefined; situacao?: StatusRun };
 export type ResultsAction =
-  | { type: "load"; runId: string; scope: string; cursor: string | undefined }
-  | { type: "loaded"; runId: string; scope: string; cursor: string | undefined; page: PaginaResultados }
-  | { type: "failed"; runId: string; scope: string; cursor: string | undefined; error: ApiError }
+  | { type: "load" } & ResultsRequest
+  | { type: "loaded"; page: PaginaResultados } & ResultsRequest
+  | { type: "failed"; error: ApiError } & ResultsRequest
   | { type: "clear" };
 
-const sameRequest = (state: ResultsState, action: { runId: string; scope: string; cursor: string | undefined }) =>
-  action.runId === state.runId && action.scope === state.scope && action.cursor === state.cursor;
+const sameRequest = (state: ResultsState, action: ResultsRequest) => action.runId === state.runId && action.scope === state.scope
+  && action.cursor === state.cursor && action.situacao === state.situacao;
 
 /**
  * Trocar de execução ou de escopo (raiz, PA) descarta página e totais anteriores antes do refetch. Resposta que chega
- * para outra execução, outro escopo ou outro cursor (atrasada) é ignorada. Na mesma execução e escopo, o resumo fica
- * visível enquanto a próxima página carrega.
+ * para outra execução, outro escopo, outro cursor ou outro filtro (atrasada) é ignorada. Na mesma execução e escopo, o
+ * resumo fica visível enquanto a próxima página carrega; trocar o filtro também, e aí quem mostra as linhas confere de qual
+ * filtro é a página (resumoDoFiltro).
  */
 export function resultsReducer(state: ResultsState, action: ResultsAction): ResultsState {
   switch (action.type) {
     case "clear": return initialResults;
     case "load":
       return action.runId === state.runId && action.scope === state.scope
-        ? { ...state, cursor: action.cursor, loading: true, error: undefined }
-        : { runId: action.runId, scope: action.scope, cursor: action.cursor, loading: true };
+        ? { ...state, cursor: action.cursor, situacao: action.situacao, loading: true, error: undefined }
+        : { runId: action.runId, scope: action.scope, cursor: action.cursor, situacao: action.situacao, loading: true };
     case "loaded":
       if (!sameRequest(state, action)) return state;
-      return { runId: action.runId, scope: action.scope, cursor: action.cursor, page: action.page, loading: false };
+      return { ...state, page: action.page, loading: false };
     case "failed":
       if (!sameRequest(state, action)) return state;
       return { ...state, loading: false, error: action.error };
@@ -303,23 +350,41 @@ export function resultsReducer(state: ResultsState, action: ResultsAction): Resu
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR = /^[A-Za-z0-9_-]{1,512}$/;
-export type RunSearch = { run?: string; cursor?: string };
+export type RunSearch = { run?: string; cursor?: string; situacao?: StatusRun };
 /** Estado completo da URL: escopo, a lista (execução e cursor) e o detalhe aberto. Sem escopo = escopo padrão. */
 export type RunDetailSearch = RunSearch & { resultado?: string; scope?: RunScope };
 
-/** Execução e cursor na URL para sobreviver a reload. Valor fora do formato é descartado; cursor só com execução. */
+/** Undefined = sem filtro; null = valor que não é uma situação. */
+function readSituacao(params: URLSearchParams): StatusRun | null | undefined {
+  const value = params.get("situacao");
+  return value === null ? undefined : STATUS_RUN.find((status) => status.toLowerCase() === value) ?? null;
+}
+
+/** `?situacao=` com valor desconhecido junto de uma execução: a tela remove e avisa. */
+export function situacaoInvalida(search: string): boolean {
+  return parseRunSearch(search).run !== undefined && readSituacao(new URLSearchParams(search)) === null;
+}
+
+/**
+ * Execução, filtro e cursor na URL para sobreviver a reload. Valor fora do formato é descartado; filtro e cursor só com
+ * execução. O cursor só vale no filtro em que foi emitido, então sai junto com um filtro inválido.
+ */
 export function parseRunSearch(search: string): RunSearch {
   const params = new URLSearchParams(search);
   const run = params.get("run");
   const cursor = params.get("cursor");
   if (run === null || !UUID.test(run)) return { run: undefined, cursor: undefined };
-  return { run, cursor: cursor !== null && CURSOR.test(cursor) ? cursor : undefined };
+  const situacao = readSituacao(params);
+  return {
+    run, cursor: cursor !== null && situacao !== null && CURSOR.test(cursor) ? cursor : undefined, ...(situacao && { situacao }),
+  };
 }
 
-export function buildRunSearch({ run, cursor, resultado, scope }: RunDetailSearch): string {
+export function buildRunSearch({ run, cursor, resultado, situacao, scope }: RunDetailSearch): string {
   const params = new URLSearchParams(scope ? scopeParams(scope) : []);
   if (run) {
     params.set("run", run);
+    if (situacao) params.set("situacao", situacao.toLowerCase());
     if (cursor) params.set("cursor", cursor);
     if (resultado) params.set("resultado", resultado);
   }
@@ -336,17 +401,30 @@ export function parseResultadoParam(search: string): ResultadoParam {
   return parseRunSearch(search).run && UUID.test(value) ? { kind: "ok", id: value } : { kind: "invalid", value };
 }
 
-/** Abrir o detalhe mantém escopo, execução e cursor: a lista continua na mesma página. */
+/** Abrir o detalhe mantém escopo, execução, filtro e cursor: a lista continua na mesma página. */
 export function openDetailSearch(search: string, resultado: string): string {
   return buildRunSearch({ ...parseRunSearch(search), scope: parseRunScope(search), resultado });
 }
 
-/** Fechar (inclusive por resultado inválido) volta à mesma página: escopo, execução e cursor intactos. */
+/** Fechar (inclusive por resultado inválido) volta à mesma página: escopo, execução, filtro e cursor intactos. */
 export function closeDetailSearch(search: string): string {
   return buildRunSearch({ ...parseRunSearch(search), scope: parseRunScope(search) });
 }
 
-/** Trocar o escopo mantém a execução selecionada e remove cursor e resultado (o detalhe fecha). */
+/** Cursores das páginas percorridas, até a última aberta pelos botões, com a lista (execução, escopo e filtro) delas. */
+export type PaginasAnteriores = { run?: string; scope?: string; situacao?: StatusRun; stack: (string | undefined)[] };
+
+/**
+ * Páginas anteriores à exibida. Sai do cursor da URL porque Voltar e Avançar do navegador não passam pelos botões. Página
+ * fora do percurso ou de outra lista não tem anterior conhecida. Abrir e fechar o detalhe não muda nada aqui.
+ */
+export function pilhaDaLista(back: PaginasAnteriores, run: string | undefined, scope: string, situacao: StatusRun | undefined,
+  cursor: string | undefined): (string | undefined)[] {
+  const mesmaLista = back.run === run && back.scope === scope && back.situacao === situacao;
+  return mesmaLista ? back.stack.slice(0, Math.max(0, back.stack.indexOf(cursor))) : [];
+}
+
+/** Trocar o escopo mantém a execução selecionada e remove filtro, cursor e resultado (o detalhe fecha). */
 export function changeScopeSearch(search: string, scope: RunScope): string {
   return buildRunSearch({ run: parseRunSearch(search).run, scope });
 }

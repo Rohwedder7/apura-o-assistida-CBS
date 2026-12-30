@@ -15,7 +15,7 @@
         "cbs/cofre.py": {"linhas": 22, "branches": 10},
         "cbs/cofre_init.py": {"linhas": 17, "branches": 9},
         "cbs/companies.py": {"linhas": 5, "branches": 1},
-        "cbs/conciliacao.py": {"linhas": 7, "branches": 3},
+        "cbs/conciliacao.py": {"linhas": 6, "branches": 2},
         "cbs/conciliacao_fontes.py": {"linhas": 0, "branches": 0},
         "cbs/conciliacao_runs.py": {"linhas": 0, "branches": 0},
         "cbs/coverage.py": {"linhas": 6, "branches": 7},
@@ -84,7 +84,7 @@
         "src/jobs.ts": {"linhas": 257, "branches": 10, "funcoes": 11},
         "src/lease.ts": {"linhas": 30, "branches": 0, "funcoes": 5},
         "src/log.ts": {"linhas": 2, "branches": 1, "funcoes": 0},
-        "src/reconciliation.ts": {"linhas": 14, "branches": 3, "funcoes": 2},
+        "src/reconciliation.ts": {"linhas": 2, "branches": 3, "funcoes": 1},
         "src/rfbAggregate.ts": {"linhas": 208, "branches": 11, "funcoes": 21},
         "src/rfbConfig.ts": {"linhas": 163, "branches": 3, "funcoes": 20},
         "src/rfbCredentials.ts": {"linhas": 102, "branches": 0, "funcoes": 10},
@@ -146,7 +146,8 @@
         "src/lib/url-state.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/lib/utils.ts": {"linhas": 0, "branches": 0, "funcoes": 0},
         "src/pages/runs/exportar.tsx": {"linhas": 0, "branches": 0, "funcoes": 0},
-        "src/pages/runs/fechamento.tsx": {"linhas": 0, "branches": 0, "funcoes": 0}
+        "src/pages/runs/fechamento.tsx": {"linhas": 0, "branches": 0, "funcoes": 0},
+        "src/pages/runs/filtro-situacao.tsx": {"linhas": 0, "branches": 0, "funcoes": 0}
       },
       "nunca_carregados": [
         "src/components/app-shell.tsx",

@@ -138,6 +138,7 @@ Um raio por papel; não misture. Sombra de elevação `--elevation` (`shadow-ele
 | Tabela densa de relatório (05J: TanStack com ordenação manual no servidor, `aria-sort`, cabeçalho/rodapé fixos, Situação e Documento fixas) | `DataTable` | `pages/reports/data-table.tsx` |
 | Drawer lateral em `<dialog>` nativo (05J: `showModal()`, `shadow-elev`, Esc/botão/Voltar fecham, foco devolvido ao gatilho) | `Drawer`, `DocumentDrawer` | `pages/reports/detail-drawer.tsx` |
 | Chips removíveis dos filtros aplicados (05J) | `FilterChips` | `pages/reports/filter-chips.tsx` |
+| Contagens por situação que filtram a execução aberta (05B: chip de `StatusFilter`, só situações com quantidade, somas em texto; "Não somado" fora da ponte, "Não informado" sem valor) | `FiltroSituacao` | `pages/runs/filtro-situacao.tsx` |
 | Diálogo de colunas (05J: mostrar/ocultar, subir/descer por botão, "Restaurar padrão") | `ColumnSettings` | `pages/reports/column-settings.tsx` |
 | Acesso por empresa do usuário (06A: `<dialog>` nativo via `Modal`, uma linha por raiz com `Select` Sem acesso/Leitura/Operação, salva só o que mudou) | `AccessDialog` | `pages/settings/access-dialog.tsx` |
 | Visão Caixa (05L: perspectiva Pagamentos/Recolhimentos, barra própria de filtros, tabela com DARF fixo ≥1280 px, cartões abaixo, selo "Não fecha") | `CaixaSection`, `NaoFechaBadge` | `pages/reports/caixa.tsx` |
